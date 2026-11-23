@@ -63,6 +63,8 @@ export function nudgeFor(status: CreatorStatus, context: { arrivalDays?: number 
       return { pose: "point", text: "Send the selection link, one click." };
     case "content_expected":
       return { pose: "idle", text: `Delivery note today, arrival check in ${context.arrivalDays ?? 3} days. I'll remind you.` };
+    case "content_received":
+      return { pose: "cheer", text: "Their files are in. Have a look, then record the post." };
     case "content_posted":
       return { pose: "cheer", text: "Logged. Thank-you template is ready." };
     default:

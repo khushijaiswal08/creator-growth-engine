@@ -22,6 +22,7 @@ import { openAddress } from "@/lib/address-crypto";
 import { suggestedAdGroupName } from "@/lib/amazon-reports";
 import { conversionRate } from "@/lib/amazon-stats";
 import { presignView } from "@/lib/content-storage";
+import { dropboxWebUrl } from "@/lib/dropbox";
 import { CONTENT_STATUS_LABELS, USAGE_LABELS } from "@/lib/content-upload";
 import { appBaseUrl } from "@/lib/app-url";
 import { activityOfInfluencer, allowed, viewed } from "@/lib/brand-scope";
@@ -67,12 +68,22 @@ function stepOf(status: CreatorStatus, delivered: boolean): number | "closed" | 
       return delivered ? 5 : 4;
     case "content_expected":
       return 6;
+    case "content_received":
     case "content_posted":
     case "completed":
       return 7;
     default:
       return "closed";
   }
+}
+
+/** Where the creator's content link stands: sent, opened, and whether anything came in. Opening alone never counts as content. */
+function contentLinkLine(link: { uploadSentAt: Date | null; uploadOpenedAt: Date | null; contentAssets: unknown[]; posts: unknown[] }): string {
+  const sent = link.uploadSentAt ? `Content link sent ${formatDay(link.uploadSentAt)}.` : "Content link not sent yet.";
+  if (link.contentAssets.length > 0) return `${sent} ${link.contentAssets.length} ${link.contentAssets.length === 1 ? "file" : "files"} received.`;
+  if (link.posts.length > 0) return `${sent} Post link received, no files yet.`;
+  if (link.uploadOpenedAt) return `${sent} Opened ${formatDay(link.uploadOpenedAt)}, nothing sent yet.`;
+  return link.uploadSentAt ? `${sent} Not opened yet.` : sent;
 }
 
 export default async function InfluencerPage({
@@ -426,6 +437,16 @@ export default async function InfluencerPage({
                             <CopyButton text={`${baseUrl}/select/${link.selectionToken}`} label="Copy selection link" />
                           </div>
                         ) : null}
+                        {link.uploadSentAt || link.uploadOpenedAt || link.dropboxFolder ? (
+                          <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-[#f1c7d4] pt-3 dark:border-[color:var(--rachna-line)] text-sm">
+                            <p className="text-muted-foreground">{contentLinkLine(link)}</p>
+                            {link.dropboxFolder ? (
+                              <a className="link" href={dropboxWebUrl(link.dropboxFolder)} target="_blank" rel="noopener noreferrer">
+                                Open their Dropbox folder
+                              </a>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </section>
                     </div>
                   );
@@ -639,7 +660,7 @@ export default async function InfluencerPage({
                           {asset.receivedAt ? ` · ${formatDay(asset.receivedAt)}` : ""} · {asset.campaignName}
                         </span>
                         <Pill tone={CONTENT_STATUS_TONES[asset.status]}>{CONTENT_STATUS_LABELS[asset.status]}</Pill>
-                        <Pill tone={USAGE_TONES[asset.usageRights]}>{USAGE_LABELS[asset.usageRights]}</Pill>
+                        {asset.usageRights ? <Pill tone={USAGE_TONES[asset.usageRights]}>{USAGE_LABELS[asset.usageRights]}</Pill> : null}
                       </li>
                     ))}
                   </ul>

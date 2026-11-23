@@ -18,9 +18,12 @@ export type ContentCardData = {
   sizeLabel: string;
   status: "received" | "approved" | "changes_requested";
   statusLabel: string;
-  usageLabel: string;
-  usage: "organic" | "paid" | "none";
+  usageLabel: string | null;
+  /** Null for files sent after 23 Nov 2026: the link no longer asks, usage is agreed with the creator. */
+  usage: "organic" | "paid" | "none" | null;
   viewUrl: string;
+  /** The file is in the company Dropbox: viewUrl opens it there instead of playing it here. */
+  inDropbox?: boolean;
   downloadUrl: string;
   creator: { id: string; name: string };
   campaign: string;
@@ -58,6 +61,12 @@ export function ContentCard({ asset }: { asset: ContentCardData }) {
       <div className="relative aspect-[4/5] bg-[#0f172a]">
         {!asset.viewUrl ? (
           <span className="flex size-full items-center justify-center px-6 text-center text-sm font-semibold text-white/70">Storage is not connected</span>
+        ) : asset.inDropbox ? (
+          // The file lives in the company Dropbox: it opens there, where the team is signed in.
+          <a href={asset.viewUrl} target="_blank" rel="noopener noreferrer" className="flex size-full flex-col items-center justify-center gap-2 px-6 text-center text-sm font-semibold text-white/80 hover:text-white">
+            <Film className="size-8" />
+            Open in Dropbox
+          </a>
         ) : asset.kind === "photo" ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={asset.viewUrl} alt={asset.fileName} loading="lazy" className="size-full object-contain" />
@@ -82,7 +91,7 @@ export function ContentCard({ asset }: { asset: ContentCardData }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <Pill tone={USAGE_TONES[asset.usage]}>{asset.usageLabel}</Pill>
+          {asset.usage ? <Pill tone={USAGE_TONES[asset.usage]}>{asset.usageLabel}</Pill> : null}
           {asset.postUrl ? (
             <a href={asset.postUrl} target="_blank" rel="noopener noreferrer" className="link text-xs font-semibold">
               Post

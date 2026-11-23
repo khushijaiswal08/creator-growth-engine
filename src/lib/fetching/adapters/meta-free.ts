@@ -35,8 +35,8 @@ const MEDIA_LIMIT = 25;
 const RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80002]);
 const TOKEN_CODE = 190;
 
-class RateLimited extends Error {}
-class TokenInvalid extends Error {}
+export class RateLimited extends Error {}
+export class TokenInvalid extends Error {}
 class GraphError extends Error {}
 
 type GraphErrorBody = { error?: { message?: string; code?: number; error_subcode?: number } };
@@ -177,7 +177,7 @@ function postsFrom(media: BusinessDiscoveryMedia[]): PublicPost[] {
     const postedAt = item.timestamp ? new Date(item.timestamp) : null;
     if (!item.permalink || !postedAt || Number.isNaN(postedAt.getTime())) return [];
     const code = /instagram\.com\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/.exec(item.permalink)?.[1] ?? item.id ?? item.permalink;
-    return [{ externalId: code, url: item.permalink, kind: (item.media_type && KINDS[item.media_type]) || null, postedAt, views: count(item.view_count), likes: count(item.like_count), comments: count(item.comments_count) }];
+    return [{ externalId: code, url: item.permalink, kind: (item.media_type && KINDS[item.media_type]) || null, postedAt, views: count(item.view_count), likes: count(item.like_count), comments: count(item.comments_count), caption: item.caption ? clip(item.caption, 2000) : null }];
   });
 }
 
@@ -231,6 +231,19 @@ export async function lookupInstagramAccount(handle: string, post: PendingPost |
   if (found) fillFromDiscovery(candidate, found);
   else candidate.fetchNote = NO_STATS_NOTE;
   return { candidate, statsFound: Boolean(found) };
+}
+
+/**
+ * One creator's recent public posts with their captions and numbers, for the post finder.
+ * "not_configured" without Meta's keys, "not_professional" for a personal account (Business
+ * Discovery only reads professional ones); Meta's rate limit and a bad token are thrown as before.
+ */
+export async function recentPublicPosts(handle: string): Promise<{ ok: true; posts: PublicPost[] } | { ok: false; reason: "not_configured" | "not_professional" }> {
+  const { token, businessId } = metaCredentials();
+  if (!token || !businessId) return { ok: false, reason: "not_configured" };
+  const found = await businessDiscovery(makeCaller(token), businessId, handle);
+  if (!found) return { ok: false, reason: "not_professional" };
+  return { ok: true, posts: postsFrom(found.media?.data ?? []) };
 }
 
 const emptyReport = (): MetaReport => ({

@@ -19,6 +19,7 @@ export const CREATOR_STATUS_LABELS: Record<CreatorStatus, string> = {
   address_collected: "Address collected",
   product_shipped: "Product shipped",
   content_expected: "Content expected",
+  content_received: "Content received",
   content_posted: "Content posted",
   completed: "Completed",
   no_content: "No content delivered",
@@ -53,7 +54,8 @@ export const SEND_BLOCKED_STATUSES: ReadonlySet<CreatorStatus> = new Set([
 ]);
 
 /** The collaboration ended with content: a post is on file or it was marked complete. */
-export const DELIVERED_STATUSES: ReadonlySet<CreatorStatus> = new Set(["content_posted", "completed"]);
+// Content received counts as delivered: the creator sent their files, even before a post is confirmed.
+export const DELIVERED_STATUSES: ReadonlySet<CreatorStatus> = new Set(["content_received", "content_posted", "completed"]);
 
 /** A gift is on its way or has landed, and the content is still awaited. */
 export const GIFT_IN_PROGRESS_STATUSES: ReadonlySet<CreatorStatus> = new Set(["address_collected", "product_shipped", "content_expected"]);
@@ -120,6 +122,7 @@ export const CREATOR_STATUS_TONES: Record<CreatorStatus, StatusTone> = {
   agreed: "violet",
   address_collected: "warning",
   product_shipped: "warning",
+  content_received: "info",
   content_posted: "success",
   completed: "success",
   rejected: "danger",
@@ -183,8 +186,9 @@ export const NEXT_STATUS_SUGGESTIONS: Record<CreatorStatus, CreatorStatus[]> = {
   negotiating: ["agreed", "not_interested"],
   agreed: ["address_collected", "product_shipped"],
   address_collected: ["product_shipped"],
-  product_shipped: ["content_expected", "content_posted"],
-  content_expected: ["content_posted", "no_content"],
+  product_shipped: ["content_expected", "content_received", "content_posted"],
+  content_expected: ["content_received", "content_posted", "no_content"],
+  content_received: ["content_posted", "completed", "no_content"],
   content_posted: ["completed"],
   completed: ["contacted"],
   no_content: ["contacted", "blacklisted"],

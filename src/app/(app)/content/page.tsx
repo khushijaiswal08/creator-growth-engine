@@ -10,6 +10,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { viewed } from "@/lib/brand-scope";
 import { brandsLabel } from "@/lib/brands";
 import { presignView, storageMode } from "@/lib/content-storage";
+import { dropboxConfigured } from "@/lib/dropbox";
+import { PostSuggestions, type PostSuggestion } from "@/components/post-suggestions";
 import { CONTENT_STATUS_LABELS, USAGE_LABELS } from "@/lib/content-upload";
 import { db } from "@/lib/db";
 import { openCampaignIn } from "@/lib/due";
@@ -130,8 +132,9 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
       status: asset.status as ContentCardData["status"],
       statusLabel: CONTENT_STATUS_LABELS[asset.status],
       usage: asset.usageRights,
-      usageLabel: USAGE_LABELS[asset.usageRights],
+      usageLabel: asset.usageRights ? USAGE_LABELS[asset.usageRights] : null,
       viewUrl: await presignView(asset.storageKey, asset.contentType),
+      inDropbox: asset.storageKey.startsWith("dropbox:"),
       downloadUrl: await presignView(asset.storageKey, asset.contentType, asset.fileName),
       creator: asset.campaignCreator.influencer,
       campaign: asset.campaignCreator.campaign.name,
@@ -144,12 +147,45 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
     })),
   );
 
+  // Posts the post finder suggests for this view's creators, waiting for a person.
+  const found = await db.postCandidate.findMany({
+    where: { status: "suggested", campaignCreator: creatorScope },
+    orderBy: { postedAt: "desc" },
+    take: 30,
+    select: {
+      id: true,
+      url: true,
+      caption: true,
+      postedAt: true,
+      likes: true,
+      comments: true,
+      views: true,
+      matchedOn: true,
+      socialProfile: { select: { handle: true } },
+      campaignCreator: { select: { campaign: { select: { name: true } }, influencer: { select: { id: true, name: true } } } },
+    },
+  });
+  const suggestions: PostSuggestion[] = found.map((item) => ({
+    id: item.id,
+    url: item.url,
+    creatorId: item.campaignCreator.influencer.id,
+    creatorName: item.campaignCreator.influencer.name,
+    handle: item.socialProfile.handle,
+    campaign: item.campaignCreator.campaign.name,
+    postedOn: formatDay(item.postedAt),
+    matchedOn: item.matchedOn,
+    caption: item.caption ? item.caption.slice(0, 300) : null,
+    numbers: [item.views !== null ? `${item.views.toLocaleString("en-US")} views` : null, item.likes !== null ? `${item.likes.toLocaleString("en-US")} likes` : null, item.comments !== null ? `${item.comments.toLocaleString("en-US")} comments` : null].filter(Boolean).join(" · ") || "No public numbers",
+  }));
+
   return (
     <>
       <PageHeader
         title="Content"
         meta={`${brandsLabel(view.brandId, "Both brands")} · ${files} ${files === 1 ? "file" : "files"}, ${countOf(["received"])} to review · ${total} ${total === 1 ? "post" : "posts"}${chosen ? ` in ${chosen.name}` : ""}`}
       />
+
+      {suggestions.length > 0 ? <PostSuggestions suggestions={suggestions} /> : null}
 
       <nav aria-label="Content" className="tabs mb-5">
         <Link href={link({ tab: "files", files: "review" })} className="tab" aria-current={tab === "files" ? "true" : undefined}>
@@ -186,8 +222,8 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
             <section className="card px-5 py-12 text-center">
               <p className="font-bold text-foreground">{files === 0 ? "No files yet" : `Nothing ${filter.key === "all" ? "here" : filter.label.toLowerCase()}`}</p>
               <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
-                {storageMode()
-                  ? "Send a creator their upload link with the Message button: the template \u201cSend your files\u201d puts it in. Their videos and photos land here."
+                {storageMode() || dropboxConfigured()
+                  ? "Send a creator their upload link with the Message button: the template \u201cSend your files\u201d puts it in. Their raw clips and story recordings land here."
                   : "File uploads switch on once the storage keys are added. Until then, creators can reply with a link to their files."}
               </p>
             </section>

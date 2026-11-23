@@ -64,6 +64,8 @@ function chipFor(card: BoardCard, now: Date): { text: string; tone: StatusTone }
 /** The verb on a card, when there is something to do now; "Track" and "Remind" while waiting on a parcel or a post. */
 function verbFor(card: BoardCard, due: boolean): string | null {
   if (card.status === "discovered" || card.status === "scored") return "Review";
+  // A post Setu found waits for a person whatever the stage, even while the parcel is still travelling.
+  if (due && card.nextAction?.startsWith("Check the post")) return "Open";
   if (card.status === "product_shipped") return "Track";
   if (!due) return card.status === "content_expected" ? "Remind" : null;
   if (card.status === "replied") return "Reply";

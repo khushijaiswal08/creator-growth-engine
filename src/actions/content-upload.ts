@@ -1,7 +1,7 @@
 "use server";
 
 import { headers } from "next/headers";
-import { finishUpload, signUpload, startUpload, type UploadRequest } from "@/lib/content-upload";
+import { ensureDropboxRequest, finishUpload, loadUploadTarget, recordUploadOpened, signUpload, startUpload, submitPostLink, type UploadRequest } from "@/lib/content-upload";
 import { callerIp, hitRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 
 const TOO_MANY_UPLOADS = "Too many uploads in a short time. Please try again in an hour.";
@@ -39,4 +39,37 @@ export async function finishContentUpload(token: string, assetIds: string[]): Pr
   // few batches was told "Too many requests" mid-upload. The form refreshes the page once per batch instead;
   // the team's pages are rendered fresh for every signed-in request.
   return finishUpload(String(token ?? ""), Array.isArray(assetIds) ? assetIds.map(String) : []);
+}
+
+/** PUBLIC: the creator pastes the link to their post or reel on their upload page. Limited like starting an upload. */
+export async function submitContentPostLink(_prev: { error?: string; message?: string } | null, formData: FormData): Promise<{ error?: string; message?: string } | null> {
+  const link = String(formData.get("token") ?? "");
+  if ((await hitRateLimit(RATE_LIMITS.uploadStart, callerIp(await headers()))) || (await hitRateLimit(RATE_LIMITS.uploadStartLink, link))) {
+    return { error: TOO_MANY_UPLOADS };
+  }
+  const result = await submitPostLink(link, String(formData.get("postUrl") ?? ""));
+  return result.ok ? { message: "Thank you! We have your post." } : { error: result.error };
+}
+
+/**
+ * PUBLIC: the creator's own browser says the page was opened. A script on the page sends it, so the
+ * link previews of chat apps and mail scanners (which fetch the address but run no scripts) never count.
+ */
+export async function markUploadOpened(token: string): Promise<void> {
+  if (await hitRateLimit(RATE_LIMITS.uploadView, callerIp(await headers()))) return;
+  const creator = await loadUploadTarget(String(token ?? ""));
+  if (creator) await recordUploadOpened(creator.id);
+}
+
+/** PUBLIC: "Upload your clips" was pressed: the creator's Dropbox upload link, made on this first press and reused after. */
+export async function openDropboxUpload(token: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  const link = String(token ?? "");
+  if ((await hitRateLimit(RATE_LIMITS.uploadStart, callerIp(await headers()))) || (await hitRateLimit(RATE_LIMITS.uploadStartLink, link))) {
+    return { ok: false, error: TOO_MANY_UPLOADS };
+  }
+  const creator = await loadUploadTarget(link);
+  if (!creator) return { ok: false, error: "This link is no longer active. Please reply to our message and we will send a new one." };
+  await recordUploadOpened(creator.id);
+  const url = await ensureDropboxRequest(creator).catch(() => null);
+  return url ? { ok: true, url } : { ok: false, error: "The upload page is not available right now. Please try again in a few minutes, or reply to our message with a link to your files." };
 }

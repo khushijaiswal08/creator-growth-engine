@@ -4,6 +4,7 @@ import path from "node:path";
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { ContentKind } from "@prisma/client";
+import { dropboxKeyParts, dropboxWebUrl, isDropboxKey } from "@/lib/dropbox";
 
 /**
  * Where creators' original files live. Server-side only.
@@ -171,6 +172,11 @@ export async function presignUpload(key: string, contentType: string, size: numb
 
 /** A short-lived address to view the file, or to download it under its original name. Empty when no storage is set up. */
 export async function presignView(key: string, contentType: string, download?: string): Promise<string> {
+  // Files in the company Dropbox open in Dropbox itself, where the team is signed in.
+  if (isDropboxKey(key)) {
+    const parts = dropboxKeyParts(key);
+    return parts ? dropboxWebUrl(parts.folder, parts.name) : "";
+  }
   const mode = storageMode();
   if (!mode) return "";
   // A type outside the list (only possible for rows written before the list existed) is only ever downloaded.

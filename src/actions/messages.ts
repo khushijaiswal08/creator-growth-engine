@@ -31,7 +31,7 @@ type LogMessageResult =
   | { ok: false; error: string };
 
 /** From the address onwards: a gift is on its way or has arrived, so there will be content to send. */
-const UPLOAD_STAGES: ReadonlySet<CreatorStatus> = new Set(["address_collected", "product_shipped", "content_expected", "content_posted", "completed", "no_content"]);
+const UPLOAD_STAGES: ReadonlySet<CreatorStatus> = new Set(["address_collected", "product_shipped", "content_expected", "content_received", "content_posted", "completed", "no_content"]);
 
 /**
  * Loads the creator and applies every rule that can forbid contact, the suppression list included.

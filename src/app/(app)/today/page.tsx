@@ -44,7 +44,7 @@ const STAGES: { label: string; statuses: CreatorStatus[] }[] = [
   { label: "Replied", statuses: ["replied", "interested", "negotiating"] },
   { label: "Agreed", statuses: ["agreed", "address_collected"] },
   { label: "Gift sent", statuses: ["product_shipped", "content_expected", "no_content"] },
-  { label: "Posted", statuses: ["content_posted", "completed"] },
+  { label: "Posted", statuses: ["content_received", "content_posted", "completed"] },
 ];
 // The funnel on the side starts at "Contacted": the two earlier stages are the long tail of candidates.
 const FUNNEL_FROM = 2;
@@ -144,7 +144,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   const queues = QUEUES.map((queue, index) => ({ ...queue, count: sumOf(dueCounts.filter((row) => queue.statuses.includes(row.status))), items: queueItems[index] }));
   const hotTotal = amazonHotTotal ?? sumOf(dueCounts.filter((row) => row.replyWarmth === "hot"));
   const ccTotal = sumOf(ccByStatus);
-  const ccPosted = sumOf(ccByStatus.filter((row) => row.status === "content_posted" || row.status === "completed"));
+  const ccPosted = sumOf(ccByStatus.filter((row) => row.status === "content_received" || row.status === "content_posted" || row.status === "completed"));
   const total = queues.reduce((sum, queue) => sum + queue.count, 0);
   const target = targets.get(view.brandId ?? DEFAULT_BRAND) ?? { daily: 0, weekly: 0 };
   // The gift target is per brand team, so "Both" adds the brands' targets together.

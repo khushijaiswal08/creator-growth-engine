@@ -47,6 +47,7 @@ enum CreatorStatus {
   address_collected
   product_shipped
   content_expected
+  content_received // the creator's files (raw clips, story recording) arrived; nobody has confirmed a post yet
   content_posted
   completed
   no_content // took the product, never posted
@@ -169,21 +170,22 @@ model User {
   isSystem              Boolean   @default(false)
   createdAt             DateTime  @default(now())
 
-  ownedCreators      CampaignCreator[]
-  messages           Message[]
-  activities         Activity[]
-  feedback           Feedback[]
-  discoveryRuns      DiscoveryRun[]
-  scoringRuns        ScoringRun[]
-  scoringPrompts     ScoringPrompt[]
-  calibrationReviews FitAssessment[]   @relation("CalibrationReviews")
-  brandSettings      BrandSettings[]
-  approvedGifts      GiftOrder[]
-  tidyUps            TidyUp[]
-  reviewedContent    ContentAsset[]    @relation("ContentReviewer")
-  attributionLinks   AttributionLink[] @relation("AttributionLinksAdded")
-  reportImports      ReportImport[]
-  creatorInsights    CreatorInsight[]  @relation("CreatorInsightsAdded")
+  ownedCreators         CampaignCreator[]
+  messages              Message[]
+  activities            Activity[]
+  feedback              Feedback[]
+  discoveryRuns         DiscoveryRun[]
+  scoringRuns           ScoringRun[]
+  scoringPrompts        ScoringPrompt[]
+  calibrationReviews    FitAssessment[]   @relation("CalibrationReviews")
+  brandSettings         BrandSettings[]
+  approvedGifts         GiftOrder[]
+  tidyUps               TidyUp[]
+  reviewedContent       ContentAsset[]    @relation("ContentReviewer")
+  decidedPostCandidates PostCandidate[]   @relation("PostCandidateDecider")
+  attributionLinks      AttributionLink[] @relation("AttributionLinksAdded")
+  reportImports         ReportImport[]
+  creatorInsights       CreatorInsight[]  @relation("CreatorInsightsAdded")
 }
 
 model Influencer {
@@ -232,10 +234,11 @@ model SocialProfile {
   createdAt      DateTime   @default(now())
   updatedAt      DateTime   @updatedAt
 
-  influencer  Influencer       @relation(fields: [influencerId], references: [id], onDelete: Restrict)
-  posts       Post[]
-  publicPosts ProfilePost[]
-  insights    CreatorInsight[]
+  influencer     Influencer       @relation(fields: [influencerId], references: [id], onDelete: Restrict)
+  posts          Post[]
+  publicPosts    ProfilePost[]
+  postCandidates PostCandidate[]
+  insights       CreatorInsight[]
 
   @@unique([platform, handle])
   @@index([influencerId])
@@ -379,6 +382,15 @@ model CampaignCreator {
   uploadToken        String?            @unique
   uploadSentAt       DateTime?
   uploadExpiresAt    DateTime?
+  // When the creator first opened their upload link, so "opened, nothing sent" can be told apart from "never opened".
+  uploadOpenedAt     DateTime?
+  // The creator's own Dropbox file request (src/lib/dropbox.ts): where their clips land, and when that folder was last checked.
+  dropboxRequestId   String?
+  dropboxRequestUrl  String?
+  dropboxFolder      String?
+  dropboxCheckedAt   DateTime?
+  // When the post finder last read this creator's public posts (src/lib/post-finder.ts): once a day at most.
+  postsCheckedAt     DateTime?
   // Set when a person invited a proven creator back from the Invite back list: the first message is a welcome back.
   invitedBackAt      DateTime?
   createdAt          DateTime           @default(now())
@@ -392,6 +404,7 @@ model CampaignCreator {
   tidyChanges      TidyChange[]
   giftOrders       GiftOrder[]
   contentAssets    ContentAsset[]
+  postCandidates   PostCandidate[]
   attributionLinks AttributionLink[]
 
   agreement  Agreement?
@@ -755,7 +768,8 @@ model ContentAsset {
   sizeBytes         Int
   storageKey        String        @unique
   status            ContentStatus @default(uploading)
-  usageRights       UsageRights
+  // Optional since 23 Nov 2026: the upload link no longer asks (usage is agreed when the collaboration is agreed).
+  usageRights       UsageRights?
   productId         String?
   postUrl           String?
   postedAt          DateTime?
@@ -1041,4 +1055,35 @@ model ApiCall {
   createdAt DateTime @default(now())
 
   @@index([service, createdAt])
+}
+
+// A public post the daily check thinks is about our gift (src/lib/post-finder.ts). It only suggests:
+// a person confirms it (it then becomes a Post, with its numbers) or dismisses it.
+model PostCandidate {
+  id                String    @id @default(cuid())
+  campaignCreatorId String
+  socialProfileId   String
+  // Instagram shortcode: the same post is suggested once per collaboration.
+  externalId        String
+  url               String    @db.Text
+  caption           String?   @db.Text
+  kind              String?
+  postedAt          DateTime
+  likes             Int?
+  comments          Int?
+  views             Int?
+  // What made it look like ours, e.g. "@cottonprintclub" or "tablecloth".
+  matchedOn         String
+  // suggested, confirmed or dismissed
+  status            String    @default("suggested")
+  decidedById       String?
+  decidedAt         DateTime?
+  createdAt         DateTime  @default(now())
+
+  campaignCreator CampaignCreator @relation(fields: [campaignCreatorId], references: [id], onDelete: Restrict)
+  socialProfile   SocialProfile   @relation(fields: [socialProfileId], references: [id], onDelete: Restrict)
+  decidedBy       User?           @relation("PostCandidateDecider", fields: [decidedById], references: [id])
+
+  @@unique([campaignCreatorId, externalId])
+  @@index([status])
 }

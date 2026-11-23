@@ -34,6 +34,8 @@ let db: PrismaClient;
 
 /** Every request the stand-in Graph API received. */
 const graphCalls: string[] = [];
+/** Likes the stand-in reports for a post finder creator's brand post (changed by the test to see numbers refresh). */
+const finderLikes = new Map<string, number>();
 /** When true, the stand-in refuses every oEmbed call, as Meta does for an app without oEmbed access. */
 let oembedRefuses = false;
 /** The stand-in Instagram Creator Marketplace: how it answers next, and every request it received (with the auth header). */
@@ -187,6 +189,26 @@ before(async () => {
         const named = /business_discovery\.username\(([^)]+)\)/.exec(fields)?.[1];
         if (named?.startsWith("norich_") && fields.includes("view_count")) {
           return send(400, { error: { code: 100, message: "(#100) Tried accessing nonexisting field (view_count) on node type (IGUser)" } });
+        }
+        // The post finder's creator: one post naming the brand, one about the gifted product, one unrelated, one from before the gift shipped.
+        if (named?.startsWith("finder_")) {
+          const ago = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString().replace(/\.\d{3}Z$/, "+0000");
+          const likes = finderLikes.get(named) ?? 120;
+          return send(200, {
+            business_discovery: {
+              username: named,
+              name: `Name of ${named}`,
+              followers_count: 9000,
+              media: {
+                data: [
+                  { id: "f1", caption: "Sunday brunch with my new table linen from @Cotton.Print.Club!", permalink: `https://www.instagram.com/reel/${named}brand/`, timestamp: ago(2), like_count: likes, comments_count: 12, media_type: "VIDEO", view_count: 4100 },
+                  { id: "f2", caption: "Fall tablecloths are here and I'm obsessed", permalink: `https://www.instagram.com/p/${named}prod/`, timestamp: ago(3), like_count: 60, comments_count: 4, media_type: "IMAGE" },
+                  { id: "f3", caption: "Coffee and a good book this morning", permalink: `https://www.instagram.com/p/${named}other/`, timestamp: ago(1), like_count: 80, comments_count: 2, media_type: "IMAGE" },
+                  { id: "f4", caption: "Throwback to my Cotton Print Club haul", permalink: `https://www.instagram.com/p/${named}old/`, timestamp: ago(60), like_count: 30, comments_count: 1, media_type: "IMAGE" },
+                ],
+              },
+            },
+          });
         }
         if (named?.startsWith("insight_") || named?.startsWith("norich_")) {
           const ago = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString().replace(/\.\d{3}Z$/, "+0000");
@@ -1913,7 +1935,6 @@ test("a creator's upload link takes their files, checks what arrived, and hands 
   const photo = { name: "flatlay.jpg", type: "image/jpeg", size: 512 };
 
   // Nothing from the browser is taken on trust.
-  assert.deepEqual(await startUpload(token, { ...base, usage: "", files: [video] }), { ok: false, error: "Please choose how we may use your content." });
   assert.equal((await startUpload(token, { ...base, files: [] })).ok, false);
   assert.equal((await startUpload(token, { ...base, files: Array.from({ length: 21 }, () => photo) })).ok, false, "at most 20 files at a time");
   assert.match((await startUpload(token, { ...base, files: [{ name: "notes.pdf", type: "application/pdf", size: 10 }] }) as { error: string }).error, /not a video or photo/);
@@ -1921,6 +1942,13 @@ test("a creator's upload link takes their files, checks what arrived, and hands 
   assert.match((await startUpload(token, { ...base, files: [{ ...video, size: 3_000_000_000 }] }) as { error: string }).error, /larger than 2 GB/);
   assert.match((await startUpload(token, { ...base, postUrl: "javascript:alert(1)", files: [video] }) as { error: string }).error, /post link/);
   assert.equal(await db.contentAsset.count({ where: { campaignCreatorId: creator.id } }), 0, "refused requests create nothing");
+  // Since 23 Nov 2026 the link no longer asks how the content may be used (it is agreed with the creator), so leaving it out is accepted.
+  // A second creator, so this test's own file counts stay as they were.
+  const quiet = await makeCreator(campaign.id, "uploads_no_usage", { status: "content_expected" });
+  const quietToken = (await ensureUploadUrl(quiet.id)).split("/upload/")[1];
+  const noUsage = await startUpload(quietToken, { ...base, usage: "", files: [video] });
+  assert.equal(noUsage.ok, true, "an upload without a usage answer is accepted");
+  if (noUsage.ok) assert.equal((await db.contentAsset.findUniqueOrThrow({ where: { id: noUsage.assetIds[0] } })).usageRights, null);
 
   // The team recorded the post already, copied without the tracking bits: the creator's link must not add it again.
   await db.post.create({ data: { campaignCreatorId: creator.id, socialProfileId: (await db.socialProfile.findFirstOrThrow({ where: { influencerId: creator.influencerId } })).id, url: "https://instagram.com/reel/abc123" } });
@@ -1964,7 +1992,7 @@ test("a creator's upload link takes their files, checks what arrived, and hands 
 
     // The content came in: Posts to check, a person is asked to look, the move is logged, and the post is not recorded twice.
     const moved = await readCreator(creator.id);
-    assert.equal(moved.status, "content_posted");
+    assert.equal(moved.status, "content_received", "files arriving means content received; a post is only recorded when there is one");
     assert.equal(moved.nextAction, "Review the creator's files");
     assert.equal(await db.post.count({ where: { campaignCreatorId: creator.id } }), 1);
     assert.equal(await db.activity.count({ where: { campaignCreatorId: creator.id, kind: "status_change" } }), 1);
@@ -1995,7 +2023,7 @@ test("a creator's upload link takes their files, checks what arrived, and hands 
     assert.equal((await db.contentAsset.findUniqueOrThrow({ where: { id: lost.id } })).archived, true);
     // New files reopen a completed collaboration, so they never sit unseen.
     const reopened = await readCreator(creator.id);
-    assert.equal(reopened.status, "content_posted");
+    assert.equal(reopened.status, "content_received");
     assert.equal(reopened.nextAction, "Review the creator's files");
 
     // An expired link, or a creator closed out, is refused everywhere.
@@ -3812,4 +3840,207 @@ test("Several-product gifts count in full everywhere, every country leaves as it
   assert.match(edit, /body: `Shipping address of the gift order edited by \$\{user\.name\}\.`/, "the history names who changed it, never the address");
   const drawer = readFileSync("src/components/gifts-table.tsx", "utf8");
   assert.ok(drawer.includes('(open.status === "needs_approval" || open.status === "approved") && !open.erp.sentAt && !open.amazon.sentAt ? (\n                  <EditAddressButton'), "the button shows only while the gift is unsent");
+});
+
+test("The content link: opening it is only noted; files landing in the creator's Dropbox folder move them to Content received, once", async () => {
+  const { recordUploadOpened, ensureDropboxRequest, checkDropboxUploads, ensureUploadUrl, submitPostLink } = await import("@/lib/content-upload");
+  const { refreshNextAction } = await import("@/lib/automation");
+  const { OPENED_NUDGE_DAYS } = await import("@/lib/next-action");
+  // A stand-in Dropbox: token, folders, file requests and folder listings, like the real API's shapes.
+  const folders = new Map<string, { id: string; name: string; size: number }[]>();
+  const requests: { title: string; destination: string }[] = [];
+  const calls: string[] = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => (raw += chunk));
+    req.on("end", () => {
+      const send = (status: number, payload: unknown) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(payload)); };
+      calls.push(req.url ?? "");
+      if (req.url === "/oauth2/token") return send(200, { access_token: "dbx-test-access", expires_in: 14400 });
+      if (req.headers.authorization !== "Bearer dbx-test-access") return send(401, { error_summary: "invalid_access_token/" });
+      const body = JSON.parse(raw || "{}");
+      if (req.url === "/2/files/create_folder_v2") {
+        if (folders.has(body.path)) return send(409, { error_summary: "path/conflict/folder/" });
+        folders.set(body.path, []);
+        return send(200, { metadata: { path_display: body.path } });
+      }
+      if (req.url === "/2/file_requests/create") {
+        requests.push({ title: body.title, destination: body.destination });
+        return send(200, { id: `req${requests.length}`, url: `https://www.dropbox.com/request/req${requests.length}`, destination: body.destination });
+      }
+      if (req.url === "/2/files/list_folder") {
+        const files = folders.get(body.path);
+        if (!files) return send(409, { error_summary: "path/not_found/" });
+        return send(200, { has_more: false, cursor: "c", entries: files.map((file) => ({ ".tag": "file", id: `id:${file.id}`, name: file.name, path_display: `${body.path}/${file.name}`, size: file.size, server_modified: "2026-11-23T10:00:00Z" })) });
+      }
+      send(404, { error_summary: "not_found/" });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const keys = ["DROPBOX_APP_KEY", "DROPBOX_APP_SECRET", "DROPBOX_REFRESH_TOKEN", "DROPBOX_API_URL", "DROPBOX_AUTH_URL"] as const;
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  Object.assign(process.env, { DROPBOX_APP_KEY: "k", DROPBOX_APP_SECRET: "s", DROPBOX_REFRESH_TOKEN: "r", DROPBOX_API_URL: `http://127.0.0.1:${port}/2`, DROPBOX_AUTH_URL: `http://127.0.0.1:${port}/oauth2/token` });
+  try {
+    const { campaign } = await makeUserAndCampaign("dropbox-links", ["home decor"]);
+    const creator = await makeCreator(campaign.id, "dropbox_tara", { status: "content_expected", uploadSentAt: new Date() });
+    await ensureUploadUrl(creator.id);
+    const load = () => db.campaignCreator.findUniqueOrThrow({ where: { id: creator.id }, select: { id: true, status: true, uploadOpenedAt: true, dropboxRequestUrl: true, dropboxFolder: true, nextAction: true, campaign: { select: { name: true, brandId: true } }, influencer: { select: { name: true, profiles: { where: { platform: "instagram" }, select: { handle: true } } } } } });
+
+    // Opening the link: the first visit is kept, the status does not move.
+    const opened = new Date(Date.now() - (OPENED_NUDGE_DAYS + 1) * DAY_MS);
+    await recordUploadOpened(creator.id, opened);
+    await recordUploadOpened(creator.id, new Date());
+    let now = await load();
+    assert.equal(now.uploadOpenedAt?.getTime(), opened.getTime(), "a later visit never moves the first one");
+    assert.equal(now.status, "content_expected", "opening the link is not content");
+    await refreshNextAction(creator.id);
+    assert.equal((await load()).nextAction, "Opened the upload link, sent nothing: nudge the creator");
+    // Writing to them after they opened it clears the nudge until the usual reminders.
+    await db.campaignCreator.update({ where: { id: creator.id }, data: { lastContactedAt: new Date() } });
+    await refreshNextAction(creator.id);
+    assert.notEqual((await load()).nextAction, "Opened the upload link, sent nothing: nudge the creator");
+
+    // The Dropbox request is made once, into the creator's own folder.
+    const url = await ensureDropboxRequest(await load());
+    assert.equal(url, "https://www.dropbox.com/request/req1");
+    assert.equal(await ensureDropboxRequest(await load()), url, "reused, never a second request");
+    assert.equal(requests.length, 1);
+    now = await load();
+    assert.match(now.dropboxFolder ?? "", /^\/Creator Setu\/dropbox-links\/@dropbox_tara [a-z0-9]{6}$/);
+
+    // An empty folder changes nothing.
+    assert.deepEqual(await checkDropboxUploads(new Date(), 5_000), { checked: 1, newFiles: 0, errors: 0 });
+    assert.equal((await load()).status, "content_expected");
+
+    // Clips land: they are recorded once, without a usage answer, and the creator moves to Content received.
+    folders.get(now.dropboxFolder!)!.push({ id: "clip1", name: "raw-take-1.mov", size: 3_000_000_000 }, { id: "story1", name: "story-recording.mp4", size: 40_000_000 });
+    await db.campaignCreator.update({ where: { id: creator.id }, data: { dropboxCheckedAt: null } });
+    const first = await checkDropboxUploads(new Date(), 5_000);
+    assert.equal(first.newFiles, 2);
+    const assets = await db.contentAsset.findMany({ where: { campaignCreatorId: creator.id }, orderBy: { fileName: "asc" } });
+    assert.deepEqual(assets.map((asset) => [asset.fileName, asset.kind, asset.status, asset.usageRights]), [["raw-take-1.mov", "video", "received", null], ["story-recording.mp4", "video", "received", null]]);
+    assert.equal(assets[0].sizeBytes, 2_147_483_647, "a file over 2 GB is recorded at the column's limit; the file itself is untouched");
+    assert.ok(assets.every((asset) => asset.storageKey.startsWith("dropbox:")));
+    assert.equal((await load()).status, "content_received");
+    // Checked again (even right away): nothing is counted twice.
+    await db.campaignCreator.update({ where: { id: creator.id }, data: { dropboxCheckedAt: null } });
+    assert.equal((await checkDropboxUploads(new Date(), 5_000)).newFiles, 0);
+    assert.equal(await db.contentAsset.count({ where: { campaignCreatorId: creator.id } }), 2);
+    // Renaming a clip inside the folder keeps its Dropbox id: it is not counted again.
+    folders.get(now.dropboxFolder!)![0].name = "raw-take-1 FINAL.mov";
+    await db.campaignCreator.update({ where: { id: creator.id }, data: { dropboxCheckedAt: null } });
+    assert.equal((await checkDropboxUploads(new Date(), 5_000)).newFiles, 0);
+    assert.equal(await db.contentAsset.count({ where: { campaignCreatorId: creator.id } }), 2);
+
+    // The post link on the same page records the post and moves them on to Content posted.
+    const token = (await db.campaignCreator.findUniqueOrThrow({ where: { id: creator.id }, select: { uploadToken: true } })).uploadToken!;
+    assert.equal((await submitPostLink(token, "not a link")).ok, false);
+    assert.equal((await submitPostLink(token, "https://example.com/my-blog")).ok, false, "only a post on the creator's own platforms counts");
+    assert.equal(await db.post.count({ where: { campaignCreatorId: creator.id } }), 0);
+    // A post already recorded for another collaboration is refused, honestly, and nothing moves.
+    const other = await makeCreator(campaign.id, "dropbox_other", { status: "content_expected" });
+    await db.post.create({ data: { campaignCreatorId: other.id, socialProfileId: (await db.socialProfile.findFirstOrThrow({ where: { influencerId: other.influencerId } })).id, url: "https://www.instagram.com/reel/sharedcollab/" } });
+    assert.match(((await submitPostLink(token, "https://www.instagram.com/reel/sharedcollab/")) as { error: string }).error, /already have this post on record/);
+    assert.equal((await load()).status, "content_received");
+    assert.deepEqual(await submitPostLink(token, "https://www.instagram.com/reel/dropboxtara/?igsh=abc"), { ok: true });
+    assert.deepEqual(await submitPostLink(token, "https://instagram.com/reel/dropboxtara"), { ok: true }, "the same post again is fine and adds nothing");
+    assert.equal(await db.post.count({ where: { campaignCreatorId: creator.id } }), 1);
+    assert.equal((await load()).status, "content_posted");
+
+    // The team's file links open the files in Dropbox, never a storage address.
+    const { presignView } = await import("@/lib/content-storage");
+    assert.match(await presignView(assets[0].storageKey, assets[0].contentType), /^https:\/\/www\.dropbox\.com\/home\/Apps\/Creator%20Setu\/Creator%20Setu\/dropbox-links\/.+\?preview=raw-take-1\.mov$/);
+  } finally {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+    server.close();
+  }
+});
+
+test("The post finder suggests posts about our gift after it shipped, never records one by itself, and refreshes a confirmed post's numbers", async () => {
+  const { whyOurs, findCreatorPosts } = await import("@/lib/post-finder");
+  const { sealAddress } = await import("@/lib/address-crypto");
+  const { confirmPostCandidate, dismissPostCandidate } = await import("@/lib/post-finder");
+
+  // What counts as ours.
+  assert.equal(whyOurs("Love my @cottonprintclub napkins", "cotton-print-club", []), "mentions cottonprintclub");
+  assert.match(whyOurs("New linen from Cotton Print Club!", "cotton-print-club", []) ?? "", /^mentions cotton ?print ?club$/);
+  assert.equal(whyOurs("My new tablecloth is here", "cotton-print-club", ["Tablecloth"]), "mentions tablecloth (product word)");
+  assert.equal(whyOurs("Coffee time", "cotton-print-club", ["Tablecloth"]), null);
+  assert.equal(whyOurs("cpc vibes", "cotton-print-club", []), null, "very short brand names are not used");
+
+  const { user, campaign } = await makeUserAndCampaign("post-finder", ["home decor"]);
+  await db.campaign.update({ where: { id: campaign.id }, data: { brandId: "cotton-print-club" } });
+  const product = await db.product.create({ data: { brandId: "cotton-print-club", sku: "PF-TC-01", title: "Tablecloth", color: "Sage", stock: 5 } });
+  const creator = await makeCreator(campaign.id, "finder_mia", { status: "content_expected" });
+  await db.giftOrder.create({
+    data: { campaignCreatorId: creator.id, productId: product.id, status: "delivered", shippedAt: new Date(Date.now() - 10 * DAY_MS), deliveredAt: new Date(Date.now() - 6 * DAY_MS), ...sealAddress({ shipName: "Mia", address1: "1 Main St", address2: null, city: "Austin", state: "TX", postalCode: "73301", country: "United States", phone: null }) },
+  });
+
+  // First read: the brand post and the product post are suggested; the unrelated and the old one are not. Nothing is recorded.
+  const run = await findCreatorPosts(new Date(), 10_000);
+  assert.equal(run.suggested, 2);
+  const suggested = await db.postCandidate.findMany({ where: { campaignCreatorId: creator.id }, orderBy: { postedAt: "desc" } });
+  assert.deepEqual(suggested.map((item) => [item.url.split("/").at(-2), item.matchedOn, item.status]), [
+    ["finder_miabrand", "mentions cottonprintclub", "suggested"],
+    ["finder_miaprod", "mentions tablecloth (product word)", "suggested"],
+  ]);
+  assert.equal(suggested[0].views, 4100);
+  assert.equal(await db.post.count({ where: { campaignCreatorId: creator.id } }), 0, "a suggestion is not a post until a person says so");
+  assert.equal((await readCreator(creator.id)).status, "content_expected");
+  assert.equal((await readCreator(creator.id)).nextAction, "Check the post Setu found");
+  // While a found post waits for a person, the automatic "no content" close leaves the creator alone.
+  const { runAutomations } = await import("@/lib/automation");
+  await db.campaignCreator.update({ where: { id: creator.id }, data: { contentDueAt: new Date(Date.now() - 400 * DAY_MS) } });
+  await runAutomations("manual");
+  assert.equal((await readCreator(creator.id)).status, "content_expected", "not closed as no content while a suggestion waits");
+
+  // Read again the same day: nothing new, nobody read twice.
+  assert.equal((await findCreatorPosts(new Date(), 10_000)).checked, 0);
+
+  // A person confirms the brand post and dismisses the other.
+  assert.deepEqual(await confirmPostCandidate(suggested[0].id, user.id), { ok: true });
+  assert.deepEqual(await confirmPostCandidate(suggested[0].id, user.id), { ok: false, error: "This suggestion was already handled." });
+  // A post already recorded for another collaboration is never borrowed by confirming.
+  const someoneElse = await makeCreator(campaign.id, "finder_other", { status: "content_expected" });
+  await db.post.create({ data: { campaignCreatorId: someoneElse.id, socialProfileId: (await db.socialProfile.findFirstOrThrow({ where: { influencerId: someoneElse.influencerId } })).id, url: suggested[1].url } });
+  assert.deepEqual(await confirmPostCandidate(suggested[1].id, user.id), { ok: false, error: "This post is already recorded for another collaboration. Dismiss it here." });
+  assert.deepEqual(await dismissPostCandidate(suggested[1].id, user.id), { ok: true });
+  const post = await db.post.findFirstOrThrow({ where: { campaignCreatorId: creator.id }, include: { metrics: true } });
+  assert.equal(post.mentionsBrand, true);
+  assert.deepEqual(post.metrics.map((metric) => [metric.likes, metric.views]), [[120, 4100]]);
+  assert.equal((await readCreator(creator.id)).status, "content_posted");
+
+  // The next day: the dismissed post is never suggested again, and the confirmed one gets today's numbers.
+  finderLikes.set("finder_mia", 175);
+  await db.campaignCreator.update({ where: { id: creator.id }, data: { postsCheckedAt: new Date(Date.now() - 2 * DAY_MS) } });
+  await db.metric.updateMany({ where: { postId: post.id }, data: { capturedAt: new Date(Date.now() - DAY_MS) } });
+  const next = await findCreatorPosts(new Date(), 10_000);
+  assert.deepEqual([next.suggested, next.refreshed], [0, 1]);
+  const latest = await db.metric.findFirstOrThrow({ where: { postId: post.id }, orderBy: { capturedAt: "desc" } });
+  assert.equal(latest.likes, 175);
+  assert.equal(await db.postCandidate.count({ where: { campaignCreatorId: creator.id } }), 2);
+
+  // The team's buttons only reach their own brand's suggestions, and checks come before anything changes.
+  const action = readFileSync("src/actions/post-finder.ts", "utf8");
+  assert.ok(action.includes("campaignCreator: allowed(user).creators") && action.indexOf("inScope(") < action.indexOf("confirmPostCandidate(candidate.id"));
+});
+
+test("The upload page notes the visit, offers Dropbox for the clips and a box for the post link, and no longer asks about usage rights", () => {
+  const page = readFileSync("src/app/upload/[token]/page.tsx", "utf8");
+  // Link previews (chat apps, mail scanners) fetch the page but run no scripts: the server render records nothing
+  // and creates nothing; the creator's browser notes the visit, and the Dropbox page is made when they press the button.
+  assert.ok(!page.includes("recordUploadOpened(") && !page.includes("ensureDropboxRequest("), "rendering the page records and creates nothing");
+  assert.ok(page.includes("<OpenedBeacon token={token} />") && page.includes("<DropboxButton token={token} />"));
+  assert.ok(page.includes("1. Your raw clips") && page.includes("2. Your posted content") && page.includes("<PostLinkForm"));
+  const actions = readFileSync("src/actions/content-upload.ts", "utf8");
+  const opener = actions.slice(actions.indexOf("export async function openDropboxUpload"));
+  assert.ok(opener.indexOf("hitRateLimit(") < opener.indexOf("loadUploadTarget(") && opener.indexOf("loadUploadTarget(") < opener.indexOf("ensureDropboxRequest("), "rate limited, then only for a valid link");
+  assert.ok(opener.includes(".catch(() => null)"), "a Dropbox hiccup gives the creator a message, never an error page");
+  const form = readFileSync("src/app/upload/[token]/upload-form.tsx", "utf8");
+  assert.ok(!form.includes("How may we use it?") && !form.includes("Please choose how we may use your content."), "the usage question is gone");
+  assert.ok(!readFileSync("src/lib/content-upload.ts", "utf8").includes('status: "content_posted" } });\n      await tx.activity.create({\n        data: { userId: actor, automated: true, campaignCreatorId: creator.id, influencerId: creator.influencerId, kind: "status_change", body: `${statusChangeText(creator.status, "content_posted")}: the creator sent their files'), "files arriving never claim a post");
 });

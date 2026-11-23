@@ -79,7 +79,7 @@ export async function inviteBackList(viewer: BrandScope, campaign: { id: string;
   const scope = campaign ? withinBrand(viewer, campaign.brandId) : viewer;
   if (!scope) return [];
   const campaignId = campaign?.id ?? null;
-  const proven = { ...scope.influencers, archived: false, campaigns: { some: { ...scope.creators, status: { in: ["content_posted", "completed"] } } } } satisfies Prisma.InfluencerWhereInput;
+  const proven = { ...scope.influencers, archived: false, campaigns: { some: { ...scope.creators, status: { in: ["content_received", "content_posted", "completed"] } } } } satisfies Prisma.InfluencerWhereInput;
   // The track records and link sales need only the filter, not the list, so they run alongside it.
   const [influencers, records, fromLinks] = await Promise.all([
     db.influencer.findMany({

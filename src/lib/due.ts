@@ -21,7 +21,7 @@ export const QUEUES: {
   { key: "gifts", title: "Gifts needing you", short: "Gifts", statuses: ["address_collected"], message: false },
   { key: "delivery", title: "Parcels to check", short: "Parcels", statuses: ["product_shipped"], message: false },
   { key: "content", title: "Content to chase", short: "Content", statuses: ["content_expected"], message: true },
-  { key: "posted", title: "Posts to check", short: "Posts", statuses: ["content_posted"], message: false },
+  { key: "posted", title: "Posts to check", short: "Posts", statuses: ["content_received", "content_posted"], message: false },
   { key: "review", title: "To review", short: "Review", statuses: ["discovered", "scored"], message: false },
 ];
 

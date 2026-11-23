@@ -1,9 +1,12 @@
 import { BRANDS } from "@/lib/brands";
+import { checkDropboxUploads } from "@/lib/content-upload";
+import { dropboxConfigured } from "@/lib/dropbox";
 import { refuseUnlessScheduler } from "@/lib/cron-auth";
 import { tickJobs } from "@/lib/jobs";
 import { mcfConfigured } from "@/lib/mcf";
 import { autoSendApprovedGifts } from "@/lib/mcf-auto";
 import { syncAmazonOrders } from "@/lib/mcf-flow";
+import { findCreatorPosts } from "@/lib/post-finder";
 
 export const dynamic = "force-dynamic";
 
@@ -29,5 +32,12 @@ export async function GET(request: Request) {
     !amazon && now.getUTCMinutes() >= 10 && autoBudgetMs > 1_500 && BRANDS.some((brand) => mcfConfigured(brand.id))
       ? await autoSendApprovedGifts(now, { budgetMs: autoBudgetMs })
       : null;
-  return Response.json({ ok: true, ...jobs, amazon, autoSend });
+  // Creators' Dropbox folders (when Dropbox is connected): whatever time is left, at most three seconds.
+  // A folder not reached is checked on the next tick; each folder is looked at once every ten minutes at most.
+  const dropboxBudgetMs = Math.min(3_000, 8_000 - (Date.now() - started));
+  const dropbox = dropboxConfigured() && dropboxBudgetMs > 800 ? await checkDropboxUploads(now, dropboxBudgetMs) : null;
+  // The post finder: a few shipped creators' public posts per tick (each creator once a day), with what time is left.
+  const postsBudgetMs = Math.min(2_500, 8_000 - (Date.now() - started));
+  const posts = postsBudgetMs > 800 ? await findCreatorPosts(now, postsBudgetMs).catch(() => null) : null;
+  return Response.json({ ok: true, ...jobs, amazon, autoSend, dropbox, posts });
 }

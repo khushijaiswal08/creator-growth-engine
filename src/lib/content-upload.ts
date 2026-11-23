@@ -5,8 +5,11 @@ import { appBaseUrl } from "@/lib/app-url";
 import { automationUserId, refreshNextAction } from "@/lib/automation";
 import { classifyFile, MAX_FILE_BYTES, MAX_FILES_PER_UPLOAD, presignUpload, storageKeyFor, storageMode, storedSize } from "@/lib/content-storage";
 import { db } from "@/lib/db";
+import { brandName } from "@/lib/brands";
+import { createFileRequest, dropboxConfigured, dropboxIdOf, dropboxKey, dropboxRoot, ensureFolder, folderName, listFiles } from "@/lib/dropbox";
 import { DAY_MS } from "@/lib/format";
 import { statusChangeText } from "@/lib/status";
+import { firstName } from "@/lib/template";
 
 /** An upload link works for this many days after it is made or last sent, for as many files as the creator likes. */
 export const UPLOAD_LINK_DAYS = 60;
@@ -33,11 +36,11 @@ export const CONTENT_STATUS_LABELS: Record<ContentStatus, string> = {
 const UPLOAD_BLOCKED: ReadonlySet<CreatorStatus> = new Set(["rejected", "not_interested", "blacklisted", "unsubscribed", "bounced", "invalid_contact", "duplicate"]);
 
 /**
- * Statuses that move to "Posts to check" once files arrive: the content came
- * in, so someone should look. A completed collaboration reopens there too, so
- * new files never sit unseen.
+ * Statuses that move to "Content received" once files arrive (never on a mere
+ * visit to the link): the content came in, so someone should look. A completed
+ * collaboration reopens there too, so new files never sit unseen.
  */
-const MOVES_TO_POSTED: ReadonlySet<CreatorStatus> = new Set(["product_shipped", "content_expected", "no_content", "completed"]);
+const MOVES_TO_RECEIVED: ReadonlySet<CreatorStatus> = new Set(["product_shipped", "content_expected", "no_content", "completed"]);
 
 export const UPLOAD_LINK_INACTIVE = "This link is no longer active. Please reply to our message and we will send a new one.";
 
@@ -78,8 +81,11 @@ export async function loadUploadTarget(token: string, now = new Date()) {
       id: true,
       status: true,
       uploadExpiresAt: true,
-      campaign: { select: { brandId: true, status: true } },
-      influencer: { select: { name: true, archived: true } },
+      uploadOpenedAt: true,
+      dropboxRequestUrl: true,
+      campaign: { select: { brandId: true, status: true, name: true } },
+      influencer: { select: { name: true, archived: true, profiles: { where: { platform: "instagram" }, select: { handle: true }, take: 1 } } },
+      posts: { orderBy: { createdAt: "desc" }, take: 5, select: { url: true } },
       giftOrders: { where: { status: { not: "cancelled" } }, orderBy: { createdAt: "desc" }, take: 1, select: { product: { select: { id: true, title: true, color: true, size: true } } } },
       contentAssets: {
         where: { archived: false, status: { not: "uploading" } },
@@ -148,8 +154,8 @@ export async function startUpload(token: string, request: UploadRequest, now = n
   const creator = await loadUploadTarget(token, now);
   if (!creator) return { ok: false, error: UPLOAD_LINK_INACTIVE };
 
-  const usage = (["organic", "paid", "none"] as const).find((value) => value === request.usage);
-  if (!usage) return { ok: false, error: "Please choose how we may use your content." };
+  // No longer asked on the link (23 Nov 2026): usage is agreed with the creator. A value sent anyway is kept.
+  const usage = (["organic", "paid", "none"] as const).find((value) => value === request.usage) ?? null;
   if (request.files.length === 0) return { ok: false, error: "Please choose at least one video or photo." };
   if (request.files.length > MAX_FILES_PER_UPLOAD) return { ok: false, error: `Please send up to ${MAX_FILES_PER_UPLOAD} files at a time.` };
   const postUrl = cleanPostUrl(request.postUrl);
@@ -221,7 +227,7 @@ function profileForPost(url: string, profiles: { id: string; platform: Platform 
   return profiles.find((profile) => profile.platform === platform)?.id ?? profiles[0]?.id ?? null;
 }
 
-type Arrived = { id: string; kind: ContentKind; postUrl: string | null; postedAt: Date | null; usageRights: UsageRights };
+type Arrived = { id: string; kind: ContentKind; postUrl: string | null; postedAt: Date | null; usageRights: UsageRights | null };
 
 /**
  * Marks files as received and moves the collaboration on: a post link is
@@ -241,7 +247,7 @@ async function receive(creatorId: string, arrived: Arrived[], now: Date, how: st
   const videos = arrived.filter((asset) => asset.kind === "video").length;
   const photos = arrived.length - videos;
   const what = [videos ? `${videos} ${videos === 1 ? "video" : "videos"}` : null, photos ? `${photos} ${photos === 1 ? "photo" : "photos"}` : null].filter(Boolean).join(" and ");
-  const moves = MOVES_TO_POSTED.has(creator.status);
+  const moves = MOVES_TO_RECEIVED.has(creator.status);
   const knownPosts = new Set(creator.posts.map((post) => samePostKey(post.url)));
 
   await db.$transaction(async (tx) => {
@@ -254,9 +260,9 @@ async function receive(creatorId: string, arrived: Arrived[], now: Date, how: st
       if (socialProfileId && !taken) await tx.post.create({ data: { campaignCreatorId: creator.id, socialProfileId, url: postUrl, postedAt } });
     }
     if (moves) {
-      await tx.campaignCreator.update({ where: { id: creator.id }, data: { status: "content_posted" } });
+      await tx.campaignCreator.update({ where: { id: creator.id }, data: { status: "content_received" } });
       await tx.activity.create({
-        data: { userId: actor, automated: true, campaignCreatorId: creator.id, influencerId: creator.influencerId, kind: "status_change", body: `${statusChangeText(creator.status, "content_posted")}: the creator sent their files.` },
+        data: { userId: actor, automated: true, campaignCreatorId: creator.id, influencerId: creator.influencerId, kind: "status_change", body: `${statusChangeText(creator.status, "content_received")}: the creator sent their files.` },
       });
     }
     await tx.activity.create({
@@ -266,7 +272,7 @@ async function receive(creatorId: string, arrived: Arrived[], now: Date, how: st
         campaignCreatorId: creator.id,
         influencerId: creator.influencerId,
         kind: "content_received",
-        body: `The creator sent ${what} ${how} (usage: ${USAGE_LABELS[arrived[0].usageRights].toLowerCase()})${postUrl ? `, with the post link ${postUrl}` : ""}.`,
+        body: `The creator sent ${what} ${how}${arrived[0].usageRights ? ` (usage: ${USAGE_LABELS[arrived[0].usageRights].toLowerCase()})` : ""}${postUrl ? `, with the post link ${postUrl}` : ""}.`,
       },
     });
   });
@@ -303,7 +309,8 @@ export async function finishUpload(token: string, assetIds: string[], now = new 
 export async function settleStaleUploads(now = new Date()): Promise<{ received: number; archived: number }> {
   if (!storageMode()) return { received: 0, archived: 0 };
   const stale = await db.contentAsset.findMany({
-    where: { status: "uploading", archived: false, createdAt: { lt: new Date(now.getTime() - STALE_AFTER_MS) } },
+    // Dropbox files are not in this storage: their folder check finishes them, so this tidy-up never archives them.
+    where: { status: "uploading", archived: false, createdAt: { lt: new Date(now.getTime() - STALE_AFTER_MS) }, NOT: { storageKey: { startsWith: "dropbox:" } } },
     take: 500,
     select: { id: true, campaignCreatorId: true, storageKey: true, sizeBytes: true, kind: true, postUrl: true, postedAt: true, usageRights: true },
   });
@@ -316,4 +323,158 @@ export async function settleStaleUploads(now = new Date()): Promise<{ received: 
   for (const [creatorId, arrived] of byCreator) await receive(creatorId, arrived, now, "through their upload link (the page closed before it reported back)");
   if (missing.length > 0) await db.contentAsset.updateMany({ where: { id: { in: missing }, status: "uploading" }, data: { archived: true } });
   return { received: stale.length - missing.length, archived: missing.length };
+}
+
+/**
+ * The first time a creator opens their upload link. Only the first visit is kept: "opened on
+ * 24 Nov, nothing sent" is what the team needs, and a reload never moves the date.
+ * Opening the link never changes the creator's status; only files arriving do.
+ */
+export async function recordUploadOpened(creatorId: string, now = new Date()): Promise<void> {
+  const { count } = await db.campaignCreator.updateMany({ where: { id: creatorId, uploadOpenedAt: null }, data: { uploadOpenedAt: now } });
+  if (count > 0) await refreshNextAction(creatorId, now);
+}
+
+/**
+ * The creator's Dropbox upload link (a Dropbox file request into their own folder), made the
+ * first time they open their Setu link and reused after that. Null when Dropbox is not connected.
+ */
+export async function ensureDropboxRequest(creator: {
+  id: string;
+  dropboxRequestUrl: string | null;
+  campaign: { name: string; brandId: string };
+  influencer: { name: string; profiles: { handle: string }[] };
+}): Promise<string | null> {
+  if (!dropboxConfigured()) return null;
+  if (creator.dropboxRequestUrl) return creator.dropboxRequestUrl;
+  const handle = creator.influencer.profiles[0]?.handle;
+  const who = folderName(handle ? `@${handle}` : creator.influencer.name);
+  // The id's tail keeps two creators with the same name apart.
+  const folder = `${dropboxRoot()}/${folderName(creator.campaign.name)}/${who} ${creator.id.slice(-6)}`;
+  await ensureFolder(folder);
+  const request = await createFileRequest(`${brandName(creator.campaign.brandId)}: ${firstName(creator.influencer.name)}'s clips`, folder);
+  // Only the first writer's request is kept, so two visits at once cannot leave two links behind.
+  await db.campaignCreator.updateMany({ where: { id: creator.id, dropboxRequestUrl: null }, data: { dropboxRequestId: request.id, dropboxRequestUrl: request.url, dropboxFolder: folder } });
+  const saved = await db.campaignCreator.findUnique({ where: { id: creator.id }, select: { dropboxRequestUrl: true } });
+  return saved?.dropboxRequestUrl ?? request.url;
+}
+
+/** Folders are checked again only after this long, so a tick never lists the same folder twice in a row. */
+const DROPBOX_RECHECK_MS = 10 * 60 * 1000;
+
+/**
+ * The jobs' look at each creator's Dropbox folder. New files become ContentAsset rows and go
+ * through the same `receive` as files sent on the page: the creator moves to "Content received",
+ * the team is told, nothing is approved by itself. Files are only listed, never moved or deleted.
+ * Folders are watched while the creator's upload link is valid, and for UPLOAD_LINK_DAYS after.
+ */
+export async function checkDropboxUploads(now = new Date(), budgetMs = 20_000): Promise<{ checked: number; newFiles: number; errors: number }> {
+  if (!dropboxConfigured()) return { checked: 0, newFiles: 0, errors: 0 };
+  const started = Date.now();
+  const creators = await db.campaignCreator.findMany({
+    where: {
+      dropboxFolder: { not: null },
+      status: { notIn: [...UPLOAD_BLOCKED] },
+      OR: [{ dropboxCheckedAt: null }, { dropboxCheckedAt: { lt: new Date(now.getTime() - DROPBOX_RECHECK_MS) } }],
+      AND: [{ OR: [{ uploadExpiresAt: null }, { uploadExpiresAt: { gt: new Date(now.getTime() - UPLOAD_LINK_DAYS * DAY_MS) } }] }],
+    },
+    orderBy: { dropboxCheckedAt: { sort: "asc", nulls: "first" } },
+    take: 25,
+    select: { id: true, dropboxFolder: true, giftOrders: { where: { status: { not: "cancelled" } }, orderBy: { createdAt: "desc" }, take: 1, select: { productId: true } } },
+  });
+  let checked = 0;
+  let newFiles = 0;
+  let errors = 0;
+  for (const creator of creators) {
+    if (Date.now() - started > budgetMs) break;
+    try {
+      const files = await listFiles(creator.dropboxFolder!);
+      const stored = await db.contentAsset.findMany({ where: { campaignCreatorId: creator.id, storageKey: { startsWith: "dropbox:" } }, select: { id: true, kind: true, status: true, storageKey: true } });
+      // A file is known by its Dropbox id, so renaming or moving it inside the folder never counts it twice.
+      const known = new Set(stored.map((row) => dropboxIdOf(row.storageKey)));
+      const fresh = files.filter((file) => !known.has(dropboxIdOf(dropboxKey(file))));
+      // Rows a previous check wrote but never finished (the run stopped between the two steps) are finished now.
+      const unfinished = stored.filter((row) => row.status === "uploading").map((row) => ({ id: row.id, kind: row.kind, postUrl: null, postedAt: null, usageRights: null }));
+      if (fresh.length === 0 && unfinished.length > 0) await receive(creator.id, unfinished, now, "to their Dropbox folder");
+      if (fresh.length > 0) {
+        const rows = fresh.map((file) => {
+          const classified = classifyFile(file.name, "") ?? { kind: "other" as const, contentType: "application/octet-stream" };
+          return {
+            id: createId(),
+            campaignCreatorId: creator.id,
+            kind: classified.kind,
+            fileName: file.name.slice(0, 200),
+            contentType: classified.contentType,
+            // The column holds up to about 2 GB; a bigger file is recorded at that size (the file itself is untouched in Dropbox).
+            sizeBytes: Math.min(file.size, 2_147_483_647),
+            storageKey: dropboxKey(file),
+            usageRights: null,
+            productId: creator.giftOrders[0]?.productId ?? null,
+          };
+        });
+        await db.contentAsset.createMany({ data: rows, skipDuplicates: true });
+        await receive(
+          creator.id,
+          [...rows.map((row) => ({ id: row.id, kind: row.kind, postUrl: null, postedAt: null, usageRights: null })), ...unfinished],
+          now,
+          "to their Dropbox folder",
+        );
+        newFiles += fresh.length;
+      }
+      await db.campaignCreator.update({ where: { id: creator.id }, data: { dropboxCheckedAt: now } });
+      checked += 1;
+    } catch {
+      // One folder failing (a renamed folder, Dropbox busy) never stops the others; it is tried again next time.
+      errors += 1;
+    }
+  }
+  return { checked, newFiles, errors };
+}
+
+/** Statuses a post link from the creator moves on to "Content posted". */
+const POSTED_FROM: ReadonlySet<CreatorStatus> = new Set(["product_shipped", "content_expected", "content_received", "no_content"]);
+
+/**
+ * The creator pastes the link to their post or reel on their upload page. It is recorded
+ * once as their post; a creator still owing content moves to "Content posted".
+ */
+export async function submitPostLink(token: string, rawUrl: string, now = new Date()): Promise<{ ok: true } | { ok: false; error: string }> {
+  const creator = await loadUploadTarget(token, now);
+  if (!creator) return { ok: false, error: UPLOAD_LINK_INACTIVE };
+  const url = cleanPostUrl(rawUrl);
+  if (!url) return { ok: false, error: "The link does not look right. Paste the full address of your post or reel, starting with https://" };
+  if (creator.posts.some((post) => samePostKey(post.url) === samePostKey(url))) return { ok: true };
+  const full = await db.campaignCreator.findUnique({
+    where: { id: creator.id },
+    select: { status: true, influencerId: true, influencer: { select: { profiles: { select: { id: true, platform: true } } } } },
+  });
+  if (!full) return { ok: false, error: UPLOAD_LINK_INACTIVE };
+  // Only a post on one of the creator's own platforms counts: any other web address is refused, not guessed.
+  const host = new URL(url).hostname.toLowerCase().replace(/^(www|m)\./, "");
+  const platform = host === "instagram.com" ? "instagram" : host === "tiktok.com" ? "tiktok" : host === "youtube.com" || host === "youtu.be" ? "youtube" : null;
+  if (!platform) return { ok: false, error: "Please paste the link to your Instagram, TikTok or YouTube post." };
+  const socialProfileId = full.influencer.profiles.find((profile) => profile.platform === platform)?.id ?? null;
+  if (!socialProfileId) return { ok: false, error: "We could not match that link to your profile. Please reply to our message with it instead." };
+  const actor = await automationUserId();
+  const moves = POSTED_FROM.has(full.status);
+  const saved = await db.$transaction(async (tx) => {
+    // A post address is unique: one already recorded (for another collaboration) is not recorded again, and the creator is told.
+    if (await tx.post.findUnique({ where: { url }, select: { id: true } })) return false;
+    await tx.post.create({ data: { campaignCreatorId: creator.id, socialProfileId, url, postedAt: now } });
+    if (moves) await tx.campaignCreator.update({ where: { id: creator.id }, data: { status: "content_posted" } });
+    await tx.activity.create({
+      data: {
+        userId: actor,
+        automated: true,
+        campaignCreatorId: creator.id,
+        influencerId: full.influencerId,
+        kind: moves ? "status_change" : "note",
+        body: `${moves ? `${statusChangeText(full.status, "content_posted")}: ` : ""}the creator added the link to their post on their upload page: ${url}`,
+      },
+    });
+    return true;
+  });
+  if (!saved) return { ok: false, error: "We already have this post on record. If it is yours, reply to our message and we will sort it out." };
+  await refreshNextAction(creator.id, now);
+  return { ok: true };
 }

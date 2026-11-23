@@ -1,0 +1,220 @@
+import type { CreatorStatus } from "@prisma/client";
+import { automationUserId, refreshNextAction } from "@/lib/automation";
+import { BRANDS } from "@/lib/brands";
+import { samePostKey } from "@/lib/content-upload";
+import { db } from "@/lib/db";
+import { RateLimited, recentPublicPosts, TokenInvalid } from "@/lib/fetching/adapters/meta-free";
+import type { PublicPost } from "@/lib/fetching/types";
+import { DAY_MS } from "@/lib/format";
+import { statusChangeText } from "@/lib/status";
+
+/**
+ * The post finder (23 Nov 2026). Once a day, for every creator whose gift has shipped, it reads
+ * their recent public Instagram posts (Business Discovery: professional accounts only) and
+ * suggests the ones that look like they are about our gift. It never decides: a person confirms
+ * a suggestion (it then becomes the creator's Post, with its numbers) or dismisses it. For posts
+ * already confirmed, the same read stores fresh likes, comments and reel views each day for a month.
+ *
+ * Instagram does not let anyone but the creator see reach, saves or stories, so those are not here.
+ */
+
+/** Creators watched: their gift has shipped and the collaboration is still about content. */
+const WATCHED: CreatorStatus[] = ["product_shipped", "content_expected", "content_received", "content_posted", "completed"];
+/** Statuses a confirmed post moves on to "Content posted". */
+const POSTED_FROM: ReadonlySet<CreatorStatus> = new Set(["product_shipped", "content_expected", "content_received", "no_content"]);
+/** A creator is read again only after this long. */
+const RECHECK_MS = 20 * 60 * 60 * 1000;
+/** Gifts shipped longer ago than this are no longer watched. */
+const WATCH_DAYS = 120;
+/** Numbers of a confirmed post are refreshed for this many days after it was posted. */
+const NUMBERS_DAYS = 30;
+
+/** Words that mean "this is about us", per brand: the brand's own names, written the ways creators tag them. */
+export function brandWords(brandId: string): string[] {
+  const brand = BRANDS.find((item) => item.id === brandId);
+  if (!brand) return [];
+  const names = [brand.name, ...brand.amazonNames].map((name) => name.toLowerCase());
+  const words = new Set<string>();
+  for (const name of names) {
+    const joined = name.replace(/[^a-z0-9]/g, "");
+    // Very short names ("cpc") are left out: too many unrelated captions contain them.
+    if (joined.length >= 5) {
+      words.add(joined);
+      words.add(name);
+    }
+  }
+  return [...words];
+}
+
+/**
+ * Why a caption looks like our gift, or null. The brand's name or handle is a strong sign; the
+ * gift's product type ("tablecloth") alone is a weaker one, still shown, because a person decides.
+ */
+export function whyOurs(caption: string | null | undefined, brandId: string, productWords: string[]): string | null {
+  const text = (caption ?? "").toLowerCase();
+  if (!text) return null;
+  const squashed = text.replace(/[^a-z0-9]/g, "");
+  const brand = brandWords(brandId).find((word) => (word.includes(" ") ? text.includes(word) : squashed.includes(word)));
+  if (brand) return `mentions ${brand}`;
+  const product = productWords.map((word) => word.toLowerCase().trim()).find((word) => word.length >= 4 && new RegExp(`\\b${word.replace(/[^a-z0-9 ]/g, "")}s?\\b`).test(text));
+  return product ? `mentions ${product} (product word)` : null;
+}
+
+export type FinderSummary = { checked: number; suggested: number; refreshed: number; skipped: number; stoppedBy: string | null };
+
+/** The daily read. Stops early on Meta's rate limit or a bad token; whoever was not reached is read next time. */
+export async function findCreatorPosts(now = new Date(), budgetMs = 20_000): Promise<FinderSummary> {
+  const started = Date.now();
+  const summary: FinderSummary = { checked: 0, suggested: 0, refreshed: 0, skipped: 0, stoppedBy: null };
+  const creators = await db.campaignCreator.findMany({
+    where: {
+      status: { in: WATCHED },
+      influencer: { archived: false, profiles: { some: { platform: "instagram" } } },
+      campaign: { status: { not: "archived" } },
+      giftOrders: { some: { shippedAt: { gt: new Date(now.getTime() - WATCH_DAYS * DAY_MS) } } },
+      OR: [{ postsCheckedAt: null }, { postsCheckedAt: { lt: new Date(now.getTime() - RECHECK_MS) } }],
+    },
+    orderBy: { postsCheckedAt: { sort: "asc", nulls: "first" } },
+    take: 40,
+    select: {
+      id: true,
+      influencerId: true,
+      campaign: { select: { brandId: true } },
+      influencer: { select: { profiles: { where: { platform: "instagram" }, take: 1, select: { id: true, handle: true } } } },
+      giftOrders: { where: { status: { not: "cancelled" }, shippedAt: { not: null } }, orderBy: { createdAt: "desc" }, take: 1, select: { shippedAt: true, product: { select: { title: true } } } },
+      posts: { select: { id: true, url: true, postedAt: true, metrics: { orderBy: { capturedAt: "desc" }, take: 1, select: { capturedAt: true } } } },
+      postCandidates: { select: { externalId: true } },
+    },
+  });
+
+  for (const creator of creators) {
+    if (Date.now() - started > budgetMs) break;
+    const profile = creator.influencer.profiles[0];
+    const gift = creator.giftOrders[0];
+    if (!profile || !gift?.shippedAt) continue;
+    let read: Awaited<ReturnType<typeof recentPublicPosts>>;
+    try {
+      read = await recentPublicPosts(profile.handle);
+    } catch (error) {
+      summary.stoppedBy = error instanceof RateLimited ? "Meta's rate limit" : error instanceof TokenInvalid ? "the Meta token" : "a Meta error";
+      break;
+    }
+    await db.campaignCreator.update({ where: { id: creator.id }, data: { postsCheckedAt: now } });
+    summary.checked += 1;
+    if (!read.ok) {
+      summary.skipped += 1;
+      if (read.reason === "not_configured") break;
+      continue;
+    }
+    const known = new Map(creator.posts.map((post) => [samePostKey(post.url), post]));
+    const suggestedAlready = new Set(creator.postCandidates.map((candidate) => candidate.externalId));
+    // A day before shipping, in case the post went up as the parcel left.
+    const since = new Date(gift.shippedAt.getTime() - DAY_MS);
+
+    for (const post of read.posts) {
+      const recorded = known.get(samePostKey(post.url));
+      if (recorded) {
+        if (await refreshNumbers(recorded, post, now)) summary.refreshed += 1;
+        continue;
+      }
+      if (post.postedAt < since || suggestedAlready.has(post.externalId)) continue;
+      // Already recorded for another collaboration (a post address is unique): nothing to suggest here.
+      if (await db.post.findUnique({ where: { url: post.url }, select: { id: true } })) continue;
+      const why = whyOurs(post.caption, creator.campaign.brandId, gift.product ? [gift.product.title] : []);
+      if (!why) continue;
+      await db.postCandidate.createMany({
+        data: [{ campaignCreatorId: creator.id, socialProfileId: profile.id, externalId: post.externalId, url: post.url, caption: post.caption ?? null, kind: post.kind, postedAt: post.postedAt, likes: post.likes, comments: post.comments, views: post.views, matchedOn: why }],
+        skipDuplicates: true,
+      });
+      summary.suggested += 1;
+    }
+    await refreshNextAction(creator.id, now);
+  }
+  return summary;
+}
+
+/** Today's numbers for a confirmed post, at most once a day and for a month after it went up. */
+async function refreshNumbers(post: { id: string; postedAt: Date | null; metrics: { capturedAt: Date }[] }, read: PublicPost, now: Date): Promise<boolean> {
+  const postedAt = post.postedAt ?? read.postedAt;
+  if (now.getTime() - postedAt.getTime() > NUMBERS_DAYS * DAY_MS) return false;
+  const last = post.metrics[0]?.capturedAt;
+  if (last && now.getTime() - last.getTime() < RECHECK_MS) return false;
+  if (read.likes === null && read.comments === null && read.views === null) return false;
+  await db.metric.create({ data: { postId: post.id, capturedAt: now, likes: read.likes, comments: read.comments, views: read.views } });
+  return true;
+}
+
+/**
+ * A person confirms a suggestion: it becomes the creator's Post with the numbers it had, and a
+ * creator still owing content moves to "Content posted". Only a suggestion still waiting changes.
+ */
+export async function confirmPostCandidate(candidateId: string, userId: string, now = new Date()): Promise<{ ok: true } | { ok: false; error: string }> {
+  const candidate = await db.postCandidate.findUnique({
+    where: { id: candidateId },
+    select: {
+      id: true,
+      status: true,
+      url: true,
+      caption: true,
+      kind: true,
+      postedAt: true,
+      likes: true,
+      comments: true,
+      views: true,
+      matchedOn: true,
+      socialProfileId: true,
+      createdAt: true,
+      campaignCreator: { select: { id: true, status: true, influencerId: true, posts: { select: { id: true, url: true } } } },
+    },
+  });
+  if (!candidate || candidate.status !== "suggested") return { ok: false, error: "This suggestion was already handled." };
+  const creator = candidate.campaignCreator;
+  // The same post may already be recorded: for this collaboration (copied differently, so compared the
+  // forgiving way), or, since a post address is unique, for another one. Never a second Post, never someone else's.
+  const own = creator.posts.find((post) => samePostKey(post.url) === samePostKey(candidate.url)) ?? null;
+  if (!own) {
+    const elsewhere = await db.post.findUnique({ where: { url: candidate.url }, select: { campaignCreatorId: true } });
+    if (elsewhere) return { ok: false, error: "This post is already recorded for another collaboration. Dismiss it here." };
+  }
+  const moves = POSTED_FROM.has(creator.status);
+  const actor = userId || (await automationUserId());
+  const done = await db.$transaction(async (tx) => {
+    const { count } = await tx.postCandidate.updateMany({ where: { id: candidate.id, status: "suggested" }, data: { status: "confirmed", decidedById: actor, decidedAt: now } });
+    if (count === 0) return false;
+    const existing = own;
+    const post =
+      existing ??
+      (await tx.post.create({
+        data: { campaignCreatorId: creator.id, socialProfileId: candidate.socialProfileId, url: candidate.url, postedAt: candidate.postedAt, caption: candidate.caption, format: candidate.kind === "video" ? "reel" : candidate.kind === "carousel" ? "carousel" : "post", mentionsBrand: candidate.matchedOn.startsWith("mentions") && !candidate.matchedOn.includes("product word") },
+        select: { id: true },
+      }));
+    if (!existing && (candidate.likes !== null || candidate.comments !== null || candidate.views !== null)) {
+      // The numbers are the ones read when the post was suggested, so they carry that date.
+      await tx.metric.create({ data: { postId: post.id, capturedAt: candidate.createdAt, likes: candidate.likes, comments: candidate.comments, views: candidate.views } });
+    }
+    if (moves) await tx.campaignCreator.update({ where: { id: creator.id }, data: { status: "content_posted" } });
+    await tx.activity.create({
+      data: {
+        userId: actor,
+        automated: false,
+        campaignCreatorId: creator.id,
+        influencerId: creator.influencerId,
+        kind: moves ? "status_change" : "note",
+        body: `${moves ? `${statusChangeText(creator.status, "content_posted")}: ` : ""}post confirmed from the post finder's suggestion (${candidate.matchedOn}): ${candidate.url}`,
+      },
+    });
+    return true;
+  });
+  if (!done) return { ok: false, error: "This suggestion was already handled." };
+  await refreshNextAction(creator.id, now);
+  return { ok: true };
+}
+
+/** A person says the suggested post is not about our gift. It is never suggested again for this collaboration. */
+export async function dismissPostCandidate(candidateId: string, userId: string, now = new Date()): Promise<{ ok: true } | { ok: false; error: string }> {
+  const candidate = await db.postCandidate.findUnique({ where: { id: candidateId }, select: { campaignCreatorId: true } });
+  const { count } = await db.postCandidate.updateMany({ where: { id: candidateId, status: "suggested" }, data: { status: "dismissed", decidedById: userId, decidedAt: now } });
+  if (count === 0 || !candidate) return { ok: false, error: "This suggestion was already handled." };
+  await refreshNextAction(candidate.campaignCreatorId, now);
+  return { ok: true };
+}

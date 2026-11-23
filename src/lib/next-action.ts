@@ -70,7 +70,17 @@ export type NextActionInput = {
   changesAskedAt?: Date | null;
   /** A proven creator a person invited back: the first message is a welcome back, not a cold introduction. */
   invitedBack?: boolean;
+  /** When the creator first opened their upload link, and whether any file has arrived since (sent or still in their Dropbox). */
+  uploadOpenedAt?: Date | null;
+  filesSent?: number;
+  /** Posts recorded for this collaboration (by the team, the creator's link or the post finder). */
+  postsRecorded?: number;
+  /** Posts the post finder suggested that nobody has confirmed or dismissed yet. */
+  postSuggestions?: number;
 };
+
+/** A creator who opened the upload link and sent nothing is nudged this many days after opening it. */
+export const OPENED_NUDGE_DAYS = 2;
 
 export type NextAction = {
   action: string | null;
@@ -136,6 +146,7 @@ export function nextActionFor(input: NextActionInput, timings: CampaignTimings, 
 
     case "product_shipped":
       if (gift?.status === "exception") return { action: "Fix the shipping problem", dueAt: now, waitingOn: "team" };
+      if (input.postSuggestions) return { action: "Check the post Setu found", dueAt: now, waitingOn: "team" };
       return {
         action: "Waiting for delivery",
         dueAt: gift?.shippedAt ? plus(gift.shippedAt, timings.deliveryWaitDays) : null,
@@ -145,6 +156,15 @@ export function nextActionFor(input: NextActionInput, timings: CampaignTimings, 
     case "content_expected": {
       const delivered = gift?.deliveredAt ?? null;
       const overdueAt = input.contentDueAt;
+      if (input.postSuggestions) return { action: "Check the post Setu found", dueAt: now, waitingOn: "team" };
+      // Opened the upload link, sent nothing, and nobody has written since: a gentle nudge is due.
+      const opened = input.uploadOpenedAt ?? null;
+      if (opened && !input.filesSent) {
+        const nudgeAt = plus(opened, OPENED_NUDGE_DAYS);
+        if (now >= nudgeAt && (!input.lastContactedAt || input.lastContactedAt < opened)) {
+          return { action: "Opened the upload link, sent nothing: nudge the creator", dueAt: nudgeAt, waitingOn: "team" };
+        }
+      }
       if (!delivered) {
         if (overdueAt && now >= overdueAt) return { action: "Content is overdue: chase the creator", dueAt: overdueAt, waitingOn: "team" };
         return { action: "Waiting for content", dueAt: overdueAt, waitingOn: "creator" };
@@ -161,12 +181,16 @@ export function nextActionFor(input: NextActionInput, timings: CampaignTimings, 
       return { action: "Waiting for content", dueAt: upcoming?.at ?? null, waitingOn: "creator" };
     }
 
+    case "content_received":
     case "content_posted":
+      if (input.postSuggestions) return { action: "Check the post Setu found", dueAt: now, waitingOn: "team" };
       if (input.filesToReview) return { action: "Review the creator's files", dueAt: now, waitingOn: "team" };
       // Changes were asked for in the library, and nobody has written to the creator since.
       if (input.changesAskedAt && (!input.lastContactedAt || input.lastContactedAt < input.changesAskedAt)) {
         return { action: "Tell the creator what to change", dueAt: input.changesAskedAt, waitingOn: "team" };
       }
+      // Files in but no post recorded yet: the post finder may still suggest it, or the team records it.
+      if (input.status === "content_received" && !input.postsRecorded) return { action: "Record the creator's post", dueAt: now, waitingOn: "team" };
       return { action: "Check the post and mark completed", dueAt: now, waitingOn: "team" };
 
     case "review_later":

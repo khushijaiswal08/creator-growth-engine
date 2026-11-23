@@ -33,6 +33,7 @@ const creatorSelect = {
   nextActionDueAt: true,
   waitingOn: true,
   invitedBackAt: true,
+  uploadOpenedAt: true,
   campaign: { select: CAMPAIGN_TIMINGS_SELECT },
   giftOrders: {
     where: { status: { not: "cancelled" } },
@@ -40,8 +41,9 @@ const creatorSelect = {
     take: 1,
     select: { status: true, shippedAt: true, deliveredAt: true },
   },
-  _count: { select: { contentAssets: { where: { status: "received", archived: false } } } },
-  contentAssets: { where: { status: "changes_requested", archived: false }, orderBy: { reviewedAt: "desc" }, take: 1, select: { reviewedAt: true } },
+  _count: { select: { contentAssets: { where: { status: "received", archived: false } }, posts: true, postCandidates: { where: { status: "suggested" } } } },
+  // Files that arrived (any review state, archived ones too, since they were sent): enough to tell "sent" and the latest change request.
+  contentAssets: { where: { status: { not: "uploading" } }, orderBy: { reviewedAt: { sort: "desc", nulls: "last" } }, take: 50, select: { status: true, archived: true, reviewedAt: true } },
 } satisfies Prisma.CampaignCreatorSelect;
 
 type LoadedCreator = Prisma.CampaignCreatorGetPayload<{ select: typeof creatorSelect }>;
@@ -55,8 +57,13 @@ const toInput = (creator: LoadedCreator, status: CreatorStatus = creator.status)
   reengageAfter: creator.reengageAfter,
   gift: creator.giftOrders[0] ?? null,
   filesToReview: creator._count.contentAssets,
-  changesAskedAt: creator.contentAssets[0]?.reviewedAt ?? null,
+  changesAskedAt: creator.contentAssets.find((asset) => asset.status === "changes_requested" && !asset.archived)?.reviewedAt ?? null,
   invitedBack: creator.invitedBackAt !== null,
+  uploadOpenedAt: creator.uploadOpenedAt,
+  // Any file that arrived (whatever its review state) or a post they linked counts as sending something.
+  filesSent: creator.contentAssets.length + creator._count.posts,
+  postsRecorded: creator._count.posts,
+  postSuggestions: creator._count.postCandidates,
 });
 
 /** A task that is already waiting on us keeps its original due time, so the queue shows how long it has waited. */
@@ -121,6 +128,8 @@ export async function runAutomations(trigger: "cron" | "manual" | "dashboard", n
     // The product arrived, the content date passed, and the grace period after it has run out too.
     // The record then says so, so the team sees who takes gifts without posting before gifting again.
     if (creator.status === "content_expected") {
+      // A post Setu found that nobody has checked yet may be their content: never close them as "no content" meanwhile.
+      if (creator._count.postCandidates > 0) continue;
       if (creator.contentDueAt && now.getTime() - creator.contentDueAt.getTime() >= timings.noContentAfterDays * DAY_MS) {
         toNoContent.push(creator);
         newStatus.set(creator.id, "no_content");

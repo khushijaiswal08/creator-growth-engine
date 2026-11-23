@@ -29,6 +29,8 @@ export type PublicPost = {
   views: number | null;
   likes: number | null;
   comments: number | null;
+  /** The caption, when the source gives it (the post finder looks for the brand in it). */
+  caption?: string | null;
 };
 
 export type ProfileData = {

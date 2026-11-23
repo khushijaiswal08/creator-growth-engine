@@ -10,12 +10,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 
-const USAGE_OPTIONS = [
-  { value: "paid", title: "Posts and paid ads", detail: "You may share it on your pages and use it in ads." },
-  { value: "organic", title: "Posts only", detail: "You may share it on your own pages, but not in paid ads." },
-  { value: "none", title: "Please don't repost", detail: "Keep it for reference only." },
-] as const;
-
 /** Files going up at once: enough to keep a connection busy without starving each one. */
 const PARALLEL = 2;
 
@@ -44,7 +38,8 @@ function put(file: File, url: string, headers: Record<string, string>, onProgres
 export function UploadForm({ token }: { token: string }) {
   const router = useRouter();
   const [files, setFiles] = useState<File[]>([]);
-  const [usage, setUsage] = useState("");
+  // Usage is agreed with the creator when the collaboration is agreed; the link no longer asks (23 Nov 2026).
+  const usage = "";
   const [postUrl, setPostUrl] = useState("");
   const [postedOn, setPostedOn] = useState("");
   const [note, setNote] = useState("");
@@ -69,7 +64,6 @@ export function UploadForm({ token }: { token: string }) {
     setError(null);
     setDone(null);
     if (files.length === 0) return setError("Choose at least one video or photo.");
-    if (!usage) return setError("Please choose how we may use your content.");
     setBusy(true);
     const batch = files;
     const arrived = new Set<number>();
@@ -163,21 +157,6 @@ export function UploadForm({ token }: { token: string }) {
           })}
         </ul>
       ) : null}
-
-      <fieldset className="grid gap-2">
-        <legend className="mb-1.5 text-sm font-bold">How may we use it?</legend>
-        <div className="grid gap-2 sm:grid-cols-3">
-          {USAGE_OPTIONS.map((option) => (
-            <label key={option.value} className="cursor-pointer">
-              <input type="radio" name="usage" value={option.value} checked={usage === option.value} onChange={() => setUsage(option.value)} className="peer sr-only" disabled={busy} />
-              <span className="flex h-full flex-col gap-1 rounded-xl border-2 border-border bg-surface p-3 peer-checked:border-primary peer-checked:bg-primary-faint peer-focus-visible:ring-[3px] peer-focus-visible:ring-ring/35">
-                <span className="text-sm font-bold text-foreground">{option.title}</span>
-                <span className="text-xs font-medium text-muted-foreground">{option.detail}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
 
       <div className="grid gap-4 sm:grid-cols-[1fr_11rem]">
         <div className="grid gap-1.5">

@@ -13,7 +13,7 @@ export const LANES: Lane[] = [
   { key: "conversation", label: "In conversation", color: "#3b82f6", statuses: ["contacted", "follow_up_due", "replied", "interested", "negotiating"], dropTo: "contacted" },
   { key: "gifting", label: "Gifting", color: "#f59e0b", statuses: ["agreed", "address_collected", "product_shipped"], dropTo: "agreed" },
   { key: "content", label: "Content due", color: "#22c55e", statuses: ["content_expected"], dropTo: "content_expected" },
-  { key: "done", label: "Done", color: "#16a34a", statuses: ["content_posted", "completed"], dropTo: "completed" },
+  { key: "done", label: "Done", color: "#16a34a", statuses: ["content_received", "content_posted", "completed"], dropTo: "completed" },
 ];
 
 /** Outcomes that end a journey without content. Counted under Done, never dragged. */

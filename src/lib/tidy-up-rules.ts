@@ -39,7 +39,7 @@ export const TIDY_GROUPS: { key: TidyGroupKey; title: string; about: string; sta
     statuses: ["product_shipped"],
     actions: ["delivered", "leave"],
   },
-  { key: "posted", title: "Posts never checked", about: "Marked posted and waiting for someone to check the post.", statuses: ["content_posted"], actions: ["complete", "leave"] },
+  { key: "posted", title: "Posts never checked", about: "Marked posted and waiting for someone to check the post.", statuses: ["content_received", "content_posted"], actions: ["complete", "leave"] },
 ];
 
 /** "Not touched for" choices on the page, in days. The smallest is also the youngest a creator's place in a campaign may be, so a fresh import or a creator added this week is never offered. */
