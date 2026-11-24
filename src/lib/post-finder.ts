@@ -1,6 +1,7 @@
 import type { CreatorStatus } from "@prisma/client";
 import { automationUserId, refreshNextAction } from "@/lib/automation";
 import { BRANDS } from "@/lib/brands";
+import { recordHealth } from "@/lib/connection-health";
 import { findRecordedPost, samePostKey } from "@/lib/content-upload";
 import { db } from "@/lib/db";
 import { RateLimited, recentPublicPosts, TokenInvalid } from "@/lib/fetching/adapters/meta-free";
@@ -131,6 +132,9 @@ export async function findCreatorPosts(now = new Date(), budgetMs = 20_000): Pro
     },
   });
 
+  // Reads Meta answered with posts: only those show the connection works ("not a professional account" says nothing).
+  let readOk = 0;
+  let metaError: string | null = null;
   for (const creator of creators) {
     if (Date.now() - started > budgetMs) break;
     const profile = creator.influencer.profiles[0];
@@ -141,15 +145,18 @@ export async function findCreatorPosts(now = new Date(), budgetMs = 20_000): Pro
       read = await recentPublicPosts(profile.handle);
     } catch (error) {
       summary.stoppedBy = error instanceof RateLimited ? "Meta's rate limit" : error instanceof TokenInvalid ? "the Meta token" : "a Meta error";
+      if (summary.stoppedBy === "a Meta error") metaError = error instanceof Error ? error.message.slice(0, 200) : null;
       break;
     }
+    // Without Meta's keys nothing was read: nobody is marked as read and nothing is noted.
+    if (!read.ok && read.reason === "not_configured") break;
     await db.campaignCreator.update({ where: { id: creator.id }, data: { postsCheckedAt: now } });
     summary.checked += 1;
     if (!read.ok) {
       summary.skipped += 1;
-      if (read.reason === "not_configured") break;
       continue;
     }
+    readOk += 1;
     const known = new Map(creator.posts.map((post) => [samePostKey(post.url), post]));
     const suggestedAlready = new Set(creator.postCandidates.map((candidate) => candidate.externalId));
     // A day before shipping, in case the post went up as the parcel left.
@@ -174,6 +181,10 @@ export async function findCreatorPosts(now = new Date(), budgetMs = 20_000): Pro
     }
     await refreshNextAction(creator.id, now);
   }
+  // Meta's rate limit is a pause, not a problem; a refused key or a Meta error is, and admins are told.
+  if (summary.stoppedBy === "the Meta token") await recordHealth("post_finder", false, "Meta refused the key (META_ACCESS_TOKEN expired or invalid).");
+  else if (summary.stoppedBy === "a Meta error") await recordHealth("post_finder", false, `Meta could not be used: ${metaError ?? "error"}`);
+  else if (readOk > 0) await recordHealth("post_finder", true);
   return summary;
 }
 

@@ -37,7 +37,16 @@ const TOKEN_CODE = 190;
 
 export class RateLimited extends Error {}
 export class TokenInvalid extends Error {}
-class GraphError extends Error {}
+/** `serviceProblem`: Meta could not be reached, failed on its side, or refused the app a permission: not about one account. */
+class GraphError extends Error {
+  constructor(message: string, readonly serviceProblem = false) {
+    super(message);
+  }
+}
+/** Thrown to the post finder (only) when Meta itself failed, so a Meta outage is not read as "not a professional account". */
+export class MetaUnavailable extends Error {}
+/** Meta's codes for its own trouble (1 unknown, 2 service) and for a permission the app lacks (10, 200). */
+const SERVICE_CODES = new Set([1, 2, 10, 200]);
 
 type GraphErrorBody = { error?: { message?: string; code?: number; error_subcode?: number } };
 type HashtagSearch = { data?: { id: string }[] };
@@ -119,7 +128,7 @@ function makeCaller(token: string): Caller {
         response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000), cache: "no-store" });
       } catch {
         // A fetch error can quote the request headers (a token with a line break in it does), so its text is never kept.
-        throw new GraphError("Meta could not be reached.");
+        throw new GraphError("Meta could not be reached.", true);
       }
       if (response.ok) return (await response.json()) as T;
       const body = (await response.json().catch(() => ({}))) as GraphErrorBody;
@@ -128,7 +137,7 @@ function makeCaller(token: string): Caller {
       const said = body.error?.message ? redactSecrets(body.error.message, token) : undefined;
       if (code !== undefined && RATE_LIMIT_CODES.has(code)) throw new RateLimited(said);
       if (code === TOKEN_CODE) throw new TokenInvalid(said);
-      throw new GraphError(said ?? `Graph ${path} failed (${response.status})`);
+      throw new GraphError(said ?? `Graph ${path} failed (${response.status})`, response.status >= 500 || (code !== undefined && SERVICE_CODES.has(code)));
     },
   };
 }
@@ -146,7 +155,7 @@ let richMediaRefused = false;
  * request without them is sent, so a field Meta renames costs the reel views
  * and nothing else. Null when the account is not professional.
  */
-async function businessDiscovery(caller: Caller, businessId: string, handle: string): Promise<BusinessDiscovery["business_discovery"] | null> {
+async function businessDiscovery(caller: Caller, businessId: string, handle: string, strict = false): Promise<BusinessDiscovery["business_discovery"] | null> {
   const read = async (media: string, limit: number) => (await caller.call<BusinessDiscovery>(businessId, { fields: discoveryFields(handle, media, limit) })).business_discovery ?? null;
   try {
     if (!richMediaRefused) {
@@ -163,6 +172,7 @@ async function businessDiscovery(caller: Caller, businessId: string, handle: str
     return await read(MEDIA_FIELDS, MEDIA_LIMIT);
   } catch (error) {
     if (error instanceof RateLimited || error instanceof TokenInvalid) throw error;
+    if (strict && error instanceof GraphError && error.serviceProblem) throw new MetaUnavailable(error.message);
     // Business Discovery only works for professional (business or creator) accounts.
     return null;
   }
@@ -241,7 +251,7 @@ export async function lookupInstagramAccount(handle: string, post: PendingPost |
 export async function recentPublicPosts(handle: string): Promise<{ ok: true; posts: PublicPost[] } | { ok: false; reason: "not_configured" | "not_professional" }> {
   const { token, businessId } = metaCredentials();
   if (!token || !businessId) return { ok: false, reason: "not_configured" };
-  const found = await businessDiscovery(makeCaller(token), businessId, handle);
+  const found = await businessDiscovery(makeCaller(token), businessId, handle, true);
   if (!found) return { ok: false, reason: "not_professional" };
   return { ok: true, posts: postsFrom(found.media?.data ?? []) };
 }

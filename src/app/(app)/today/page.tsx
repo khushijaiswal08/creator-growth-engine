@@ -26,6 +26,7 @@ import { contentRateFor, previousPeriod, resolvePeriod } from "@/lib/performance
 import { pickFor } from "@/lib/rachna";
 import { isWarmth, warmthRank } from "@/lib/reply-reader";
 import { requireUser } from "@/lib/session";
+import { connectionProblems } from "@/lib/connection-health";
 import { SEND_BLOCKED_STATUSES } from "@/lib/status";
 import { firstName } from "@/lib/template";
 
@@ -66,6 +67,8 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   const params = await searchParams;
   await runAutomationsIfStale();
   const now = new Date();
+  // Started now, alongside Home's other reads; awaited below.
+  const problemsRead = user.role === "admin" ? connectionProblems(now) : Promise.resolve([]);
   const openCampaign = openCampaignIn(view);
   const weekStart = startOfWeekInZone(now);
   const thisMonth = resolvePeriod("this-month", undefined, undefined, now);
@@ -212,9 +215,23 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   ];
   const funnelSteps = STAGES.slice(FUNNEL_FROM);
   const funnelTop = reached[FUNNEL_FROM] || 1;
+  // A background connection that stopped working: admins see it first thing, with what to do.
+  const problems = await problemsRead;
 
   return (
     <MessageComposer templates={templates} senderName={user.name}>
+      {problems.length > 0 ? (
+        <section role="alert" aria-label="Connections that need an admin" className="mb-5 grid gap-2 rounded-2xl border border-destructive/30 bg-danger-soft px-4 py-3 text-danger-text">
+          {problems.map((problem) => (
+            <p key={problem.service} className="text-sm">
+              <span className="font-extrabold">{problem.name} stopped working</span> (last tried {problem.since.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}). {problem.impact}{" "}
+              <Link href="/admin#connections" className="font-bold underline">
+                What to do
+              </Link>
+            </p>
+          ))}
+        </section>
+      ) : null}
       <header className="mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
         <div className="min-w-0">
           <h1>

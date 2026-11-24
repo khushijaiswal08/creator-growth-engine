@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { appBaseUrl } from "@/lib/app-url";
 import { automationUserId, refreshNextAction } from "@/lib/automation";
 import { classifyFile, MAX_FILE_BYTES, MAX_FILES_PER_UPLOAD, presignUpload, storageKeyFor, storageMode, storedSize } from "@/lib/content-storage";
+import { recordHealth } from "@/lib/connection-health";
 import { db } from "@/lib/db";
 import { brandName } from "@/lib/brands";
 import { createFileRequest, dropboxConfigured, dropboxIdOf, dropboxKey, dropboxRoot, ensureFolder, folderName, listFiles } from "@/lib/dropbox";
@@ -452,6 +453,9 @@ export async function checkDropboxUploads(now = new Date(), budgetMs = 20_000): 
       errors += 1;
     }
   }
+  // Every folder failing means Dropbox itself refused (a revoked sign-in, a removed app): admins are told.
+  if (errors > 0 && checked === 0) await recordHealth("dropbox", false, `Dropbox refused all ${errors} folder ${errors === 1 ? "check" : "checks"} in this run.`);
+  else if (checked > 0) await recordHealth("dropbox", true);
   return { checked, newFiles, errors };
 }
 

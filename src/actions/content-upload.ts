@@ -2,6 +2,7 @@
 
 import { headers } from "next/headers";
 import { ensureDropboxRequest, finishUpload, loadUploadTarget, recordUploadOpened, signUpload, startUpload, submitPostLink, type UploadRequest } from "@/lib/content-upload";
+import { recordHealth } from "@/lib/connection-health";
 import { callerIp, hitRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 
 const TOO_MANY_UPLOADS = "Too many uploads in a short time. Please try again in an hour.";
@@ -70,6 +71,11 @@ export async function openDropboxUpload(token: string): Promise<{ ok: true; url:
   const creator = await loadUploadTarget(link);
   if (!creator) return { ok: false, error: "This link is no longer active. Please reply to our message and we will send a new one." };
   await recordUploadOpened(creator.id);
-  const url = await ensureDropboxRequest(creator).catch(() => null);
+  const url = await ensureDropboxRequest(creator).catch(async (error: unknown) => {
+    // A creator could not get their upload page: the team must hear of it, not only the creator.
+    await recordHealth("dropbox_pages", false, `A creator could not open the upload page: ${error instanceof Error ? error.message.slice(0, 200) : "Dropbox error"}`);
+    return null;
+  });
+  if (url) await recordHealth("dropbox_pages", true);
   return url ? { ok: true, url } : { ok: false, error: "The upload page is not available right now. Please try again in a few minutes, or reply to our message with a link to your files." };
 }

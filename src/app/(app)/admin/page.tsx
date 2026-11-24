@@ -4,6 +4,8 @@ import { MarketplaceFieldsButton } from "@/components/marketplace-fields";
 import { PageHeader, Panel } from "@/components/panel";
 import { db } from "@/lib/db";
 import { erpProductsConfigured } from "@/lib/erp-products";
+import { connectionProblems } from "@/lib/connection-health";
+import { dropboxConfigured } from "@/lib/dropbox";
 import { formatUsd } from "@/lib/model-prices";
 import { emailConfigured } from "@/lib/email";
 import { formatDateTime } from "@/lib/format";
@@ -21,12 +23,13 @@ export const metadata: Metadata = { title: "Admin" };
 export default async function AdminPage() {
   await requireAdmin();
 
-  const [sampleCreators, sampleCampaigns, budget, lastScoring, marketplace] = await Promise.all([
+  const [sampleCreators, sampleCampaigns, budget, lastScoring, marketplace, problems] = await Promise.all([
     db.influencer.count({ where: { isSample: true, archived: false } }),
     db.campaign.count({ where: { isSample: true, status: { not: "archived" } } }),
     hashtagBudget(),
     db.scoringRun.findFirst({ orderBy: { startedAt: "desc" } }),
     marketplaceStatus(),
+    connectionProblems(),
   ]);
   const sampleRemaining = sampleCreators + sampleCampaigns;
 
@@ -41,6 +44,7 @@ export default async function AdminPage() {
     { name: "Instagram Creator Marketplace", ready: marketplace.configured, setting: marketplace.missing.map((name) => (name === "META_ACCESS_TOKEN" ? "META_ACCESS_TOKEN (a Page access token)" : name)).join(" and ") },
     { name: `AI fit scoring (${scoringModel()})`, ready: scoringConfigured(), setting: "ANTHROPIC_API_KEY" },
     { name: "Product list from the ERP (hourly)", ready: erpProductsConfigured(), setting: "ERP_PRODUCTS_URL and ERP_PRODUCTS_KEY" },
+    { name: "Dropbox for creators' clips", ready: dropboxConfigured(), setting: "DROPBOX_APP_KEY, DROPBOX_APP_SECRET and DROPBOX_REFRESH_TOKEN" },
     { name: "Content library storage (Cloudflare R2)", ready: storageMode() === "s3", setting: "CONTENT_S3_ENDPOINT, CONTENT_S3_BUCKET, CONTENT_S3_ACCESS_KEY_ID and CONTENT_S3_SECRET_ACCESS_KEY" },
     ...BRANDS.map((brand) => ({ name: `One-click Amazon orders, ${brand.name}`, ready: mcfConfigured(brand.id), setting: `SPAPI_LWA_CLIENT_ID, SPAPI_LWA_CLIENT_SECRET and SPAPI_REFRESH_TOKEN_${brand.id.toUpperCase().replace(/-/g, "_")}` })),
   ];
@@ -51,6 +55,29 @@ export default async function AdminPage() {
       <PageHeader title="Admin" />
 
       <div className="grid gap-4 lg:grid-cols-2">
+        <div id="connections" className="scroll-mt-20">
+        <Panel title="Connections working in the background" className="h-full">
+          {problems.length === 0 ? (
+            <p className="px-4 py-3 text-muted-foreground">No problems noted. Dropbox, the Instagram post finder and the ERP product list report here if they stop working.</p>
+          ) : (
+            <ul className="divide-y">
+              {problems.map((problem) => (
+                <li key={problem.service} className="grid gap-1 px-4 py-3 text-sm">
+                  <p className="font-bold text-danger-text">
+                    {problem.name} stopped working, last tried {problem.since.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+                  </p>
+                  {problem.error ? <p className="text-muted-foreground">What happened: {problem.error}</p> : null}
+                  <p>{problem.impact}</p>
+                  <p>
+                    <span className="font-semibold">What to do:</span> {problem.fix}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+        </div>
+
         <Panel title="Connected services">
           <dl className="divide-y">
             {services.map((service) => (

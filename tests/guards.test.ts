@@ -4067,7 +4067,7 @@ test("The upload page notes the visit, offers Dropbox for the clips and a box fo
   const actions = readFileSync("src/actions/content-upload.ts", "utf8");
   const opener = actions.slice(actions.indexOf("export async function openDropboxUpload"));
   assert.ok(opener.indexOf("hitRateLimit(") < opener.indexOf("loadUploadTarget(") && opener.indexOf("loadUploadTarget(") < opener.indexOf("ensureDropboxRequest("), "rate limited, then only for a valid link");
-  assert.ok(opener.includes(".catch(() => null)"), "a Dropbox hiccup gives the creator a message, never an error page");
+  assert.ok(opener.includes("ensureDropboxRequest(creator).catch(") && /\n {4}return null;\r?\n {2}\}\);/.test(opener) && opener.includes("The upload page is not available right now"), "a Dropbox hiccup gives the creator a message, never an error page");
   const form = readFileSync("src/app/upload/[token]/upload-form.tsx", "utf8");
   assert.ok(!form.includes("How may we use it?") && !form.includes("Please choose how we may use your content."), "the usage question is gone");
   assert.ok(!readFileSync("src/lib/content-upload.ts", "utf8").includes('status: "content_posted" } });\n      await tx.activity.create({\n        data: { userId: actor, automated: true, campaignCreatorId: creator.id, influencerId: creator.influencerId, kind: "status_change", body: `${statusChangeText(creator.status, "content_posted")}: the creator sent their files'), "files arriving never claim a post");
@@ -4208,4 +4208,52 @@ test("ERP product list: read with the key, applied on the Amazon report's rules 
       else process.env[name] = value;
     }
   }
+});
+
+test("Background connections that stop working are shown to admins (Home and Admin) with what to do; a working run clears it; notes are not written every tick", async () => {
+  const { recordHealth, connectionProblems } = await import("@/lib/connection-health");
+  const t0 = new Date("2026-11-24T06:00:00Z");
+  const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
+  const notes = () => db.apiCall.count({ where: { service: "post_finder" } });
+
+  await db.apiCall.deleteMany({ where: { service: { in: ["post_finder", "dropbox"] } } });
+  await recordHealth("post_finder", true, null, at(0));
+  await recordHealth("post_finder", true, null, at(10));
+  assert.equal(await notes(), 1, "the same good state is not noted again every tick");
+  assert.ok(!(await connectionProblems(at(11))).some((p) => p.service === "post_finder"));
+
+  await recordHealth("post_finder", false, "Meta refused the key (META_ACCESS_TOKEN expired or invalid).", at(20));
+  await recordHealth("post_finder", false, "Meta refused the key (META_ACCESS_TOKEN expired or invalid).", at(30));
+  assert.equal(await notes(), 2, "a change is noted at once, the same failure again only after an hour");
+  const problem = (await connectionProblems(at(31))).find((p) => p.service === "post_finder");
+  assert.ok(problem, "the broken connection is shown");
+  assert.match(problem!.fix, /META_ACCESS_TOKEN/);
+  assert.match(problem!.impact, /stopped finding creators' posts/);
+
+  await recordHealth("post_finder", true, null, at(40));
+  assert.ok(!(await connectionProblems(at(41))).some((p) => p.service === "post_finder"), "working again: no longer shown");
+
+  await recordHealth("dropbox", false, "Dropbox refused all 3 folder checks in this run.", at(50));
+  assert.ok((await connectionProblems(at(51))).some((p) => p.service === "dropbox"));
+  assert.ok(!(await connectionProblems(at(50 + 4 * 24 * 60))).some((p) => p.service === "dropbox"), "an old failure with nothing since is no longer shown");
+
+  // Where it is wired: the background steps note their result, only admins see it, and the Admin page explains it.
+  const finder = readFileSync("src/lib/post-finder.ts", "utf8");
+  assert.ok(finder.includes('recordHealth("post_finder", false, "Meta refused the key'));
+  assert.ok(!/RateLimited[^\n]*recordHealth/.test(finder), "Meta's rate limit is a pause, not a problem");
+  const uploads = readFileSync("src/lib/content-upload.ts", "utf8");
+  assert.ok(uploads.includes('if (errors > 0 && checked === 0) await recordHealth("dropbox", false'));
+  // The creator's upload page has its own note, so a working folder check never hides a broken page (and the other way).
+  const pageAction = readFileSync("src/actions/content-upload.ts", "utf8");
+  assert.ok(pageAction.includes('await recordHealth("dropbox_pages", false, `A creator could not open the upload page') && pageAction.includes('if (url) await recordHealth("dropbox_pages", true);'));
+  // A Meta outage or a missing permission is a problem, not "not a professional account"; a run where Meta answered
+  // with no posts at all proves nothing and notes nothing.
+  const meta = readFileSync("src/lib/fetching/adapters/meta-free.ts", "utf8");
+  assert.ok(meta.includes("businessDiscovery(makeCaller(token), businessId, handle, true)") && meta.includes("if (strict && error instanceof GraphError && error.serviceProblem) throw new MetaUnavailable(error.message);"));
+  assert.ok(finder.includes('else if (readOk > 0) await recordHealth("post_finder", true);'));
+  assert.ok(finder.indexOf('if (!read.ok && read.reason === "not_configured") break;') < finder.indexOf("data: { postsCheckedAt: now }"), "without Meta keys nobody is marked as read");
+  const home = readFileSync("src/app/(app)/today/page.tsx", "utf8");
+  assert.ok(home.includes('const problemsRead = user.role === "admin" ? connectionProblems(now) : Promise.resolve([]);') && home.includes("const problems = await problemsRead;"), "only admins see it on Home");
+  const admin = readFileSync("src/app/(app)/admin/page.tsx", "utf8");
+  assert.ok(admin.includes('id="connections"') && admin.includes("What to do:") && admin.includes("dropboxConfigured()"));
 });
