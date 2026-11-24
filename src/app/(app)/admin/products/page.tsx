@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { setOffered } from "@/actions/journey";
-import { OfferListForm, ProductUploadForm } from "@/components/journey-forms";
+import { ErpSyncForm, OfferListForm, ProductUploadForm } from "@/components/journey-forms";
 import { NativeSelect } from "@/components/native-select";
 import { EmptyRow, PageHeader, Panel } from "@/components/panel";
 import { ProductPhoto } from "@/components/product-photo";
@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { BRANDS, brandName, isBrandId } from "@/lib/brands";
 import { db } from "@/lib/db";
+import { erpProductsConfigured, lastErpProductsRun } from "@/lib/erp-products";
 import {
   isFiltered,
   isOfferStatus,
@@ -55,6 +56,8 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
     db.product.groupBy({ by: ["brandId"], where: OFFER_STATUS_WHERE.offered, _count: { _all: true } }),
     db.product.count({ where: { archived: false, stock: { not: null } } }),
   ]);
+  const erpReady = erpProductsConfigured();
+  const erpLast = erpReady ? await lastErpProductsRun() : null;
   const countOf = (rows: { brandId: string; _count: { _all: number } }[], brandId: string) =>
     rows.find((row) => row.brandId === brandId)?._count._all ?? 0;
   const allInSearch = statusCounts.reduce((sum, n) => sum + n, 0);
@@ -201,7 +204,27 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
           </Table>
         </Panel>
 
-        <Panel title="Upload products or stock" className="self-start">
+        <div className="grid gap-4 self-start">
+        <Panel title="Product list from the ERP">
+          <div className="grid gap-1 px-5 pt-4 pb-3 text-sm">
+            {!erpReady ? (
+              <p className="text-muted-foreground">Not connected yet. It needs ERP_PRODUCTS_URL and ERP_PRODUCTS_KEY in the hosting settings.</p>
+            ) : (
+              <>
+                <p className="text-muted-foreground">Read about once an hour, 8:30 am to 8:20 pm. New Amazon listings, stock and live or not live come in by themselves. Who is offered to creators stays your choice.</p>
+                {erpLast ? (
+                  <p className={erpLast.summary.outcome === "failed" ? "text-danger-text" : "text-foreground"}>
+                    <span className="font-semibold">Last read {erpLast.at.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}:</span> {erpLast.summary.message}
+                  </p>
+                ) : (
+                  <p className="text-foreground">Not read yet.</p>
+                )}
+              </>
+            )}
+          </div>
+          {erpReady ? <ErpSyncForm /> : null}
+        </Panel>
+        <Panel title="Upload products or stock">
           <ProductUploadForm />
           <details className="disclosure border-t px-5 py-4 text-sm font-medium text-muted-foreground">
             <summary>Which files work here</summary>
@@ -227,6 +250,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
             </div>
           </details>
         </Panel>
+        </div>
       </div>
     </>
   );

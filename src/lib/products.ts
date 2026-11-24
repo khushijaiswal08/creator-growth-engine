@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import Papa from "papaparse";
 import { z } from "zod";
-import { AMAZON_FOUND_SKU, ASIN_RE, categoryFor, colourSpellings, isAmazonCopy, listingKind, MAX_LISTINGS, type AmazonListing, type ListingKind } from "@/lib/amazon-listing";
+import { AMAZON_FOUND_SKU, ASIN_RE, categoryFor, categoryFromName, colourSpellings, isAmazonCopy, listingKind, MAX_LISTINGS, type AmazonListing, type ListingKind } from "@/lib/amazon-listing";
 import { BRANDS, brandName, isBrandId, isOwnLabel, type BrandId } from "@/lib/brands";
 import { normalizeHeader } from "@/lib/csv";
 import { db } from "@/lib/db";
@@ -440,4 +440,164 @@ export async function importAmazonListings(
   }
 
   return { headline, added: creates.length, updated: changed, skipped: skippedRows, hidden, notes };
+}
+
+/* ------------------------------------------------- the ERP's product list */
+
+/** One product as the ERP's creator-products address returns it (src/lib/erp-products.ts reads and checks it). */
+export type ErpProduct = {
+  sku: string;
+  asin: string | null;
+  brand: string;
+  title: string;
+  colour: string | null;
+  size: string | null;
+  image_url: string | null;
+  amazon_url: string | null;
+  is_live: boolean;
+  fba_stock: number | null;
+  price_usd: number | null;
+};
+
+/**
+ * Brings both brands' product lists in line with the ERP's (24 Nov 2026), on the same rules as
+ * the Amazon report:
+ *
+ *   - A new product is offered to creators only when its name carries the brand's name and no
+ *     other label's; whether an existing product is offered is the team's choice and never changes.
+ *   - A product the ERP shows as not live on Amazon is hidden, never deleted, and comes back when
+ *     it is live again. Stored products missing from the ERP's list are hidden too, unless the list
+ *     is much smaller than what is stored (then it is treated as a part and nothing is hidden).
+ *   - The short product name ("Tablecloth") a product already has stays; a new product gets one
+ *     from its name. Stock is the ERP's Amazon warehouse count. Where the ERP is silent (no
+ *     price yet, no photo), what is stored stays.
+ *
+ * With checkOnly the report is worked out in full but nothing is written.
+ */
+export async function importErpProducts(
+  rows: ErpProduct[],
+  source: ImportSource,
+  options: { checkOnly?: boolean } = {},
+): Promise<ProductImportReport> {
+  if (rows.length === 0) return { error: "The ERP's product list came back empty, so nothing was changed." };
+  const ownAsins = new Set(rows.filter((row) => row.asin && !AMAZON_FOUND_SKU.test(row.sku)).map((row) => row.asin));
+  const stored = await loadProducts();
+  const spelling = colourSpellings(rows.map((row) => row.colour || stored.get(row.sku.toLowerCase())?.color || ""));
+
+  const creates: NewProduct[] = [];
+  const updates: ProductUpdate[] = [];
+  const seen = new Set<string>();
+  const perBrand = new Map<BrandId, { listed: number; live: number }>();
+  let unchanged = 0;
+  let restored = 0;
+  let hiddenNotLive = 0;
+  let repeated = 0;
+  let otherBrand = 0;
+  let unknownBrand = 0;
+  let amazonCopies = 0;
+  let notOffered = 0;
+
+  // Every SKU the ERP lists, whatever happens to its row below: a product the ERP has is never
+  // hidden as "missing" (only Amazon's own duplicates, which are left out on purpose, are not counted).
+  const listedAnywhere = new Set<string>();
+  for (const row of rows) {
+    const key = row.sku.toLowerCase();
+    if (AMAZON_FOUND_SKU.test(row.sku) && row.asin && ownAsins.has(row.asin)) {
+      amazonCopies += 1;
+      continue;
+    }
+    listedAnywhere.add(key);
+    if (!isBrandId(row.brand)) {
+      unknownBrand += 1;
+      continue;
+    }
+    const brandId: BrandId = row.brand;
+    if (seen.has(key)) {
+      repeated += 1;
+      continue;
+    }
+    const current = stored.get(key);
+    if (current && current.brandId !== brandId) {
+      otherBrand += 1;
+      continue;
+    }
+    seen.add(key);
+    const tally = perBrand.get(brandId) ?? { listed: 0, live: 0 };
+    tally.listed += 1;
+    if (row.is_live) tally.live += 1;
+    perBrand.set(brandId, tally);
+
+    const name = tidyTitle(row.title);
+    const asin = row.asin && ASIN_RE.test(row.asin) ? row.asin : null;
+    const amazonUrl = (row.amazon_url && /^https:\/\//.test(row.amazon_url) ? webAddress(row.amazon_url) : null) ?? amazonUrlFor(asin);
+    const imageUrl = row.image_url && /^https:\/\//.test(row.image_url) ? webAddress(row.image_url) : null;
+    const price = typeof row.price_usd === "number" && Number.isFinite(row.price_usd) && row.price_usd >= 0 && row.price_usd < 100_000_000 ? row.price_usd.toFixed(2) : null;
+    const stock = typeof row.fba_stock === "number" && Number.isInteger(row.fba_stock) && row.fba_stock >= 0 ? row.fba_stock : null;
+    const own = isOwnLabel(brandId, { brandName: "", name });
+    const next: ProductValues = {
+      title: current?.title || categoryFromName(name),
+      listingName: name || current?.listingName || null,
+      color: spelling.get((row.colour || current?.color || "").toLowerCase()) ?? current?.color ?? null,
+      size: row.size || current?.size || null,
+      asin: asin ?? current?.asin ?? null,
+      amazonUrl: amazonUrl ?? current?.amazonUrl ?? null,
+      websiteUrl: current?.websiteUrl ?? null,
+      imageUrl: imageUrl ?? current?.imageUrl ?? null,
+      price: price ?? current?.price ?? null,
+      stock: stock ?? current?.stock ?? null,
+      giftable: current ? current.giftable : own,
+      archived: !row.is_live,
+    };
+    if (!current && !next.giftable) notOffered += 1;
+
+    if (!current) creates.push({ brandId, sku: row.sku, ...next });
+    else if (differs(current, next)) {
+      updates.push({ id: current.id, ...next });
+      if (current.archived && !next.archived) restored += 1;
+      if (!current.archived && next.archived) hiddenNotLive += 1;
+    } else unchanged += 1;
+  }
+  if (seen.size === 0) return { error: "None of the ERP's products belong to Ridhi Block Print or Cotton Print Club, so nothing was changed." };
+
+  // Stored products the ERP's list does not have at all, brand by brand.
+  const notes: string[] = [];
+  let hiddenMissing = 0;
+  for (const brand of BRANDS) {
+    const mine = [...stored.values()].filter((product) => product.brandId === brand.id);
+    const gone = mine.filter((product) => !product.archived && !listedAnywhere.has(product.sku.toLowerCase()));
+    if (gone.length === 0) continue;
+    const listed = perBrand.get(brand.id)?.listed ?? 0;
+    if (listed * 2 < mine.filter((product) => !product.archived).length) {
+      notes.push(
+        `The ERP's list for ${brand.name} is much smaller than the stored list, so it was treated as a part of the catalogue: ${count(gone.length, "stored product")} missing from it ${gone.length === 1 ? "was" : "were"} left as ${gone.length === 1 ? "it is" : "they are"}.`,
+      );
+      continue;
+    }
+    for (const product of gone) updates.push({ id: product.id, ...valuesOf(product), archived: true });
+    hiddenMissing += gone.length;
+  }
+  const hidden = hiddenNotLive + hiddenMissing;
+  const changed = updates.length - hidden;
+
+  const parts: string[] = [];
+  if (amazonCopies > 0) parts.push(count(amazonCopies, "duplicate Amazon made of a product already listed", "duplicates Amazon made of products already listed"));
+  if (repeated > 0) parts.push(count(repeated, "repeated SKU"));
+  if (otherBrand > 0) parts.push(count(otherBrand, "SKU stored under the other brand", "SKUs stored under the other brand"));
+  if (unknownBrand > 0) parts.push(count(unknownBrand, "product of another brand", "products of other brands"));
+  if (parts.length > 0) notes.push(`Left out: ${parts.join(", ")}.`);
+  if (notOffered > 0) {
+    notes.push(
+      `${count(notOffered, "new product")} ${notOffered === 1 ? "is" : "are"} not offered to creators because the name does not carry the brand's name (or carries another label's). Use "Not offered" in the list to review them.`,
+    );
+  }
+  if (hiddenNotLive > 0) notes.push(`${count(hiddenNotLive, "product")} ${hiddenNotLive === 1 ? "is" : "are"} no longer live on Amazon and ${hiddenNotLive === 1 ? "was" : "were"} hidden from creators. Nothing was deleted.`);
+  if (hiddenMissing > 0) notes.push(`${count(hiddenMissing, "stored product")} ${hiddenMissing === 1 ? "is" : "are"} not in the ERP's list at all and ${hiddenMissing === 1 ? "was" : "were"} hidden from creators. Nothing was deleted.`);
+  if (restored > 0) notes.push(`${count(restored, "product")} that had been hidden ${restored === 1 ? "is" : "are"} live again and ${restored === 1 ? "was" : "were"} put back.`);
+
+  const live = [...perBrand.values()].reduce((sum, tally) => sum + tally.live, 0);
+  const headline = `${count(seen.size, "product")} in the ERP (${live.toLocaleString("en-US")} live): ${creates.length.toLocaleString("en-US")} added, ${changed.toLocaleString("en-US")} updated, ${unchanged.toLocaleString("en-US")} already up to date${hidden > 0 ? `, ${hidden.toLocaleString("en-US")} hidden` : ""}.`;
+  if (!options.checkOnly && (creates.length > 0 || updates.length > 0)) {
+    await writeChanges(creates, updates, { userId: source.userId, body: `Product list updated from ${source.fileName}: ${headline}` });
+  }
+  return { headline, added: creates.length, updated: changed, skipped: rows.length - seen.size, hidden, notes };
 }

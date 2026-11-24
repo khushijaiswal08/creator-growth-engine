@@ -5,6 +5,8 @@ import { CAMPAIGN_TIMINGS_SELECT, nextActionFor, TERMINAL_STATUSES, type Campaig
 import { CREATOR_STATUSES, statusChangeText } from "@/lib/status";
 
 const AUTOMATION_EMAIL = "automation@system.invalid";
+/** Rows in AutomationRun that are not the daily automations: the ERP product reads (src/lib/erp-products.ts). */
+export const NOT_AUTOMATION_RUNS = ["erp_products"];
 
 /**
  * The account automatic actions are logged under, so a manager can always
@@ -215,7 +217,7 @@ const STALE_AFTER_MS = 6 * 60 * 60 * 1000;
  * calls this, so things keep moving even where no scheduler is set up.
  */
 export async function runAutomationsIfStale(now = new Date()): Promise<void> {
-  const last = await db.automationRun.findFirst({ orderBy: { startedAt: "desc" }, select: { startedAt: true } });
+  const last = await db.automationRun.findFirst({ where: { trigger: { notIn: NOT_AUTOMATION_RUNS } }, orderBy: { startedAt: "desc" }, select: { startedAt: true } });
   if (last && now.getTime() - last.startedAt.getTime() < STALE_AFTER_MS) return;
   try {
     await runAutomations("dashboard", now);

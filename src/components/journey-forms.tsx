@@ -2,7 +2,7 @@
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { importTracking, updateGift } from "@/actions/gifts";
-import { addPost, runAutomationsNow, saveCampaignAutomation, setOfferedForList, uploadProducts } from "@/actions/journey";
+import { addPost, runAutomationsNow, saveCampaignAutomation, setOfferedForList, syncProductsFromErp, uploadProducts } from "@/actions/journey";
 import { logReply, readReplyText } from "@/actions/replies";
 import { Cloud as RachnaCloud, RachnaPortrait, useRachna } from "@/components/rachna/rachna";
 import { FormError } from "@/components/form-error";
@@ -461,6 +461,31 @@ export function ProductUploadForm() {
       <div>
         <SubmitButton variant="action" pending={reading || pending} pendingLabel={reading ? "Reading the file..." : "Importing..."}>
           Import products
+        </SubmitButton>
+      </div>
+    </form>
+  );
+}
+
+/** Admin: read the ERP's product list now instead of waiting for the hourly read. */
+export function ErpSyncForm() {
+  const [report, dispatch, pending] = useActionState(syncProductsFromErp, null);
+  return (
+    <form action={dispatch} className="grid gap-3 px-5 pb-5">
+      {report?.error ? (
+        <p role="alert" className="rounded-md border border-destructive/30 bg-danger-soft px-3 py-2 text-danger-text">
+          {report.error}
+        </p>
+      ) : null}
+      {!report?.error && report?.headline ? (
+        <p role="status" className="rounded-md bg-success-soft px-3 py-2 text-success-text">
+          {report.headline}
+        </p>
+      ) : null}
+      {!report?.error ? <ImportNotes notes={report?.notes} /> : null}
+      <div>
+        <SubmitButton variant="outline" pending={pending} pendingLabel="Reading the ERP...">
+          Sync now
         </SubmitButton>
       </div>
     </form>

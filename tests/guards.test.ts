@@ -4072,3 +4072,140 @@ test("The upload page notes the visit, offers Dropbox for the clips and a box fo
   assert.ok(!form.includes("How may we use it?") && !form.includes("Please choose how we may use your content."), "the usage question is gone");
   assert.ok(!readFileSync("src/lib/content-upload.ts", "utf8").includes('status: "content_posted" } });\n      await tx.activity.create({\n        data: { userId: actor, automated: true, campaignCreatorId: creator.id, influencerId: creator.influencerId, kind: "status_change", body: `${statusChangeText(creator.status, "content_posted")}: the creator sent their files'), "files arriving never claim a post");
 });
+
+test("ERP product list: read with the key, applied on the Amazon report's rules (team's offer choice kept, nothing deleted), ETag answered with 304, a bad answer changes nothing", async () => {
+  const { syncErpProducts, lastErpProductsRun } = await import("@/lib/erp-products");
+  const { categoryFromName } = await import("@/lib/amazon-listing");
+
+  // A short product name from the listing name alone.
+  assert.equal(categoryFromName("Ridhi Indigo Hand Block Print Table Runner 14x72"), "Table Runner");
+  assert.equal(categoryFromName("Cotton Print Club Marigold Tablecloth 60x90"), "Tablecloth");
+  assert.equal(categoryFromName("Set of 4 Cloth Napkins, Sage"), "Napkins");
+  assert.equal(categoryFromName("Floral Cushion Cover 18x18"), "Pillow Cover");
+  assert.equal(categoryFromName("Something new"), "Other");
+  // Real listing names that a word in them could mislead (checked against the stored catalogue).
+  assert.equal(categoryFromName("Ridhi Taupe Quilted Water Bottle Holder Bag with Strap and Flap Closure"), "Water Bottle Holder");
+  assert.equal(categoryFromName("Ridhi Queen Quilt Set with 2 Pillow Shams"), "Quilt");
+  assert.equal(categoryFromName("Quilted Cotton Tote Bag, a Perfect Stocking Stuffer"), "Tote Bag");
+  assert.equal(categoryFromName("CPC Emerald Green Block Print Cotton Pen Holder Set of 2"), "Desk Organizer");
+  // Daily automations never mistake an ERP read for their own run.
+  assert.ok(readFileSync("src/lib/automation.ts", "utf8").includes("where: { trigger: { notIn: NOT_AUTOMATION_RUNS } }"));
+  assert.ok(readFileSync("src/app/(app)/today/page.tsx", "utf8").includes("trigger: { notIn: NOT_AUTOMATION_RUNS }"));
+
+  await db.product.createMany({
+    data: [
+      { brandId: "cotton-print-club", sku: "ERPT-TC-1", title: "Tablecloth", color: "Marigold", stock: 1, giftable: false },
+      { brandId: "cotton-print-club", sku: "ERPT-GONE", title: "Napkins", stock: 3, giftable: true },
+      // Stored under CPC, listed by the ERP under Ridhi: left as it is, never hidden as "missing".
+      { brandId: "cotton-print-club", sku: "ERPT-MIXED", title: "Coasters", stock: 4, giftable: true },
+    ],
+  });
+  const KEY = "erp-products-test-key";
+  let feed: unknown = null;
+  const seen: { auth?: string; ifNoneMatch?: string }[] = [];
+  const server = http.createServer((req, res) => {
+    seen.push({ auth: req.headers.authorization, ifNoneMatch: req.headers["if-none-match"] as string | undefined });
+    if (req.headers.authorization !== `Bearer ${KEY}`) {
+      res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ ok: false, error: `bad key ${req.headers.authorization ?? ""}` }));
+      return;
+    }
+    if (req.headers["if-none-match"] === '"v1"') {
+      res.writeHead(304).end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json", etag: '"v1"' }).end(JSON.stringify(feed));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const saved = { url: process.env.ERP_PRODUCTS_URL, key: process.env.ERP_PRODUCTS_KEY, header: process.env.ERP_PRODUCTS_KEY_HEADER };
+  const product = (sku: string) => db.product.findUniqueOrThrow({ where: { sku } });
+  try {
+    delete process.env.ERP_PRODUCTS_URL;
+    delete process.env.ERP_PRODUCTS_KEY;
+    delete process.env.ERP_PRODUCTS_KEY_HEADER;
+    assert.equal((await syncErpProducts()).outcome, "skipped", "not set up: nothing is read");
+
+    process.env.ERP_PRODUCTS_URL = `http://127.0.0.1:${port}/functions/v1/creator-products`;
+    process.env.ERP_PRODUCTS_KEY = "the-wrong-key";
+    const row = (sku: string, brand: string, title: string, extra: Record<string, unknown> = {}) => ({
+      sku, asin: null, parent_asin: null, brand, title, colour: null, size: null, image_url: null, amazon_url: null, is_live: true, amazon_status: "Active", fba_stock: 0, price_usd: null, ...extra,
+    });
+    feed = {
+      ok: true,
+      count: 6,
+      refreshed_at: "2026-11-24T05:00:00Z",
+      products: [
+        row("ERPT-TC-1", "cotton-print-club", "Cotton Print Club Marigold Tablecloth 60x90", { colour: "Marigold", fba_stock: 42, asin: "B0ERPTEST1", image_url: "https://m.media-amazon.com/images/I/test.jpg" }),
+        row("ERPT-NEW-1", "ridhi", "Ridhi Indigo Hand Block Print Table Runner 14x72", { fba_stock: 5, asin: "B0ERPTEST2" }),
+        row("ERPT-NEW-2", "ridhi", "Fabricrush Floral Dress", { fba_stock: 9 }),
+        row("ERPT-NEW-3", "cotton-print-club", "PreppyLoom Washable Rug", { fba_stock: 2 }),
+        row("ERPT-GONE", "cotton-print-club", "Cotton Print Club Sage Napkins", { is_live: false, amazon_status: "Inactive" }),
+        row("ERPT-ACME", "acme", "Someone else's product"),
+        row("ERPT-MIXED", "ridhi", "Ridhi Coasters", { fba_stock: "7" }),
+        row("ERPT-TEXTNUM", "ridhi", "Ridhi Sage Napkins Set of 4", { fba_stock: "12", price_usd: "24.99", is_live: "true" }),
+      ],
+    };
+    const refused = await syncErpProducts({ force: true });
+    assert.equal(refused.outcome, "failed");
+    assert.match(refused.message, /refused Creator Setu's key/);
+    assert.equal((await product("ERPT-TC-1")).stock, 1, "a refused read changes nothing");
+    assert.equal(await db.product.count({ where: { sku: "ERPT-NEW-1" } }), 0);
+
+    process.env.ERP_PRODUCTS_KEY = KEY;
+    const first = await syncErpProducts({ force: true });
+    assert.equal(first.outcome, "updated", first.message);
+    const tc = await product("ERPT-TC-1");
+    assert.equal(tc.stock, 42, "stock is the ERP's Amazon warehouse count");
+    assert.equal(tc.giftable, false, "the team's choice to not offer it stays");
+    assert.equal(tc.title, "Tablecloth");
+    assert.equal(tc.listingName, "Cotton Print Club Marigold Tablecloth 60x90");
+    assert.equal(tc.amazonUrl, "https://www.amazon.com/dp/B0ERPTEST1");
+    assert.equal(tc.imageUrl, "https://m.media-amazon.com/images/I/test.jpg");
+    const runner = await product("ERPT-NEW-1");
+    assert.deepEqual([runner.brandId, runner.title, runner.giftable, runner.archived, runner.stock], ["ridhi", "Table Runner", true, false, 5], "a new own-label product is added and offered");
+    assert.equal((await product("ERPT-NEW-2")).giftable, false, "another label (Fabricrush) is added but not offered");
+    assert.equal((await product("ERPT-NEW-3")).giftable, false, "a name without the brand's name is not offered");
+    const gone = await product("ERPT-GONE");
+    assert.equal(gone.archived, true, "not live on Amazon: hidden");
+    assert.equal(await db.product.count({ where: { sku: "ERPT-ACME" } }), 0, "another company's product is left out");
+    const mixed = await product("ERPT-MIXED");
+    assert.deepEqual([mixed.brandId, mixed.archived, mixed.stock], ["cotton-print-club", false, 4], "a SKU the ERP lists under the other brand is left as it is, not hidden");
+    const textNumbers = await product("ERPT-TEXTNUM");
+    assert.deepEqual([textNumbers.stock, textNumbers.price?.toFixed(2), textNumbers.archived, textNumbers.title], [12, "24.99", false, "Napkins"], "numbers sent as text are read");
+
+    // Read again too soon: not due. Later: the ETag goes back and a 304 costs nothing.
+    assert.equal((await syncErpProducts()).outcome, "skipped");
+    const later = await syncErpProducts({ now: new Date(Date.now() + 2 * 60 * 60 * 1000) });
+    assert.equal(later.outcome, "unchanged");
+    assert.equal(seen.at(-1)?.ifNoneMatch, '"v1"');
+    // "Sync now" reads the whole list again (no ETag) and finds nothing to change.
+    const again = await syncErpProducts({ force: true });
+    assert.equal(again.outcome, "unchanged", again.message);
+    assert.equal(seen.at(-1)?.ifNoneMatch, undefined);
+
+    // It comes back live: put back, never re-created.
+    (feed as { products: Record<string, unknown>[] }).products[4].is_live = true;
+    await syncErpProducts({ force: true });
+    assert.equal((await product("ERPT-GONE")).archived, false);
+    assert.equal(await db.product.count({ where: { sku: "ERPT-GONE" } }), 1);
+
+    // A mostly unreadable answer is not applied.
+    feed = { ok: true, products: [{ sku: "" }, { nope: 1 }, row("ERPT-TC-1", "cotton-print-club", "x", { fba_stock: 0 })] };
+    const bad = await syncErpProducts({ force: true });
+    assert.equal(bad.outcome, "failed");
+    assert.equal((await product("ERPT-TC-1")).stock, 42, "nothing changed on a bad answer");
+    feed = { ok: false, error: "down" };
+    assert.equal((await syncErpProducts({ force: true })).outcome, "failed");
+
+    // The key is never stored, even when the other side echoes it back.
+    const calls = await db.apiCall.findMany({ where: { service: "erp_products" } });
+    assert.ok(calls.length >= 6 && calls.every((call) => !(call.error ?? "").includes(KEY)));
+    assert.match((await lastErpProductsRun())?.summary.message ?? "", /not the product list/);
+  } finally {
+    server.close();
+    for (const [name, value] of [["ERP_PRODUCTS_URL", saved.url], ["ERP_PRODUCTS_KEY", saved.key], ["ERP_PRODUCTS_KEY_HEADER", saved.header]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});

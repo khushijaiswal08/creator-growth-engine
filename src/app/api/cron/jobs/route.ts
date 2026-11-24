@@ -6,6 +6,7 @@ import { tickJobs } from "@/lib/jobs";
 import { mcfConfigured } from "@/lib/mcf";
 import { autoSendApprovedGifts } from "@/lib/mcf-auto";
 import { syncAmazonOrders } from "@/lib/mcf-flow";
+import { erpProductsConfigured, syncErpProducts } from "@/lib/erp-products";
 import { findCreatorPosts } from "@/lib/post-finder";
 
 export const dynamic = "force-dynamic";
@@ -39,5 +40,14 @@ export async function GET(request: Request) {
   // The post finder: a few shipped creators' public posts per tick (each creator once a day), with what time is left.
   const postsBudgetMs = Math.min(2_500, 8_000 - (Date.now() - started));
   const posts = postsBudgetMs > 800 ? await findCreatorPosts(now, postsBudgetMs).catch(() => null) : null;
-  return Response.json({ ok: true, ...jobs, amazon, autoSend, dropbox, posts });
+  // The ERP's product list, about once an hour, on a tick with enough time left (most reads are a short "no change").
+  const productsBudgetMs = 8_000 - (Date.now() - started);
+  const products =
+    erpProductsConfigured() && productsBudgetMs > 3_000
+      ? await syncErpProducts({ now, timeoutMs: Math.min(5_000, productsBudgetMs - 2_000) }).then(
+          (result) => ({ outcome: result.outcome, message: result.message }),
+          () => null,
+        )
+      : null;
+  return Response.json({ ok: true, ...jobs, amazon, autoSend, dropbox, posts, products });
 }

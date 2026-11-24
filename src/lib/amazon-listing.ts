@@ -233,3 +233,45 @@ export function colourSpellings(colours: string[]): Map<string, string> {
   }
   return new Map([...counts].map(([key, spellings]) => [key, [...spellings].sort((a, b) => b[1] - a[1])[0][0]]));
 }
+
+/**
+ * The short product name from a listing's full name alone, for lists that do not carry Amazon's
+ * product type (the ERP's product list, 24 Nov 2026). The more specific wording is tried first;
+ * "Other" when nothing fits, so a person can see it and decide.
+ */
+const CATEGORY_BY_NAME: { pattern: RegExp; name: string }[] = [
+  // Bags and holders first: "Quilted Water Bottle Holder", "Quilted Tote" are the bag, not a quilt.
+  { pattern: /bottle (?:holder|bag|sling|carrier|cover)/i, name: "Water Bottle Holder" },
+  { pattern: /\btote\b|shopping bag/i, name: "Tote Bag" },
+  { pattern: /cosmetic|makeup (?:bag|pouch)|toiletry/i, name: "Cosmetic Bag" },
+  { pattern: /tissue/i, name: "Tissue Box Cover" },
+  { pattern: /organi[sz]er|caddy|pen holder/i, name: "Desk Organizer" },
+  { pattern: /sticky note/i, name: "Sticky Note Holder" },
+  { pattern: /tree ?skirt/i, name: "Christmas Tree Skirt" },
+  { pattern: /\bstockings?\b(?!\s*stuffer)/i, name: "Christmas Stocking" },
+  { pattern: /table ?runner/i, name: "Table Runner" },
+  { pattern: /table ?cloth|table ?cover/i, name: "Tablecloth" },
+  { pattern: /napkin/i, name: "Napkins" },
+  { pattern: /place ?mat/i, name: "Placemats" },
+  { pattern: /coaster/i, name: "Coasters" },
+  { pattern: /pillow insert|cushion insert/i, name: "Pillow Insert" },
+  { pattern: /chair (?:pad|cushion)|seat (?:pad|cushion)/i, name: "Chair Cushion" },
+  // A quilt set comes with shams: the quilt decides. "Quilted" alone does not make a quilt.
+  { pattern: /\bquilts?\b|quilt set|coverlet/i, name: "Quilt" },
+  { pattern: /pillow ?case|pillow cover|cushion cover|pillow sham|\bshams?\b/i, name: "Pillow Cover" },
+  { pattern: /apron/i, name: "Apron" },
+  { pattern: /curtain|drape/i, name: "Curtain" },
+  { pattern: /\brugs?\b|\bdhurrie/i, name: "Rug" },
+  { pattern: /\bdress(?:es)?\b/i, name: "Dress" },
+  { pattern: /lamp ?shade/i, name: "Lamp Shade" },
+  { pattern: /picture frame|photo frame/i, name: "Picture Frame" },
+  { pattern: /journal|notebook/i, name: "Journal" },
+  { pattern: /bath towel/i, name: "Bath Towel" },
+  { pattern: /dish ?cloth|wash ?cloth/i, name: "Dish Cloth" },
+  { pattern: /kitchen towel|tea towel/i, name: "Kitchen Towel" },
+  { pattern: /bottle/i, name: "Water Bottle Holder" },
+];
+
+export function categoryFromName(listingName: string): string {
+  return CATEGORY_BY_NAME.find((rule) => rule.pattern.test(listingName))?.name ?? "Other";
+}

@@ -13,7 +13,7 @@ import { RunAutomationsButton } from "@/components/journey-forms";
 import { MessageComposer } from "@/components/message-button";
 import { TaskList, type TaskRow } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
-import { runAutomationsIfStale } from "@/lib/automation";
+import { NOT_AUTOMATION_RUNS, runAutomationsIfStale } from "@/lib/automation";
 import { activityIn, brandsIn, viewed } from "@/lib/brand-scope";
 import { brandName, DEFAULT_BRAND } from "@/lib/brands";
 import { AMAZON_CONSOLE_URL, REACHABLE_INFLUENCER_SELECT } from "@/lib/channels";
@@ -112,7 +112,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
     ),
     db.campaignCreator.groupBy({ by: ["status"], where: notArchived, _count: { _all: true } }),
     db.template.findMany({ where: { archived: false }, orderBy: { name: "asc" }, select: { id: true, name: true, purpose: true, body: true } }),
-    db.automationRun.findFirst({ where: { finishedAt: { not: null } }, orderBy: { startedAt: "desc" }, select: { startedAt: true } }),
+    db.automationRun.findFirst({ where: { finishedAt: { not: null }, trigger: { notIn: NOT_AUTOMATION_RUNS } }, orderBy: { startedAt: "desc" }, select: { startedAt: true } }),
     db.activity.findMany({
       where: activityIn(view, user.id),
       orderBy: { createdAt: "desc" },

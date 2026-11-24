@@ -3,6 +3,7 @@ import { ArchiveSampleButton, SendSummaryButton } from "@/components/admin-forms
 import { MarketplaceFieldsButton } from "@/components/marketplace-fields";
 import { PageHeader, Panel } from "@/components/panel";
 import { db } from "@/lib/db";
+import { erpProductsConfigured } from "@/lib/erp-products";
 import { formatUsd } from "@/lib/model-prices";
 import { emailConfigured } from "@/lib/email";
 import { formatDateTime } from "@/lib/format";
@@ -39,6 +40,7 @@ export default async function AdminPage() {
     },
     { name: "Instagram Creator Marketplace", ready: marketplace.configured, setting: marketplace.missing.map((name) => (name === "META_ACCESS_TOKEN" ? "META_ACCESS_TOKEN (a Page access token)" : name)).join(" and ") },
     { name: `AI fit scoring (${scoringModel()})`, ready: scoringConfigured(), setting: "ANTHROPIC_API_KEY" },
+    { name: "Product list from the ERP (hourly)", ready: erpProductsConfigured(), setting: "ERP_PRODUCTS_URL and ERP_PRODUCTS_KEY" },
     { name: "Content library storage (Cloudflare R2)", ready: storageMode() === "s3", setting: "CONTENT_S3_ENDPOINT, CONTENT_S3_BUCKET, CONTENT_S3_ACCESS_KEY_ID and CONTENT_S3_SECRET_ACCESS_KEY" },
     ...BRANDS.map((brand) => ({ name: `One-click Amazon orders, ${brand.name}`, ready: mcfConfigured(brand.id), setting: `SPAPI_LWA_CLIENT_ID, SPAPI_LWA_CLIENT_SECRET and SPAPI_REFRESH_TOKEN_${brand.id.toUpperCase().replace(/-/g, "_")}` })),
   ];

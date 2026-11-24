@@ -7,6 +7,7 @@ import { allowed } from "@/lib/brand-scope";
 import { brandName, isBrandId } from "@/lib/brands";
 import { findRecordedPost } from "@/lib/content-upload";
 import { db } from "@/lib/db";
+import { syncErpProducts } from "@/lib/erp-products";
 import { field, MAX_IMPORT_BYTES, type FormState } from "@/lib/form";
 import { TIMING_FIELDS } from "@/lib/next-action";
 import { isPostFormat } from "@/lib/post-formats";
@@ -60,6 +61,23 @@ export async function uploadProducts(_prev: ProductImportReport, formData: FormD
     // The import is written in one transaction, so a failure leaves the list as it was.
     console.error("Product import failed", error);
     return { error: "The import failed and nothing was changed. Please try again." };
+  }
+}
+
+/** Admin only. Reads the ERP's product list now (src/lib/erp-products.ts), the whole list, not only what changed. */
+export async function syncProductsFromErp(_prev: ProductImportReport, _formData: FormData): Promise<ProductImportReport> {
+  const user = await requireUser();
+  if (user.role !== "admin") return { error: "Only an admin can change the product list." };
+  try {
+    // Inside the hosting's ~10-second limit, with time left to apply the list.
+    const result = await syncErpProducts({ force: true, userId: user.id, timeoutMs: 6_000 });
+    revalidatePath("/admin/products");
+    if (result.outcome === "failed" || result.outcome === "skipped") return { error: result.message };
+    return result.report ? { ...result.report, headline: result.message } : { headline: result.message };
+  } catch (error) {
+    // The changes are written in one transaction, so a failure leaves the list as it was.
+    console.error("ERP product sync failed", error);
+    return { error: "The sync failed and nothing was changed. Please try again." };
   }
 }
 
