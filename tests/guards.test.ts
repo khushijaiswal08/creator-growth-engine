@@ -1954,6 +1954,17 @@ test("a creator's upload link takes their files, checks what arrived, and hands 
   await db.post.create({ data: { campaignCreatorId: creator.id, socialProfileId: (await db.socialProfile.findFirstOrThrow({ where: { influencerId: creator.influencerId } })).id, url: "https://instagram.com/reel/abc123" } });
   assert.equal(samePostKey(base.postUrl), samePostKey("https://instagram.com/reel/abc123"));
   assert.notEqual(samePostKey("https://www.youtube.com/watch?v=one"), samePostKey("https://www.youtube.com/watch?v=two"));
+  // Instagram shows one post under several addresses: all of them are the same post (24 Nov 2026).
+  for (const form of ["https://www.instagram.com/p/abc123/", "https://www.instagram.com/reels/abc123/?igsh=x", "https://www.instagram.com/tv/abc123", "https://www.instagram.com/some.creator/reel/abc123/"]) {
+    assert.equal(samePostKey(form), samePostKey("https://instagram.com/reel/abc123"), form);
+  }
+  assert.notEqual(samePostKey("https://www.instagram.com/p/abc123/"), samePostKey("https://www.instagram.com/p/abc124/"));
+  // A share link carries a share token, not the post's code, and a sound page is not a post: neither is read as one.
+  assert.notEqual(samePostKey("https://www.instagram.com/share/reel/abc123/"), samePostKey("https://www.instagram.com/p/abc123/"));
+  assert.notEqual(samePostKey("https://www.instagram.com/reels/audio/111/"), samePostKey("https://www.instagram.com/reels/audio/222/"));
+  // The team's own "log a post" checks the same way before writing.
+  const journeySource = readFileSync("src/actions/journey.ts", "utf8");
+  assert.ok(journeySource.indexOf("findRecordedPost(tx, url.toString())") > 0 && journeySource.indexOf("findRecordedPost(tx, url.toString())") < journeySource.indexOf("await tx.post.create("), "log a post looks for the same post first");
 
   const started = await startUpload(token, { ...base, files: [video, photo] });
   assert.ok(started.ok);
@@ -3942,6 +3953,9 @@ test("The content link: opening it is only noted; files landing in the creator's
     const other = await makeCreator(campaign.id, "dropbox_other", { status: "content_expected" });
     await db.post.create({ data: { campaignCreatorId: other.id, socialProfileId: (await db.socialProfile.findFirstOrThrow({ where: { influencerId: other.influencerId } })).id, url: "https://www.instagram.com/reel/sharedcollab/" } });
     assert.match(((await submitPostLink(token, "https://www.instagram.com/reel/sharedcollab/")) as { error: string }).error, /already have this post on record/);
+    // The same post copied another way (/p/ instead of /reel/, a share link) is still someone else's.
+    assert.match(((await submitPostLink(token, "https://www.instagram.com/p/sharedcollab/?igsh=abc")) as { error: string }).error, /already have this post on record/);
+    assert.match(((await submitPostLink(token, "https://www.instagram.com/someone/reel/sharedcollab/")) as { error: string }).error, /already have this post on record/);
     assert.equal((await load()).status, "content_received");
     assert.deepEqual(await submitPostLink(token, "https://www.instagram.com/reel/dropboxtara/?igsh=abc"), { ok: true });
     assert.deepEqual(await submitPostLink(token, "https://instagram.com/reel/dropboxtara"), { ok: true }, "the same post again is fine and adds nothing");
@@ -3971,6 +3985,20 @@ test("The post finder suggests posts about our gift after it shipped, never reco
   assert.equal(whyOurs("My new tablecloth is here", "cotton-print-club", ["Tablecloth"]), "mentions tablecloth (product word)");
   assert.equal(whyOurs("Coffee time", "cotton-print-club", ["Tablecloth"]), null);
   assert.equal(whyOurs("cpc vibes", "cotton-print-club", []), null, "very short brand names are not used");
+  // The product as creators write it: singular, plural, other names (24 Nov 2026).
+  const { productWords } = await import("@/lib/post-finder");
+  assert.equal(whyOurs("Look at this napkin fold", "cotton-print-club", productWords("Napkins")), "mentions napkin (product word)");
+  assert.equal(whyOurs("New runners for the dining table", "cotton-print-club", productWords("Table Runner")), "mentions runner (product word)");
+  assert.equal(whyOurs("Cushion covers for autumn", "cotton-print-club", productWords("Pillow Cover")), "mentions cushion cover (product word)");
+  assert.equal(whyOurs("Two place mats and a candle", "cotton-print-club", productWords("Placemats")), "mentions place mat (product word)");
+  assert.equal(whyOurs("My new dresses", "cotton-print-club", productWords("Dress")), "mentions dress (product word)");
+  assert.equal(whyOurs("A rugged hike today", "cotton-print-club", productWords("Rug")), null, "a word inside another word does not count");
+  assert.equal(whyOurs("Coffee time", "cotton-print-club", productWords("Napkins")), null);
+  assert.equal(whyOurs("New place-mats for brunch", "cotton-print-club", productWords("Placemats")), "mentions place mat (product word)", "a hyphen reads as a space");
+  assert.equal(whyOurs("Our tree skirt finally arrived!", "cotton-print-club", productWords("Christmas Tree Skirt")), "mentions tree skirt (product word)");
+  assert.equal(whyOurs("my new dish", "cotton-print-club", productWords("Dishes")), "mentions dish (product word)");
+  assert.deepEqual(productWords("Canvas"), ["canvas"], "canvas is not made singular");
+  assert.deepEqual(productWords("Doilies"), ["doilies", "doily"]);
 
   const { user, campaign } = await makeUserAndCampaign("post-finder", ["home decor"]);
   await db.campaign.update({ where: { id: campaign.id }, data: { brandId: "cotton-print-club" } });

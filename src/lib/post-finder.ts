@@ -1,7 +1,7 @@
 import type { CreatorStatus } from "@prisma/client";
 import { automationUserId, refreshNextAction } from "@/lib/automation";
 import { BRANDS } from "@/lib/brands";
-import { samePostKey } from "@/lib/content-upload";
+import { findRecordedPost, samePostKey } from "@/lib/content-upload";
 import { db } from "@/lib/db";
 import { RateLimited, recentPublicPosts, TokenInvalid } from "@/lib/fetching/adapters/meta-free";
 import type { PublicPost } from "@/lib/fetching/types";
@@ -56,8 +56,52 @@ export function whyOurs(caption: string | null | undefined, brandId: string, pro
   const squashed = text.replace(/[^a-z0-9]/g, "");
   const brand = brandWords(brandId).find((word) => (word.includes(" ") ? text.includes(word) : squashed.includes(word)));
   if (brand) return `mentions ${brand}`;
-  const product = productWords.map((word) => word.toLowerCase().trim()).find((word) => word.length >= 4 && new RegExp(`\\b${word.replace(/[^a-z0-9 ]/g, "")}s?\\b`).test(text));
+  // "place-mat", "table_runner" and a line break between words read as "place mat", "table runner".
+  const spaced = text.replace(/[-_\s]+/g, " ");
+  const product = productWords
+    .map((word) => word.toLowerCase().replace(/[^a-z0-9 ]/g, "").trim())
+    .find((word) => word.length >= 3 && new RegExp(`\\b${word.replace(/ +/g, " ?")}(?:s|es)?\\b`).test(spaced));
   return product ? `mentions ${product} (product word)` : null;
+}
+
+/** Other ways creators write a product type than the portal's own name for it (Product.title). */
+const PRODUCT_SYNONYMS: Record<string, string[]> = {
+  "table runner": ["runner"],
+  "pillow cover": ["cushion cover", "pillowcase", "pillow"],
+  "pillow insert": ["pillow"],
+  "chair cushion": ["cushion"],
+  "bath towel": ["towel"],
+  "kitchen towel": ["tea towel", "towel"],
+  tablecloth: ["table cloth"],
+  placemats: ["place mat"],
+  "christmas tree skirt": ["tree skirt"],
+  "christmas stocking": ["stocking"],
+  "tote bag": ["tote"],
+  "cosmetic bag": ["makeup bag", "pouch"],
+  "picture frame": ["frame"],
+  "desk organizer": ["desk organiser", "organizer", "organiser"],
+  "tissue box cover": ["tissue cover", "tissue box"],
+  "water bottle holder": ["bottle holder"],
+  "sticky note holder": ["sticky note"],
+};
+
+/** A product type in the singular: napkins→napkin, dishes→dish, doilies→doily; dress, canvas and glass stay. */
+function singular(word: string): string {
+  if (/[a-z]{2}ies$/.test(word)) return word.replace(/ies$/, "y");
+  if (/[a-z]{2}(?:ss|x|z|ch|sh)es$/.test(word)) return word.replace(/es$/, "");
+  return word.replace(/(?<=[a-z]{3})(?<![suia])s$/, "");
+}
+
+/**
+ * The words that point to the gifted product in a caption (24 Nov 2026). Product.title is the portal's
+ * short type ("Napkins", "Table Runner", "Pillow Cover"); creators write "napkin", "runner" or "cushion
+ * cover", so the singular form and the usual other names are looked for too.
+ */
+export function productWords(title: string): string[] {
+  const name = title.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  if (!name) return [];
+  const words = new Set([name, singular(name), ...(PRODUCT_SYNONYMS[name] ?? []), ...(PRODUCT_SYNONYMS[singular(name)] ?? [])]);
+  return [...words].filter((word) => word.length >= 3);
 }
 
 export type FinderSummary = { checked: number; suggested: number; refreshed: number; skipped: number; stoppedBy: string | null };
@@ -119,8 +163,8 @@ export async function findCreatorPosts(now = new Date(), budgetMs = 20_000): Pro
       }
       if (post.postedAt < since || suggestedAlready.has(post.externalId)) continue;
       // Already recorded for another collaboration (a post address is unique): nothing to suggest here.
-      if (await db.post.findUnique({ where: { url: post.url }, select: { id: true } })) continue;
-      const why = whyOurs(post.caption, creator.campaign.brandId, gift.product ? [gift.product.title] : []);
+      if (await findRecordedPost(db, post.url)) continue;
+      const why = whyOurs(post.caption, creator.campaign.brandId, gift.product ? productWords(gift.product.title) : []);
       if (!why) continue;
       await db.postCandidate.createMany({
         data: [{ campaignCreatorId: creator.id, socialProfileId: profile.id, externalId: post.externalId, url: post.url, caption: post.caption ?? null, kind: post.kind, postedAt: post.postedAt, likes: post.likes, comments: post.comments, views: post.views, matchedOn: why }],
@@ -135,7 +179,12 @@ export async function findCreatorPosts(now = new Date(), budgetMs = 20_000): Pro
 
 /** Today's numbers for a confirmed post, at most once a day and for a month after it went up. */
 async function refreshNumbers(post: { id: string; postedAt: Date | null; metrics: { capturedAt: Date }[] }, read: PublicPost, now: Date): Promise<boolean> {
-  const postedAt = post.postedAt ?? read.postedAt;
+  // A link the creator pasted is dated when it was pasted; Instagram's own date is the real one.
+  if (!post.postedAt || read.postedAt < post.postedAt) {
+    await db.post.update({ where: { id: post.id }, data: { postedAt: read.postedAt } });
+    post.postedAt = read.postedAt;
+  }
+  const postedAt = post.postedAt;
   if (now.getTime() - postedAt.getTime() > NUMBERS_DAYS * DAY_MS) return false;
   const last = post.metrics[0]?.capturedAt;
   if (last && now.getTime() - last.getTime() < RECHECK_MS) return false;
@@ -173,7 +222,7 @@ export async function confirmPostCandidate(candidateId: string, userId: string, 
   // forgiving way), or, since a post address is unique, for another one. Never a second Post, never someone else's.
   const own = creator.posts.find((post) => samePostKey(post.url) === samePostKey(candidate.url)) ?? null;
   if (!own) {
-    const elsewhere = await db.post.findUnique({ where: { url: candidate.url }, select: { campaignCreatorId: true } });
+    const elsewhere = await findRecordedPost(db, candidate.url);
     if (elsewhere) return { ok: false, error: "This post is already recorded for another collaboration. Dismiss it here." };
   }
   const moves = POSTED_FROM.has(creator.status);

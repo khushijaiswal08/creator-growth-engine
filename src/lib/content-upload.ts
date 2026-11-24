@@ -1,4 +1,4 @@
-import type { ContentKind, ContentStatus, CreatorStatus, Platform, UsageRights } from "@prisma/client";
+import type { ContentKind, ContentStatus, CreatorStatus, Platform, Prisma, UsageRights } from "@prisma/client";
 import { createId } from "@paralleldrive/cuid2";
 import { randomBytes } from "node:crypto";
 import { appBaseUrl } from "@/lib/app-url";
@@ -136,10 +136,34 @@ export function samePostKey(url: string): string {
     const host = parsed.hostname.toLowerCase().replace(/^(www|m)\./, "");
     // YouTube keeps the video in the query (?v=...); everything else is the path.
     const video = host.endsWith("youtube.com") ? parsed.searchParams.get("v") : null;
+    // Instagram shows one post under several addresses: /p/CODE, /reel/CODE, /reels/CODE, /tv/CODE and the
+    // newer share form /username/reel/CODE. The CODE is the post (24 Nov 2026).
+    if (host === "instagram.com") {
+      // Not /share/... (a share token, not the post's code) and not /reels/audio/... (a sound page).
+      const code = /^(?:\/(?!share\/|p\/|reels?\/|tv\/)[A-Za-z0-9._]+)?\/(?:p|reels?|tv)\/(?!audio\/)([A-Za-z0-9_-]+)/.exec(parsed.pathname)?.[1];
+      if (code) return `instagram.com/p/${code}`;
+    }
     return `${host}${parsed.pathname.replace(/\/+$/, "")}${video ? `?v=${video}` : ""}`;
   } catch {
     return url.trim().toLowerCase();
   }
+}
+
+/**
+ * The post already on record under this address, however it was copied (see samePostKey), or null.
+ * The address column is unique only as written, so the search goes by the post's own code and the
+ * matches are compared the forgiving way.
+ */
+export async function findRecordedPost(client: Pick<Prisma.TransactionClient, "post">, url: string): Promise<{ id: string; campaignCreatorId: string } | null> {
+  // The address exactly as written first: it can never be missed, so a second row never hits the unique index.
+  const exact = await client.post.findUnique({ where: { url }, select: { id: true, campaignCreatorId: true } });
+  if (exact) return exact;
+  const key = samePostKey(url);
+  const code = key.split(/[/=]/).pop() ?? "";
+  if (code.length < 5) return null;
+  const found = await client.post.findMany({ where: { url: { contains: code } }, select: { id: true, campaignCreatorId: true, url: true }, orderBy: { createdAt: "asc" }, take: 200 });
+  const same = found.find((post) => samePostKey(post.url) === key);
+  return same ? { id: same.id, campaignCreatorId: same.campaignCreatorId } : null;
 }
 
 /**
@@ -256,7 +280,7 @@ async function receive(creatorId: string, arrived: Arrived[], now: Date, how: st
     if (marked.count === 0) return;
     if (postUrl && !knownPosts.has(samePostKey(postUrl))) {
       const socialProfileId = profileForPost(postUrl, creator.influencer.profiles);
-      const taken = await tx.post.findUnique({ where: { url: postUrl }, select: { id: true } });
+      const taken = await findRecordedPost(tx, postUrl);
       if (socialProfileId && !taken) await tx.post.create({ data: { campaignCreatorId: creator.id, socialProfileId, url: postUrl, postedAt } });
     }
     if (moves) {
@@ -459,7 +483,7 @@ export async function submitPostLink(token: string, rawUrl: string, now = new Da
   const moves = POSTED_FROM.has(full.status);
   const saved = await db.$transaction(async (tx) => {
     // A post address is unique: one already recorded (for another collaboration) is not recorded again, and the creator is told.
-    if (await tx.post.findUnique({ where: { url }, select: { id: true } })) return false;
+    if (await findRecordedPost(tx, url)) return false;
     await tx.post.create({ data: { campaignCreatorId: creator.id, socialProfileId, url, postedAt: now } });
     if (moves) await tx.campaignCreator.update({ where: { id: creator.id }, data: { status: "content_posted" } });
     await tx.activity.create({

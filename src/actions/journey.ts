@@ -5,6 +5,7 @@ import { logActivity } from "@/lib/activity";
 import { refreshNextAction, runAutomations } from "@/lib/automation";
 import { allowed } from "@/lib/brand-scope";
 import { brandName, isBrandId } from "@/lib/brands";
+import { findRecordedPost } from "@/lib/content-upload";
 import { db } from "@/lib/db";
 import { field, MAX_IMPORT_BYTES, type FormState } from "@/lib/form";
 import { TIMING_FIELDS } from "@/lib/next-action";
@@ -13,6 +14,9 @@ import { describeProduct, isFiltered, isOfferStatus, OFFER_STATUS_LABELS, produc
 import { importAmazonListings, importProducts, type ProductImportReport } from "@/lib/products";
 import { requireUser } from "@/lib/session";
 import { statusChangeText } from "@/lib/status";
+
+/** Thrown inside the "log a post" write when the post is already on record under another address. */
+class PostAlreadyRecorded extends Error {}
 
 /* ----------------------------------------------------------------- products */
 
@@ -196,6 +200,8 @@ export async function addPost(_prev: FormState, formData: FormData): Promise<For
 
   try {
     await db.$transaction(async (tx) => {
+      // The same post copied another way (/p/ or /reel/, a tracking query) counts as already recorded too.
+      if (await findRecordedPost(tx, url.toString())) throw new PostAlreadyRecorded();
       await tx.post.create({
         data: {
           campaignCreatorId,
@@ -221,7 +227,7 @@ export async function addPost(_prev: FormState, formData: FormData): Promise<For
       });
     });
   } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+    if (error instanceof PostAlreadyRecorded || (typeof error === "object" && error !== null && "code" in error && error.code === "P2002")) {
       return { error: "That post link is already recorded." };
     }
     throw error;
