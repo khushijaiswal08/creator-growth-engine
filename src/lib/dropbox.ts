@@ -30,11 +30,35 @@ export function dropboxRoot(): string {
 }
 
 export class DropboxError extends Error {}
+/** The caller's time ran out before Dropbox answered: not Dropbox's fault, tried again next time. */
+export class DropboxOutOfTime extends Error {}
+
+/**
+ * How long one request may wait: the usual 15 seconds, or less when the caller has a deadline (a
+ * background run must end inside the hosting's ~10-second limit). No time left at all: stop now.
+ */
+function waitFor(deadline?: number): AbortSignal {
+  if (deadline === undefined) return AbortSignal.timeout(TIMEOUT_MS);
+  const left = deadline - Date.now();
+  if (left < 300) throw new DropboxOutOfTime("No time left for Dropbox in this run.");
+  return AbortSignal.timeout(Math.min(TIMEOUT_MS, left));
+}
+
+/** A fetch that turns running out of the caller's time into DropboxOutOfTime. */
+async function timedFetch(url: string, init: RequestInit, deadline?: number): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: waitFor(deadline) });
+  } catch (error) {
+    if (deadline !== undefined && Date.now() >= deadline - 50) throw new DropboxOutOfTime("Dropbox did not answer in the time this run had left.");
+    throw error;
+  }
+}
 
 let cached: { token: string; until: number } | null = null;
 
 /** A short-lived access token from the refresh token (Dropbox's offline access). Kept until a minute before it expires. */
-async function accessToken(now = Date.now()): Promise<string> {
+async function accessToken(deadline?: number): Promise<string> {
+  const now = Date.now();
   if (cached && cached.until > now) return cached.token;
   const body = new URLSearchParams({
     grant_type: "refresh_token",
@@ -42,7 +66,7 @@ async function accessToken(now = Date.now()): Promise<string> {
     client_id: process.env.DROPBOX_APP_KEY?.trim() ?? "",
     client_secret: process.env.DROPBOX_APP_SECRET?.trim() ?? "",
   });
-  const response = await fetch(AUTH(), { method: "POST", body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  const response = await timedFetch(AUTH(), { method: "POST", body }, deadline);
   const json = (await response.json().catch(() => null)) as { access_token?: string; expires_in?: number } | null;
   if (!response.ok || !json?.access_token) throw new DropboxError("Dropbox refused the sign-in. The app's keys or its sign-in need renewing.");
   cached = { token: json.access_token, until: now + Math.max(60, (json.expires_in ?? 14_400) - 60) * 1000 };
@@ -50,13 +74,13 @@ async function accessToken(now = Date.now()): Promise<string> {
 }
 
 /** One Dropbox API call. The error text never carries a token. */
-async function call<T>(path: string, args: unknown): Promise<{ ok: true; value: T } | { ok: false; status: number; summary: string }> {
-  const response = await fetch(`${API()}${path}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${await accessToken()}`, "Content-Type": "application/json" },
-    body: JSON.stringify(args),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+async function call<T>(path: string, args: unknown, deadline?: number): Promise<{ ok: true; value: T } | { ok: false; status: number; summary: string }> {
+  const token = await accessToken(deadline);
+  const response = await timedFetch(
+    `${API()}${path}`,
+    { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(args) },
+    deadline,
+  );
   const json = (await response.json().catch(() => null)) as (T & { error_summary?: string }) | null;
   if (!response.ok) return { ok: false, status: response.status, summary: String(json?.error_summary ?? response.statusText).slice(0, 200) };
   return { ok: true, value: json as T };
@@ -69,26 +93,32 @@ export function folderName(text: string): string {
 }
 
 /** Creates the folder; a folder that already exists is fine. */
-export async function ensureFolder(path: string): Promise<void> {
-  const made = await call("/files/create_folder_v2", { path, autorename: false });
+export async function ensureFolder(path: string, deadline?: number): Promise<void> {
+  const made = await call("/files/create_folder_v2", { path, autorename: false }, deadline);
   if (!made.ok && !/conflict/.test(made.summary)) throw new DropboxError(`Dropbox could not create the folder (${made.summary}).`);
 }
 
 /** A file request that drops everything uploaded into `destination`. Anyone with the link can upload; nobody can see the folder. */
-export async function createFileRequest(title: string, destination: string): Promise<{ id: string; url: string }> {
-  const made = await call<{ id: string; url: string }>("/file_requests/create", { title: title.slice(0, 140), destination, open: true });
+export async function createFileRequest(title: string, destination: string, deadline?: number): Promise<{ id: string; url: string }> {
+  const made = await call<{ id: string; url: string }>("/file_requests/create", { title: title.slice(0, 140), destination, open: true }, deadline);
   if (!made.ok) throw new DropboxError(`Dropbox could not create the upload link (${made.summary}).`);
   return { id: made.value.id, url: made.value.url };
+}
+
+/** Closes a file request: its link stops taking uploads. One already gone counts as closed. */
+export async function closeFileRequest(id: string, deadline?: number): Promise<void> {
+  const closed = await call("/file_requests/update", { id, open: false }, deadline);
+  if (!closed.ok && !/not_found/.test(closed.summary)) throw new DropboxError(`Dropbox could not close the upload link (${closed.summary}).`);
 }
 
 export type DropboxFile = { id: string; name: string; path: string; size: number; uploadedAt: Date };
 
 /** The files directly in a folder (not in subfolders). A folder that does not exist yet has none. */
-export async function listFiles(folder: string, max = 500): Promise<DropboxFile[]> {
+export async function listFiles(folder: string, max = 500, deadline?: number): Promise<DropboxFile[]> {
   type Entry = { ".tag": string; id: string; name: string; path_display?: string; size?: number; server_modified?: string };
   type Page = { entries: Entry[]; cursor: string; has_more: boolean };
   const files: DropboxFile[] = [];
-  let page = await call<Page>("/files/list_folder", { path: folder, recursive: false, limit: 200 });
+  let page = await call<Page>("/files/list_folder", { path: folder, recursive: false, limit: 200 }, deadline);
   for (let guard = 0; guard < 20; guard++) {
     if (!page.ok) {
       if (/not_found/.test(page.summary)) return files;
@@ -100,7 +130,7 @@ export async function listFiles(folder: string, max = 500): Promise<DropboxFile[
       if (files.length >= max) return files;
     }
     if (!page.value.has_more) return files;
-    page = await call<Page>("/files/list_folder/continue", { cursor: page.value.cursor });
+    page = await call<Page>("/files/list_folder/continue", { cursor: page.value.cursor }, deadline);
   }
   return files;
 }

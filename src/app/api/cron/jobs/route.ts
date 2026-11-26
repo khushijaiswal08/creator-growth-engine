@@ -6,7 +6,7 @@ import { tickJobs } from "@/lib/jobs";
 import { mcfConfigured } from "@/lib/mcf";
 import { autoSendApprovedGifts } from "@/lib/mcf-auto";
 import { syncAmazonOrders } from "@/lib/mcf-flow";
-import { erpProductsConfigured, syncErpProducts } from "@/lib/erp-products";
+import { erpProductsDue, syncErpProducts } from "@/lib/erp-products";
 import { findCreatorPosts } from "@/lib/post-finder";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +22,16 @@ export async function GET(request: Request) {
   if (refused) return refused;
   const now = new Date();
   const started = Date.now();
+  // The ERP's product list, about once an hour (most reads are a short "no change"). When due it has the run to itself,
+  // with a fixed slice of time; the other steps carry on at the next tick, ten minutes later. Never on the first tick
+  // of the hour, which belongs to the Amazon check below.
+  if (now.getUTCMinutes() >= 10 && (await erpProductsDue(now).catch(() => false))) {
+    const products = await syncErpProducts({ now, timeoutMs: 5_000 }).then(
+      (result) => ({ outcome: result.outcome, message: result.message }),
+      () => null,
+    );
+    return Response.json({ ok: true, products });
+  }
   const jobs = await tickJobs(now);
   // The Amazon check gets what is left of the run, at most four seconds; whatever it does not reach is seen next hour.
   const budgetMs = Math.min(4_000, 8_000 - (Date.now() - started));
@@ -40,14 +50,5 @@ export async function GET(request: Request) {
   // The post finder: a few shipped creators' public posts per tick (each creator once a day), with what time is left.
   const postsBudgetMs = Math.min(2_500, 8_000 - (Date.now() - started));
   const posts = postsBudgetMs > 800 ? await findCreatorPosts(now, postsBudgetMs).catch(() => null) : null;
-  // The ERP's product list, about once an hour, on a tick with enough time left (most reads are a short "no change").
-  const productsBudgetMs = 8_000 - (Date.now() - started);
-  const products =
-    erpProductsConfigured() && productsBudgetMs > 3_000
-      ? await syncErpProducts({ now, timeoutMs: Math.min(5_000, productsBudgetMs - 2_000) }).then(
-          (result) => ({ outcome: result.outcome, message: result.message }),
-          () => null,
-        )
-      : null;
-  return Response.json({ ok: true, ...jobs, amazon, autoSend, dropbox, posts, products });
+  return Response.json({ ok: true, ...jobs, amazon, autoSend, dropbox, posts });
 }

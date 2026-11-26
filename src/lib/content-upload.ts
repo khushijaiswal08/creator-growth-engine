@@ -7,7 +7,7 @@ import { classifyFile, MAX_FILE_BYTES, MAX_FILES_PER_UPLOAD, presignUpload, stor
 import { recordHealth } from "@/lib/connection-health";
 import { db } from "@/lib/db";
 import { brandName } from "@/lib/brands";
-import { createFileRequest, dropboxConfigured, dropboxIdOf, dropboxKey, dropboxRoot, ensureFolder, folderName, listFiles } from "@/lib/dropbox";
+import { closeFileRequest, createFileRequest, dropboxConfigured, dropboxIdOf, dropboxKey, DropboxOutOfTime, dropboxRoot, ensureFolder, folderName, listFiles } from "@/lib/dropbox";
 import { DAY_MS } from "@/lib/format";
 import { statusChangeText } from "@/lib/status";
 import { firstName } from "@/lib/template";
@@ -369,15 +369,15 @@ export async function ensureDropboxRequest(creator: {
   dropboxRequestUrl: string | null;
   campaign: { name: string; brandId: string };
   influencer: { name: string; profiles: { handle: string }[] };
-}): Promise<string | null> {
+}, deadline?: number): Promise<string | null> {
   if (!dropboxConfigured()) return null;
   if (creator.dropboxRequestUrl) return creator.dropboxRequestUrl;
   const handle = creator.influencer.profiles[0]?.handle;
   const who = folderName(handle ? `@${handle}` : creator.influencer.name);
   // The id's tail keeps two creators with the same name apart.
   const folder = `${dropboxRoot()}/${folderName(creator.campaign.name)}/${who} ${creator.id.slice(-6)}`;
-  await ensureFolder(folder);
-  const request = await createFileRequest(`${brandName(creator.campaign.brandId)}: ${firstName(creator.influencer.name)}'s clips`, folder);
+  await ensureFolder(folder, deadline);
+  const request = await createFileRequest(`${brandName(creator.campaign.brandId)}: ${firstName(creator.influencer.name)}'s clips`, folder, deadline);
   // Only the first writer's request is kept, so two visits at once cannot leave two links behind.
   await db.campaignCreator.updateMany({ where: { id: creator.id, dropboxRequestUrl: null }, data: { dropboxRequestId: request.id, dropboxRequestUrl: request.url, dropboxFolder: folder } });
   const saved = await db.campaignCreator.findUnique({ where: { id: creator.id }, select: { dropboxRequestUrl: true } });
@@ -396,6 +396,9 @@ const DROPBOX_RECHECK_MS = 10 * 60 * 1000;
 export async function checkDropboxUploads(now = new Date(), budgetMs = 20_000): Promise<{ checked: number; newFiles: number; errors: number }> {
   if (!dropboxConfigured()) return { checked: 0, newFiles: 0, errors: 0 };
   const started = Date.now();
+  // A Dropbox call in progress may run a little past the budget, never past the hosting's limit.
+  const deadline = started + budgetMs + 1_500;
+  await closeStaleDropboxRequests(now, deadline);
   const creators = await db.campaignCreator.findMany({
     where: {
       dropboxFolder: { not: null },
@@ -413,7 +416,7 @@ export async function checkDropboxUploads(now = new Date(), budgetMs = 20_000): 
   for (const creator of creators) {
     if (Date.now() - started > budgetMs) break;
     try {
-      const files = await listFiles(creator.dropboxFolder!);
+      const files = await listFiles(creator.dropboxFolder!, 500, deadline);
       const stored = await db.contentAsset.findMany({ where: { campaignCreatorId: creator.id, storageKey: { startsWith: "dropbox:" } }, select: { id: true, kind: true, status: true, storageKey: true } });
       // A file is known by its Dropbox id, so renaming or moving it inside the folder never counts it twice.
       const known = new Set(stored.map((row) => dropboxIdOf(row.storageKey)));
@@ -448,7 +451,9 @@ export async function checkDropboxUploads(now = new Date(), budgetMs = 20_000): 
       }
       await db.campaignCreator.update({ where: { id: creator.id }, data: { dropboxCheckedAt: now } });
       checked += 1;
-    } catch {
+    } catch (error) {
+      // Out of time is this run's limit, not a Dropbox problem: the rest are checked next time.
+      if (error instanceof DropboxOutOfTime) break;
       // One folder failing (a renamed folder, Dropbox busy) never stops the others; it is tried again next time.
       errors += 1;
     }
@@ -457,6 +462,34 @@ export async function checkDropboxUploads(now = new Date(), budgetMs = 20_000): 
   if (errors > 0 && checked === 0) await recordHealth("dropbox", false, `Dropbox refused all ${errors} folder ${errors === 1 ? "check" : "checks"} in this run.`);
   else if (checked > 0) await recordHealth("dropbox", true);
   return { checked, newFiles, errors };
+}
+
+/**
+ * Closes the Dropbox upload links that should no longer take files: the creator is now blocked
+ * (rejected, unsubscribed...), or their Setu link ran out long enough ago that the folder is no
+ * longer watched. Files already uploaded stay in the folder; a new link is made if they are sent one
+ * again. A few per run; any Dropbox trouble is left for the next run.
+ */
+async function closeStaleDropboxRequests(now: Date, deadline: number): Promise<number> {
+  const stale = await db.campaignCreator.findMany({
+    where: {
+      dropboxRequestId: { not: null },
+      OR: [{ status: { in: [...UPLOAD_BLOCKED] } }, { uploadExpiresAt: { lt: new Date(now.getTime() - UPLOAD_LINK_DAYS * DAY_MS) } }],
+    },
+    take: 5,
+    select: { id: true, dropboxRequestId: true },
+  });
+  let closed = 0;
+  for (const creator of stale) {
+    try {
+      await closeFileRequest(creator.dropboxRequestId!, deadline);
+    } catch {
+      break;
+    }
+    await db.campaignCreator.update({ where: { id: creator.id }, data: { dropboxRequestId: null, dropboxRequestUrl: null } });
+    closed += 1;
+  }
+  return closed;
 }
 
 /** Statuses a post link from the creator moves on to "Content posted". */
@@ -472,6 +505,9 @@ export async function submitPostLink(token: string, rawUrl: string, now = new Da
   const url = cleanPostUrl(rawUrl);
   if (!url) return { ok: false, error: "The link does not look right. Paste the full address of your post or reel, starting with https://" };
   if (creator.posts.some((post) => samePostKey(post.url) === samePostKey(url))) return { ok: true };
+  // An older post of this same collaboration (only the newest few are loaded above) is fine too, never "someone else's".
+  const onRecord = await findRecordedPost(db, url);
+  if (onRecord?.campaignCreatorId === creator.id) return { ok: true };
   const full = await db.campaignCreator.findUnique({
     where: { id: creator.id },
     select: { status: true, influencerId: true, influencer: { select: { profiles: { select: { id: true, platform: true } } } } },

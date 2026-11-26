@@ -4,7 +4,7 @@ import { BRANDS } from "@/lib/brands";
 import { recordHealth } from "@/lib/connection-health";
 import { findRecordedPost, samePostKey } from "@/lib/content-upload";
 import { db } from "@/lib/db";
-import { RateLimited, recentPublicPosts, TokenInvalid } from "@/lib/fetching/adapters/meta-free";
+import { MetaOutOfTime, RateLimited, recentPublicPosts, TokenInvalid } from "@/lib/fetching/adapters/meta-free";
 import type { PublicPost } from "@/lib/fetching/types";
 import { DAY_MS } from "@/lib/format";
 import { statusChangeText } from "@/lib/status";
@@ -20,7 +20,8 @@ import { statusChangeText } from "@/lib/status";
  */
 
 /** Creators watched: their gift has shipped and the collaboration is still about content. */
-const WATCHED: CreatorStatus[] = ["product_shipped", "content_expected", "content_received", "content_posted", "completed"];
+// "No content" stays watched: a creator who posts late is still found, and confirming moves them to Content posted.
+const WATCHED: CreatorStatus[] = ["product_shipped", "content_expected", "content_received", "content_posted", "completed", "no_content"];
 /** Statuses a confirmed post moves on to "Content posted". */
 const POSTED_FROM: ReadonlySet<CreatorStatus> = new Set(["product_shipped", "content_expected", "content_received", "no_content"]);
 /** A creator is read again only after this long. */
@@ -142,8 +143,11 @@ export async function findCreatorPosts(now = new Date(), budgetMs = 20_000): Pro
     if (!profile || !gift?.shippedAt) continue;
     let read: Awaited<ReturnType<typeof recentPublicPosts>>;
     try {
-      read = await recentPublicPosts(profile.handle);
+      // A Meta call in progress may run a little past the budget, never past the hosting's limit.
+      read = await recentPublicPosts(profile.handle, started + budgetMs + 1_500);
     } catch (error) {
+      // Out of time: this run's limit, not a Meta problem. Whoever was not reached is read next time.
+      if (error instanceof MetaOutOfTime) break;
       summary.stoppedBy = error instanceof RateLimited ? "Meta's rate limit" : error instanceof TokenInvalid ? "the Meta token" : "a Meta error";
       if (summary.stoppedBy === "a Meta error") metaError = error instanceof Error ? error.message.slice(0, 200) : null;
       break;

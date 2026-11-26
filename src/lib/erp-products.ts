@@ -51,7 +51,8 @@ const productSchema = z.object({
   size: text(150),
   image_url: text(500),
   amazon_url: text(500),
-  is_live: z.union([z.boolean(), z.literal("true"), z.literal("false")]).nullish().transform((value) => value === true || value === "true"),
+  // Required: a row that does not say whether it is live is unreadable (never quietly "not live", which would hide it).
+  is_live: z.union([z.boolean(), z.literal("true"), z.literal("false")]).transform((value) => value === true || value === "true"),
   // Numbers, or numbers written as text (some databases send numeric columns that way).
   fba_stock: numberOrText,
   price_usd: numberOrText,
@@ -76,6 +77,16 @@ type RunSummary = { outcome: ErpProductsResult["outcome"]; message: string; etag
 export async function lastErpProductsRun(): Promise<{ at: Date; summary: RunSummary } | null> {
   const run = await db.automationRun.findFirst({ where: { trigger: RUN_TRIGGER }, orderBy: { finishedAt: { sort: "desc", nulls: "last" } }, select: { startedAt: true, summary: true } });
   return run ? { at: run.startedAt, summary: (run.summary ?? {}) as RunSummary } : null;
+}
+
+/**
+ * Whether a read is due: the last attempt, good or failed, is older than ERP_PRODUCTS_EVERY_MS. A failed
+ * read therefore waits an hour like a good one (as its message says), instead of retrying every tick.
+ */
+export async function erpProductsDue(now = new Date()): Promise<boolean> {
+  if (!erpProductsConfigured()) return false;
+  const last = await db.automationRun.findFirst({ where: { trigger: RUN_TRIGGER }, orderBy: { startedAt: "desc" }, select: { startedAt: true } });
+  return !last || now.getTime() - last.startedAt.getTime() >= ERP_PRODUCTS_EVERY_MS;
 }
 
 async function lastGoodRun(): Promise<{ at: Date; etag: string | null } | null> {
@@ -107,8 +118,8 @@ async function logCall(status: number | null, ok: boolean, error: string | null)
 export async function syncErpProducts(options: { now?: Date; force?: boolean; userId?: string; timeoutMs?: number } = {}): Promise<ErpProductsResult> {
   const now = options.now ?? new Date();
   if (!erpProductsConfigured()) return { outcome: "skipped", message: "The ERP product list is not set up (ERP_PRODUCTS_URL and ERP_PRODUCTS_KEY)." };
+  if (!options.force && !(await erpProductsDue(now))) return { outcome: "skipped", message: "Read less than an hour ago." };
   const last = await lastGoodRun();
-  if (!options.force && last && now.getTime() - last.at.getTime() < ERP_PRODUCTS_EVERY_MS) return { outcome: "skipped", message: "Read less than an hour ago." };
 
   const key = process.env.ERP_PRODUCTS_KEY!.trim();
   const header = process.env.ERP_PRODUCTS_KEY_HEADER?.trim() || "Authorization";

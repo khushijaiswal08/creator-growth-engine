@@ -65,7 +65,7 @@ export async function uploadProducts(_prev: ProductImportReport, formData: FormD
 }
 
 /** Admin only. Reads the ERP's product list now (src/lib/erp-products.ts), the whole list, not only what changed. */
-export async function syncProductsFromErp(_prev: ProductImportReport, _formData: FormData): Promise<ProductImportReport> {
+export async function syncProductsFromErp(): Promise<ProductImportReport> {
   const user = await requireUser();
   if (user.role !== "admin") return { error: "Only an admin can change the product list." };
   try {

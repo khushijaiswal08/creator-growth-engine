@@ -45,6 +45,8 @@ class GraphError extends Error {
 }
 /** Thrown to the post finder (only) when Meta itself failed, so a Meta outage is not read as "not a professional account". */
 export class MetaUnavailable extends Error {}
+/** The caller's time ran out before Meta answered: a pause, not a Meta problem. */
+export class MetaOutOfTime extends Error {}
 /** Meta's codes for its own trouble (1 unknown, 2 service) and for a permission the app lacks (10, 200). */
 const SERVICE_CODES = new Set([1, 2, 10, 200]);
 
@@ -114,7 +116,8 @@ function authorFromOEmbed(embed: OEmbed): string | null {
 
 type Caller = { call: <T>(path: string, params: Record<string, string>) => Promise<T>; calls: () => number };
 
-function makeCaller(token: string): Caller {
+/** With a deadline (a background run inside the hosting's time limit), no call waits past it. */
+function makeCaller(token: string, deadline?: number): Caller {
   let count = 0;
   return {
     calls: () => count,
@@ -123,11 +126,14 @@ function makeCaller(token: string): Caller {
       for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
       count += 1;
       // The token travels in a header, never in the URL, so it cannot end up in logs.
+      const left = deadline === undefined ? 20_000 : Math.min(20_000, deadline - Date.now());
+      if (left < 300) throw new MetaOutOfTime("No time left for Meta in this run.");
       let response: Response;
       try {
-        response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000), cache: "no-store" });
+        response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(left), cache: "no-store" });
       } catch {
         // A fetch error can quote the request headers (a token with a line break in it does), so its text is never kept.
+        if (deadline !== undefined && Date.now() >= deadline - 50) throw new MetaOutOfTime("Meta did not answer in the time this run had left.");
         throw new GraphError("Meta could not be reached.", true);
       }
       if (response.ok) return (await response.json()) as T;
@@ -162,7 +168,7 @@ async function businessDiscovery(caller: Caller, businessId: string, handle: str
       try {
         return await read(`${MEDIA_FIELDS},media_type,view_count`, MEDIA_LIMIT);
       } catch (error) {
-        if (error instanceof RateLimited || error instanceof TokenInvalid) throw error;
+        if (error instanceof RateLimited || error instanceof TokenInvalid || error instanceof MetaOutOfTime) throw error;
         // Either the account is not professional, or Meta refused the richer fields: the plain request tells which.
         const plain = await read(MEDIA_FIELDS, MEDIA_LIMIT);
         richMediaRefused = true;
@@ -171,7 +177,7 @@ async function businessDiscovery(caller: Caller, businessId: string, handle: str
     }
     return await read(MEDIA_FIELDS, MEDIA_LIMIT);
   } catch (error) {
-    if (error instanceof RateLimited || error instanceof TokenInvalid) throw error;
+    if (error instanceof RateLimited || error instanceof TokenInvalid || error instanceof MetaOutOfTime) throw error;
     if (strict && error instanceof GraphError && error.serviceProblem) throw new MetaUnavailable(error.message);
     // Business Discovery only works for professional (business or creator) accounts.
     return null;
@@ -248,10 +254,10 @@ export async function lookupInstagramAccount(handle: string, post: PendingPost |
  * "not_configured" without Meta's keys, "not_professional" for a personal account (Business
  * Discovery only reads professional ones); Meta's rate limit and a bad token are thrown as before.
  */
-export async function recentPublicPosts(handle: string): Promise<{ ok: true; posts: PublicPost[] } | { ok: false; reason: "not_configured" | "not_professional" }> {
+export async function recentPublicPosts(handle: string, deadline?: number): Promise<{ ok: true; posts: PublicPost[] } | { ok: false; reason: "not_configured" | "not_professional" }> {
   const { token, businessId } = metaCredentials();
   if (!token || !businessId) return { ok: false, reason: "not_configured" };
-  const found = await businessDiscovery(makeCaller(token), businessId, handle, true);
+  const found = await businessDiscovery(makeCaller(token, deadline), businessId, handle, true);
   if (!found) return { ok: false, reason: "not_professional" };
   return { ok: true, posts: postsFrom(found.media?.data ?? []) };
 }

@@ -71,7 +71,8 @@ export async function openDropboxUpload(token: string): Promise<{ ok: true; url:
   const creator = await loadUploadTarget(link);
   if (!creator) return { ok: false, error: "This link is no longer active. Please reply to our message and we will send a new one." };
   await recordUploadOpened(creator.id);
-  const url = await ensureDropboxRequest(creator).catch(async (error: unknown) => {
+  // Inside the hosting's ~10-second limit, so the creator always gets an answer.
+  const url = await ensureDropboxRequest(creator, Date.now() + 7_000).catch(async (error: unknown) => {
     // A creator could not get their upload page: the team must hear of it, not only the creator.
     await recordHealth("dropbox_pages", false, `A creator could not open the upload page: ${error instanceof Error ? error.message.slice(0, 200) : "Dropbox error"}`);
     return null;

@@ -564,7 +564,9 @@ export async function importErpProducts(
   let hiddenMissing = 0;
   for (const brand of BRANDS) {
     const mine = [...stored.values()].filter((product) => product.brandId === brand.id);
-    const gone = mine.filter((product) => !product.archived && !listedAnywhere.has(product.sku.toLowerCase()));
+    // Only Amazon listings (they have an ASIN) can go missing from the ERP's list: products the team added
+    // by CSV for the website alone are not the ERP's to hide.
+    const gone = mine.filter((product) => !product.archived && product.asin && !listedAnywhere.has(product.sku.toLowerCase()));
     if (gone.length === 0) continue;
     const listed = perBrand.get(brand.id)?.listed ?? 0;
     if (listed * 2 < mine.filter((product) => !product.archived).length) {

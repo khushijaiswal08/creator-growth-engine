@@ -3860,6 +3860,7 @@ test("The content link: opening it is only noted; files landing in the creator's
   // A stand-in Dropbox: token, folders, file requests and folder listings, like the real API's shapes.
   const folders = new Map<string, { id: string; name: string; size: number }[]>();
   const requests: { title: string; destination: string }[] = [];
+  const closedRequests: string[] = [];
   const calls: string[] = [];
   const server = http.createServer((req, res) => {
     let raw = "";
@@ -3878,6 +3879,10 @@ test("The content link: opening it is only noted; files landing in the creator's
       if (req.url === "/2/file_requests/create") {
         requests.push({ title: body.title, destination: body.destination });
         return send(200, { id: `req${requests.length}`, url: `https://www.dropbox.com/request/req${requests.length}`, destination: body.destination });
+      }
+      if (req.url === "/2/file_requests/update") {
+        closedRequests.push(body.id);
+        return send(200, { id: body.id, open: body.open });
       }
       if (req.url === "/2/files/list_folder") {
         const files = folders.get(body.path);
@@ -3961,6 +3966,27 @@ test("The content link: opening it is only noted; files landing in the creator's
     assert.deepEqual(await submitPostLink(token, "https://instagram.com/reel/dropboxtara"), { ok: true }, "the same post again is fine and adds nothing");
     assert.equal(await db.post.count({ where: { campaignCreatorId: creator.id } }), 1);
     assert.equal((await load()).status, "content_posted");
+    // An older post of this same collaboration (beyond the few the page loads) is "fine", never "someone else's".
+    const socialProfileId = (await db.socialProfile.findFirstOrThrow({ where: { influencerId: (await db.campaignCreator.findUniqueOrThrow({ where: { id: creator.id } })).influencerId } })).id;
+    for (let n = 0; n < 6; n++) await db.post.create({ data: { campaignCreatorId: creator.id, socialProfileId, url: `https://www.instagram.com/p/newer${n}/`, createdAt: new Date(Date.now() + (n + 1) * 1000) } });
+    assert.deepEqual(await submitPostLink(token, "https://www.instagram.com/p/dropboxtara/"), { ok: true }, "the first post, copied as /p/, is still theirs");
+
+    // A blocked creator's Dropbox upload link is closed on the next check; the folder and files stay.
+    const blocked = await makeCreator(campaign.id, "dropbox_blocked", { status: "content_expected", uploadSentAt: new Date() });
+    await ensureUploadUrl(blocked.id);
+    const blockedLoad = () => db.campaignCreator.findUniqueOrThrow({ where: { id: blocked.id }, select: { id: true, dropboxRequestId: true, dropboxRequestUrl: true, dropboxFolder: true, campaign: { select: { name: true, brandId: true } }, influencer: { select: { name: true, profiles: { where: { platform: "instagram" }, select: { handle: true } } } } } });
+    await ensureDropboxRequest(await blockedLoad());
+    const requestId = (await blockedLoad()).dropboxRequestId!;
+    await db.campaignCreator.update({ where: { id: blocked.id }, data: { status: "unsubscribed" } });
+    await checkDropboxUploads(new Date(), 5_000);
+    const afterClose = await blockedLoad();
+    assert.ok(closedRequests.includes(requestId), "the upload link is closed at Dropbox");
+    assert.deepEqual([afterClose.dropboxRequestId, afterClose.dropboxRequestUrl], [null, null]);
+    assert.ok(afterClose.dropboxFolder, "the folder is kept");
+
+    // A background run never waits on Dropbox past its own deadline.
+    const { listFiles, DropboxOutOfTime } = await import("@/lib/dropbox");
+    await assert.rejects(listFiles(afterClose.dropboxFolder!, 500, Date.now() + 100), DropboxOutOfTime);
 
     // The team's file links open the files in Dropbox, never a storage address.
     const { presignView } = await import("@/lib/content-storage");
@@ -4067,14 +4093,14 @@ test("The upload page notes the visit, offers Dropbox for the clips and a box fo
   const actions = readFileSync("src/actions/content-upload.ts", "utf8");
   const opener = actions.slice(actions.indexOf("export async function openDropboxUpload"));
   assert.ok(opener.indexOf("hitRateLimit(") < opener.indexOf("loadUploadTarget(") && opener.indexOf("loadUploadTarget(") < opener.indexOf("ensureDropboxRequest("), "rate limited, then only for a valid link");
-  assert.ok(opener.includes("ensureDropboxRequest(creator).catch(") && /\n {4}return null;\r?\n {2}\}\);/.test(opener) && opener.includes("The upload page is not available right now"), "a Dropbox hiccup gives the creator a message, never an error page");
+  assert.ok(opener.includes("ensureDropboxRequest(creator, Date.now() + 7_000).catch(") && /\n {4}return null;\r?\n {2}\}\);/.test(opener) && opener.includes("The upload page is not available right now"), "a Dropbox hiccup gives the creator a message, never an error page");
   const form = readFileSync("src/app/upload/[token]/upload-form.tsx", "utf8");
   assert.ok(!form.includes("How may we use it?") && !form.includes("Please choose how we may use your content."), "the usage question is gone");
   assert.ok(!readFileSync("src/lib/content-upload.ts", "utf8").includes('status: "content_posted" } });\n      await tx.activity.create({\n        data: { userId: actor, automated: true, campaignCreatorId: creator.id, influencerId: creator.influencerId, kind: "status_change", body: `${statusChangeText(creator.status, "content_posted")}: the creator sent their files'), "files arriving never claim a post");
 });
 
 test("ERP product list: read with the key, applied on the Amazon report's rules (team's offer choice kept, nothing deleted), ETag answered with 304, a bad answer changes nothing", async () => {
-  const { syncErpProducts, lastErpProductsRun } = await import("@/lib/erp-products");
+  const { syncErpProducts, lastErpProductsRun, erpProductsDue } = await import("@/lib/erp-products");
   const { categoryFromName } = await import("@/lib/amazon-listing");
 
   // A short product name from the listing name alone.
@@ -4201,6 +4227,19 @@ test("ERP product list: read with the key, applied on the Amazon report's rules 
     const calls = await db.apiCall.findMany({ where: { service: "erp_products" } });
     assert.ok(calls.length >= 6 && calls.every((call) => !(call.error ?? "").includes(KEY)));
     assert.match((await lastErpProductsRun())?.summary.message ?? "", /not the product list/);
+
+    // A failed read waits an hour like a good one, as its message says, instead of retrying every ten minutes.
+    assert.equal(await erpProductsDue(new Date()), false);
+    assert.equal(await erpProductsDue(new Date(Date.now() + 3 * 60 * 60 * 1000)), true);
+    // A row that does not say whether it is live is unreadable, never quietly hidden.
+    feed = { ok: true, products: [{ sku: "ERPT-TC-1", brand: "cotton-print-club", title: "x", fba_stock: 1 }] };
+    assert.equal((await syncErpProducts({ force: true })).outcome, "failed");
+    assert.equal((await product("ERPT-TC-1")).archived, false);
+    // Only Amazon listings (with an ASIN) can go missing from the ERP's list; website-only products are not the ERP's to hide.
+    assert.ok(readFileSync("src/lib/products.ts", "utf8").includes("!product.archived && product.asin && !listedAnywhere.has("));
+    // When due, the ERP read has the run to itself, never on the Amazon check's tick.
+    const tick = readFileSync("src/app/api/cron/jobs/route.ts", "utf8");
+    assert.ok(tick.indexOf("now.getUTCMinutes() >= 10 && (await erpProductsDue(now)") < tick.indexOf("await tickJobs(now)"));
   } finally {
     server.close();
     for (const [name, value] of [["ERP_PRODUCTS_URL", saved.url], ["ERP_PRODUCTS_KEY", saved.key], ["ERP_PRODUCTS_KEY_HEADER", saved.header]] as const) {
@@ -4249,8 +4288,14 @@ test("Background connections that stop working are shown to admins (Home and Adm
   // A Meta outage or a missing permission is a problem, not "not a professional account"; a run where Meta answered
   // with no posts at all proves nothing and notes nothing.
   const meta = readFileSync("src/lib/fetching/adapters/meta-free.ts", "utf8");
-  assert.ok(meta.includes("businessDiscovery(makeCaller(token), businessId, handle, true)") && meta.includes("if (strict && error instanceof GraphError && error.serviceProblem) throw new MetaUnavailable(error.message);"));
+  assert.ok(meta.includes("businessDiscovery(makeCaller(token, deadline), businessId, handle, true)") && meta.includes("if (strict && error instanceof GraphError && error.serviceProblem) throw new MetaUnavailable(error.message);"));
   assert.ok(finder.includes('else if (readOk > 0) await recordHealth("post_finder", true);'));
+  // Running out of this run's time is a pause, never a "Meta stopped working" warning; nobody waits past the deadline.
+  assert.ok(finder.includes("if (error instanceof MetaOutOfTime) break;") && finder.includes("recentPublicPosts(profile.handle, started + budgetMs + 1_500)"));
+  assert.ok(meta.includes('if (left < 300) throw new MetaOutOfTime(') && meta.includes("signal: AbortSignal.timeout(left)"));
+  assert.ok(uploads.includes("if (error instanceof DropboxOutOfTime) break;") && uploads.includes("listFiles(creator.dropboxFolder!, 500, deadline)"));
+  // A creator marked "no content" is still watched, so a late post is found.
+  assert.match(finder, /const WATCHED: CreatorStatus\[\] = \[[^\]]*"no_content"/);
   assert.ok(finder.indexOf('if (!read.ok && read.reason === "not_configured") break;') < finder.indexOf("data: { postsCheckedAt: now }"), "without Meta keys nobody is marked as read");
   const home = readFileSync("src/app/(app)/today/page.tsx", "utf8");
   assert.ok(home.includes('const problemsRead = user.role === "admin" ? connectionProblems(now) : Promise.resolve([]);') && home.includes("const problems = await problemsRead;"), "only admins see it on Home");
