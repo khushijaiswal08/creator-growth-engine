@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import Papa from "papaparse";
 import { z } from "zod";
-import { AMAZON_FOUND_SKU, ASIN_RE, categoryFor, categoryFromName, colourSpellings, isAmazonCopy, listingKind, MAX_LISTINGS, type AmazonListing, type ListingKind } from "@/lib/amazon-listing";
+import { AMAZON_FOUND_SKU, ASIN_RE, categoryFor, categoryFromName, colourSpellings, isAmazonCopy, listingKind, MAX_LISTINGS, MAX_OTHER_IMAGES, type AmazonListing, type ListingKind } from "@/lib/amazon-listing";
 import { BRANDS, brandName, isBrandId, isOwnLabel, type BrandId } from "@/lib/brands";
 import { normalizeHeader } from "@/lib/csv";
 import { db } from "@/lib/db";
@@ -53,6 +53,8 @@ type ProductValues = {
   amazonUrl: string | null;
   websiteUrl: string | null;
   imageUrl: string | null;
+  /** More photos of the listing after the main one, in order. */
+  imageUrls: string[];
   price: string | null;
   stock: number | null;
   giftable: boolean;
@@ -63,14 +65,26 @@ type ProductUpdate = ProductValues & { id: string };
 type StoredProduct = NewProduct & { id: string };
 
 const VALUE_KEYS = [
-  "title", "listingName", "color", "size", "asin", "amazonUrl", "websiteUrl", "imageUrl", "price", "stock", "giftable", "archived",
+  "title", "listingName", "color", "size", "asin", "amazonUrl", "websiteUrl", "imageUrl", "imageUrls", "price", "stock", "giftable", "archived",
 ] as const satisfies readonly (keyof ProductValues)[];
 
 function valuesOf(product: ProductValues): ProductValues {
   return Object.fromEntries(VALUE_KEYS.map((key) => [key, product[key]])) as ProductValues;
 }
 
-const differs = (a: ProductValues, b: ProductValues) => VALUE_KEYS.some((key) => a[key] !== b[key]);
+const same = (a: unknown, b: unknown) => (Array.isArray(a) || Array.isArray(b) ? JSON.stringify(a ?? []) === JSON.stringify(b ?? []) : a === b);
+const differs = (a: ProductValues, b: ProductValues) => VALUE_KEYS.some((key) => !same(a[key], b[key]));
+
+/** The extra photos to keep: https only, not the main photo, no repeats, at most eight. */
+function cleanPhotos(urls: readonly string[] | null | undefined, main: string | null): string[] {
+  const kept: string[] = [];
+  for (const raw of urls ?? []) {
+    const url = /^https:\/\//.test(raw) ? webAddress(raw) : null;
+    if (url && url !== main && !kept.includes(url)) kept.push(url);
+    if (kept.length === MAX_OTHER_IMAGES) break;
+  }
+  return kept;
+}
 
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
@@ -79,7 +93,7 @@ async function loadProducts(): Promise<Map<string, StoredProduct>> {
   const rows = await db.product.findMany({
     select: {
       id: true, brandId: true, sku: true, title: true, listingName: true, color: true, size: true, asin: true,
-      amazonUrl: true, websiteUrl: true, imageUrl: true, price: true, stock: true, giftable: true, archived: true,
+      amazonUrl: true, websiteUrl: true, imageUrl: true, imageUrls: true, price: true, stock: true, giftable: true, archived: true,
     },
   });
   return new Map(rows.map((row) => [row.sku.toLowerCase(), { ...row, price: row.price ? row.price.toFixed(2) : null }]));
@@ -106,11 +120,12 @@ async function writeChanges(
       UPDATE "Product" AS p
       SET "title" = v."title", "listingName" = v."listingName", "color" = v."color", "size" = v."size",
           "asin" = v."asin", "amazonUrl" = v."amazonUrl", "websiteUrl" = v."websiteUrl", "imageUrl" = v."imageUrl",
+          "imageUrls" = COALESCE(v."imageUrls", ARRAY[]::text[]),
           "price" = v."price", "stock" = v."stock", "giftable" = v."giftable", "archived" = v."archived",
           "updatedAt" = (now() AT TIME ZONE 'UTC')
       FROM jsonb_to_recordset(${rows}::jsonb) AS v(
         "id" text, "title" text, "listingName" text, "color" text, "size" text, "asin" text, "amazonUrl" text,
-        "websiteUrl" text, "imageUrl" text, "price" numeric(10, 2), "stock" integer, "giftable" boolean, "archived" boolean)
+        "websiteUrl" text, "imageUrl" text, "imageUrls" text[], "price" numeric(10, 2), "stock" integer, "giftable" boolean, "archived" boolean)
       WHERE p."id" = v."id"`);
   }
   writes.push(db.activity.create({ data: { userId: log.userId, kind: "csv_import", body: log.body } }));
@@ -231,6 +246,7 @@ export async function importProducts(text: string, brandId: BrandId, source: Imp
         amazonUrl: amazonUrlFor(asin ?? null),
         websiteUrl: websiteUrl ?? null,
         imageUrl: imageUrl ?? null,
+        imageUrls: [],
         price: price ?? null,
         stock: stock ?? null,
         giftable: giftable ?? true,
@@ -266,6 +282,8 @@ const listingsSchema = z
       brandName: z.string().max(150),
       asin: z.string().max(10),
       imageUrl: z.string().max(400),
+      // Missing in reports read before 27 Nov 2026 (and in older browsers' copies of the page).
+      otherImages: z.array(z.string().max(400)).max(MAX_OTHER_IMAGES).optional().default([]),
       color: z.string().max(150),
       size: z.string().max(150),
       price: z.string().max(20),
@@ -375,6 +393,8 @@ export async function importAmazonListings(
       amazonUrl: asin ? amazonUrlFor(asin) : (current?.amazonUrl ?? null),
       websiteUrl: current?.websiteUrl ?? null,
       imageUrl: imageUrl ?? current?.imageUrl ?? null,
+      // The report's other photos when, once cleaned, it has some; otherwise the ones stored stay.
+      imageUrls: ((photos) => (photos.length > 0 ? photos : (current?.imageUrls ?? [])))(cleanPhotos(listing.otherImages, imageUrl ?? current?.imageUrl ?? null)),
       price: price ?? current?.price ?? null,
       stock: current?.stock ?? null,
       giftable: current ? current.giftable : own,
@@ -453,6 +473,8 @@ export type ErpProduct = {
   colour: string | null;
   size: string | null;
   image_url: string | null;
+  /** More photos, if the ERP sends them (optional). */
+  image_urls?: string[] | null;
   amazon_url: string | null;
   is_live: boolean;
   fba_stock: number | null;
@@ -534,6 +556,7 @@ export async function importErpProducts(
     const price = typeof row.price_usd === "number" && Number.isFinite(row.price_usd) && row.price_usd >= 0 && row.price_usd < 100_000_000 ? row.price_usd.toFixed(2) : null;
     const stock = typeof row.fba_stock === "number" && Number.isInteger(row.fba_stock) && row.fba_stock >= 0 ? row.fba_stock : null;
     const own = isOwnLabel(brandId, { brandName: "", name });
+    const erpPhotos = cleanPhotos(row.image_urls, imageUrl ?? current?.imageUrl ?? null);
     const next: ProductValues = {
       title: current?.title || categoryFromName(name),
       listingName: name || current?.listingName || null,
@@ -543,6 +566,9 @@ export async function importErpProducts(
       amazonUrl: amazonUrl ?? current?.amazonUrl ?? null,
       websiteUrl: current?.websiteUrl ?? null,
       imageUrl: imageUrl ?? current?.imageUrl ?? null,
+      // The ERP's extra photos when, once cleaned, it really sends some (image_urls); otherwise the ones stored
+      // (from the Amazon report) stay. An empty or useless list never wipes them.
+      imageUrls: erpPhotos.length > 0 ? erpPhotos : (current?.imageUrls ?? []),
       price: price ?? current?.price ?? null,
       stock: stock ?? current?.stock ?? null,
       giftable: current ? current.giftable : own,

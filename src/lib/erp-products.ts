@@ -50,6 +50,12 @@ const productSchema = z.object({
   colour: text(150),
   size: text(150),
   image_url: text(500),
+  // Optional extra photos: anything odd in them (a null entry, too many, a very long address) drops the odd
+  // part, never the product. A product the ERP lists must never be hidden over its photos.
+  image_urls: z
+    .unknown()
+    .optional()
+    .transform((value) => (Array.isArray(value) ? value.filter((url): url is string => typeof url === "string" && url.length <= 500).slice(0, 20) : null)),
   amazon_url: text(500),
   // Required: a row that does not say whether it is live is unreadable (never quietly "not live", which would hide it).
   is_live: z.union([z.boolean(), z.literal("true"), z.literal("false")]).transform((value) => value === true || value === "true"),

@@ -25,6 +25,8 @@ export type AmazonListing = {
   brandName: string;
   asin: string;
   imageUrl: string;
+  /** Amazon's other photos of the listing, in their order (up to 8), only https addresses. */
+  otherImages: string[];
   color: string;
   size: string;
   price: string;
@@ -57,6 +59,10 @@ const COLUMNS = {
   condition: [/^condition_type\[[^#]*\]#1\.value$/],
 } as const;
 
+/** Amazon's "other image" columns, numbered 1 to 8; read in number order. */
+const OTHER_IMAGE = /^other_product_image_locator_(\d+)\[[^#]*\]#1\.media_location$/;
+export const MAX_OTHER_IMAGES = 8;
+
 export const MAX_LISTINGS = 20_000;
 
 /** An Amazon product code: ten capital letters or digits. */
@@ -83,6 +89,12 @@ export function readListingRows(rows: unknown[][]): { listings: AmazonListing[] 
     ]),
   ) as Record<keyof typeof COLUMNS, number[]>;
   if (at.status.length === 0 || at.productType.length === 0 || at.name.length === 0) return { error: notTheReport };
+
+  const otherImageAt = fields
+    .map((field, index) => ({ index, n: Number(OTHER_IMAGE.exec(field)?.[1] ?? NaN) }))
+    .filter((column) => Number.isFinite(column.n))
+    .sort((a, b) => a.n - b.n)
+    .map((column) => column.index);
 
   const pick = (row: unknown[], key: keyof typeof COLUMNS) => {
     for (const index of at[key]) {
@@ -111,6 +123,7 @@ export function readListingRows(rows: unknown[][]): { listings: AmazonListing[] 
       brandName: pick(row, "brandName"),
       asin: pick(row, "idType").toUpperCase() === "ASIN" && ASIN_RE.test(idValue) ? idValue : "",
       imageUrl: /^https:\/\/\S+$/.test(imageUrl) ? imageUrl : "",
+      otherImages: [...new Set(otherImageAt.map((index) => text(row[index])).filter((url) => /^https:\/\/\S+$/.test(url) && url !== imageUrl))].slice(0, MAX_OTHER_IMAGES),
       color: pick(row, "color"),
       size: pick(row, "size"),
       price: /^\d+(\.\d+)?$/.test(price) ? price : "",

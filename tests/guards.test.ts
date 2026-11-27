@@ -751,6 +751,11 @@ function listingSheet(rows: Record<string, string>[]): unknown[][] {
     ["idType", "Product Id Type", "amzn1.volt.ca.product_id_type"],
     ["id", "Product Id", "amzn1.volt.ca.product_id_value"],
     ["image", "Main Image URL", "main_product_image_locator[marketplace_id=ATVPDKIKX0DER]#1.media_location"],
+    // Amazon's other photos; the columns are read in their number order, wherever they sit.
+    ["other3", "Other Image URL 3", "other_product_image_locator_3[marketplace_id=ATVPDKIKX0DER]#1.media_location"],
+    ["other1", "Other Image URL 1", "other_product_image_locator_1[marketplace_id=ATVPDKIKX0DER]#1.media_location"],
+    ["other2", "Other Image URL 2", "other_product_image_locator_2[marketplace_id=ATVPDKIKX0DER]#1.media_location"],
+    ["swatch", "Swatch Image URL", "swatch_product_image_locator[marketplace_id=ATVPDKIKX0DER]#1.media_location"],
     ["colorMap", "Color Map", "color[marketplace_id=ATVPDKIKX0DER][language_tag=en_US]#1.standardized_values#1"],
     ["color", "Color", "color[marketplace_id=ATVPDKIKX0DER][language_tag=en_US]#1.value"],
     ["size", "Size", "size[marketplace_id=ATVPDKIKX0DER][language_tag=en_US]#1.value"],
@@ -789,7 +794,7 @@ test("Amazon's listing report: only what can be shipped becomes a product, and n
   });
   const sheet = listingSheet([
     listing({ sku: "FAMILY", title: "CPC Tablecloth", parentage: "Parent", idType: "", price: "" }),
-    listing({ sku: "CPC-T1", title: "CPC Sage Green Round Tablecloth 60 Inch", id: "B0AAAAAAA1", image: photo("t1"), color: "Sage Green", size: '60" (Round)' }),
+    listing({ sku: "CPC-T1", title: "CPC Sage Green Round Tablecloth 60 Inch", id: "B0AAAAAAA1", image: photo("t1"), other1: photo("t1b"), other2: photo("t1c"), other3: photo("t1"), swatch: photo("t1swatch"), color: "Sage Green", size: '60" (Round)' }),
     listing({ sku: "CPC-T2", title: "CPC Sage Green Tablecloth 90 x 60", id: "B0AAAAAAA2", image: photo("t2"), color: "sage green", size: '90" x 60"', channel: "AMAZON_US2MX_RAFN" }),
     listing({ sku: "CPC-T3", title: "CPC Indigo Tablecloth", id: "B0AAAAAAA3", status: "Inactive", color: "Indigo Blue" }),
     { status: "T", type: "APRON", sku: "CPC-BUNDLE", title: "CPC Kitchen Bundle", brand: "CPC COTTON PRINT CLUB" },
@@ -846,6 +851,10 @@ test("Amazon's listing report: only what can be shipped becomes a product, and n
   assert.equal(t1.listingName, "CPC Sage Green Round Tablecloth 60 Inch");
   assert.equal(t1.amazonUrl, "https://www.amazon.com/dp/B0AAAAAAA1");
   assert.equal(t1.imageUrl, photo("t1"));
+  // Amazon's other photos are kept in their order, for the creator's full-screen view: not the main one again, not the swatch.
+  assert.deepEqual(listings.find((row) => row.sku === "CPC-T1")?.otherImages, [photo("t1b"), photo("t1c")]);
+  assert.deepEqual(t1.imageUrls, [photo("t1b"), photo("t1c")]);
+  assert.deepEqual((await product("CPC-T2")).imageUrls, [], "a listing with one photo has no others");
   assert.equal(t1.price?.toFixed(2), "39.99", "the shop price, not the business price");
   assert.equal(offerStatus(t1), "offered");
   assert.equal((await product("CPC-T2")).color, "Sage Green", "one spelling per colour");
@@ -883,6 +892,9 @@ test("Amazon's listing report: only what can be shipped becomes a product, and n
   // A report that is only a small part of the catalogue hides nothing.
   const part = await importAmazonListings(listings.filter((row) => row.sku === "CPC-T1"), BRAND, source);
   assert.deepEqual([part?.added, part?.updated, part?.hidden], [0, 0, 0]);
+  // A report read before photos were kept (no other photos in it) leaves the stored ones alone.
+  await importAmazonListings(listings.filter((row) => row.sku === "CPC-T1").map((row) => ({ ...row, otherImages: [] })), BRAND, source);
+  assert.deepEqual((await product("CPC-T1")).imageUrls, [photo("t1b"), photo("t1c")]);
   assert.equal((await product("CPC-T2")).archived, false);
 
   // A creator can pick what is offered and nothing else.
@@ -4161,7 +4173,7 @@ test("ERP product list: read with the key, applied on the Amazon report's rules 
       count: 6,
       refreshed_at: "2026-11-24T05:00:00Z",
       products: [
-        row("ERPT-TC-1", "cotton-print-club", "Cotton Print Club Marigold Tablecloth 60x90", { colour: "Marigold", fba_stock: 42, asin: "B0ERPTEST1", image_url: "https://m.media-amazon.com/images/I/test.jpg" }),
+        row("ERPT-TC-1", "cotton-print-club", "Cotton Print Club Marigold Tablecloth 60x90", { colour: "Marigold", fba_stock: 42, asin: "B0ERPTEST1", image_url: "https://m.media-amazon.com/images/I/test.jpg", image_urls: ["https://m.media-amazon.com/images/I/test.jpg", "https://m.media-amazon.com/images/I/test-2.jpg", "http://insecure.example/x.jpg", "https://m.media-amazon.com/images/I/test-3.jpg"] }),
         row("ERPT-NEW-1", "ridhi", "Ridhi Indigo Hand Block Print Table Runner 14x72", { fba_stock: 5, asin: "B0ERPTEST2" }),
         row("ERPT-NEW-2", "ridhi", "Fabricrush Floral Dress", { fba_stock: 9 }),
         row("ERPT-NEW-3", "cotton-print-club", "PreppyLoom Washable Rug", { fba_stock: 2 }),
@@ -4187,6 +4199,8 @@ test("ERP product list: read with the key, applied on the Amazon report's rules 
     assert.equal(tc.listingName, "Cotton Print Club Marigold Tablecloth 60x90");
     assert.equal(tc.amazonUrl, "https://www.amazon.com/dp/B0ERPTEST1");
     assert.equal(tc.imageUrl, "https://m.media-amazon.com/images/I/test.jpg");
+    assert.deepEqual(tc.imageUrls, ["https://m.media-amazon.com/images/I/test-2.jpg", "https://m.media-amazon.com/images/I/test-3.jpg"], "the ERP's extra photos, without the main one or a non-https one");
+    assert.deepEqual((await product("ERPT-NEW-1")).imageUrls, [], "no extra photos sent: none invented");
     const runner = await product("ERPT-NEW-1");
     assert.deepEqual([runner.brandId, runner.title, runner.giftable, runner.archived, runner.stock], ["ridhi", "Table Runner", true, false, 5], "a new own-label product is added and offered");
     assert.equal((await product("ERPT-NEW-2")).giftable, false, "another label (Fabricrush) is added but not offered");
@@ -4214,6 +4228,13 @@ test("ERP product list: read with the key, applied on the Amazon report's rules 
     await syncErpProducts({ force: true });
     assert.equal((await product("ERPT-GONE")).archived, false);
     assert.equal(await db.product.count({ where: { sku: "ERPT-GONE" } }), 1);
+
+    // Odd extra photos from the ERP (only the main one again, a null) never wipe the stored photos or hide the product.
+    (feed as { products: Record<string, unknown>[] }).products[0].image_urls = ["https://m.media-amazon.com/images/I/test.jpg", null];
+    assert.notEqual((await syncErpProducts({ force: true })).outcome, "failed");
+    const kept = await product("ERPT-TC-1");
+    assert.equal(kept.archived, false);
+    assert.deepEqual(kept.imageUrls, ["https://m.media-amazon.com/images/I/test-2.jpg", "https://m.media-amazon.com/images/I/test-3.jpg"]);
 
     // A mostly unreadable answer is not applied.
     feed = { ok: true, products: [{ sku: "" }, { nope: 1 }, row("ERPT-TC-1", "cotton-print-club", "x", { fba_stock: 0 })] };
@@ -4301,4 +4322,22 @@ test("Background connections that stop working are shown to admins (Home and Adm
   assert.ok(home.includes('const problemsRead = user.role === "admin" ? connectionProblems(now) : Promise.resolve([]);') && home.includes("const problems = await problemsRead;"), "only admins see it on Home");
   const admin = readFileSync("src/app/(app)/admin/page.tsx", "utf8");
   assert.ok(admin.includes('id="connections"') && admin.includes("What to do:") && admin.includes("dropboxConfigured()"));
+});
+
+test("The creator's product page: every photo of a print opens full screen with zoom, and looking never picks it", () => {
+  const page = readFileSync("src/app/select/[token]/page.tsx", "utf8");
+  assert.ok(page.includes("imageUrls: true") && page.includes("photos: [...new Set([imageUrl, ...(imageUrls ?? [])]"), "the main photo first, then the listing's other photos");
+  assert.ok(!/stock[,:]/.test(page.slice(page.indexOf("const products: SelectableProduct[]"))), "stock numbers stay on the server");
+  const form = readFileSync("src/app/select/[token]/selection-form.tsx", "utf8");
+  assert.ok(form.includes("<PhotoViewer photos={viewing.photos}") && form.includes("<SeePhotos"));
+  // Tapping the photo itself opens it (the magnifier covers the whole photo), and the viewer can pick the print.
+  assert.ok(form.includes('className="inset-x-0 top-0 aspect-square"') && form.includes("onChoose={viewing.onChoose}"));
+  const viewerSource = readFileSync("src/components/photo-viewer.tsx", "utf8");
+  assert.ok(viewerSource.includes('if (event.key === "Tab")'), "Tab stays inside the photos");
+  assert.ok(viewerSource.includes("if (zoomed || !many) return;"), "zoomed in, the arrow keys look around instead of changing photo");
+  assert.ok(viewerSource.includes("event.touches.length !== 1"), "a two-finger pinch is never a swipe");
+  assert.ok(form.includes("event.preventDefault();\n        event.stopPropagation();"), "the magnifier inside a choice never selects it");
+  const viewer = readFileSync("src/components/photo-viewer.tsx", "utf8");
+  assert.ok(viewer.includes('role="dialog"') && viewer.includes('aria-modal="true"') && viewer.includes('event.key === "Escape"'), "a proper dialog that Esc closes");
+  assert.ok(viewer.includes("sizedImage(photos[index], 2000)"), "the big view asks Amazon for a large photo");
 });

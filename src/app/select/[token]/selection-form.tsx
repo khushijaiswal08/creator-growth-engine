@@ -1,9 +1,11 @@
 "use client";
 
+import { ZoomIn } from "lucide-react";
 import { useMemo, useState } from "react";
 import { submitSelection } from "@/actions/selection";
 import { FormError } from "@/components/form-error";
 import { NativeSelect } from "@/components/native-select";
+import { PhotoViewer } from "@/components/photo-viewer";
 import { ProductPhoto } from "@/components/product-photo";
 import { SubmitButton } from "@/components/submit-button";
 import { Input } from "@/components/ui/input";
@@ -22,7 +24,34 @@ export type SelectableProduct = {
   amazonUrl: string | null;
   websiteUrl: string | null;
   imageUrl: string | null;
+  /** Every photo of the listing, main one first. */
+  photos: string[];
 };
+
+/**
+ * Covers a photo: tapping the photo opens it full screen (27 Nov 2026: creators tapped the photo and nothing
+ * happened). The badge in the corner shows how many photos there are. Tapping the name under it still picks it.
+ */
+function SeePhotos({ count, label, onOpen, className }: { count: number; label: string; onOpen: () => void; className: string }) {
+  return (
+    <button
+      type="button"
+      onClick={(event) => {
+        // Inside a choice's label: looking at the photos never picks the choice by itself.
+        event.preventDefault();
+        event.stopPropagation();
+        onOpen();
+      }}
+      aria-label={`See ${count > 1 ? `all ${count} photos` : "the photo"} of ${label} up close`}
+      className={`absolute cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${className}`}
+    >
+      <span className="absolute top-1.5 right-1.5 inline-flex h-8 items-center gap-1 rounded-full bg-black/60 px-2 text-xs font-bold text-white">
+        <ZoomIn className="size-4" aria-hidden />
+        {count > 1 ? count : null}
+      </span>
+    </button>
+  );
+}
 
 /** The search box appears once there are more prints than fit on a phone screen. */
 const SEARCH_FROM = 13;
@@ -67,15 +96,16 @@ export function SelectionForm({
     [products, title],
   );
 
-  // Prints arrive best-stocked first; each shows the first photo found for it.
+  // Prints arrive best-stocked first; each shows the first photo found for it, and that listing's photos up close.
   const colors = useMemo(() => {
-    const photos = new Map<string, string | null>();
+    const shown = new Map<string, { imageUrl: string | null; photos: string[] }>();
     for (const product of ofTitle) {
       const key = product.color ?? "";
-      if (!photos.get(key)) photos.set(key, product.imageUrl);
+      if (!shown.get(key)?.imageUrl) shown.set(key, { imageUrl: product.imageUrl, photos: product.photos });
     }
-    return [...photos].map(([key, imageUrl]) => ({ key, imageUrl }));
+    return [...shown].map(([key, { imageUrl, photos }]) => ({ key, imageUrl, photos }));
   }, [ofTitle]);
+  const [viewing, setViewing] = useState<{ photos: string[]; title: string; chooseLabel?: string; onChoose?: () => void } | null>(null);
   const color = colors.length === 1 ? colors[0].key : pickedColor;
 
   const ofColor =
@@ -160,6 +190,10 @@ export function SelectionForm({
                 ({colors.length} to choose from)
               </span>
             </legend>
+            <p className="-mt-1 flex items-center gap-1.5 text-sm text-muted-foreground">
+              <ZoomIn className="size-4 shrink-0" aria-hidden />
+              Tap a photo to see the print up close. Tap its name to choose it.
+            </p>
             {colors.length >= SEARCH_FROM ? (
               <Input
                 type="search"
@@ -185,12 +219,32 @@ export function SelectionForm({
                     }}
                     className="peer sr-only"
                   />
-                  <span className="block h-full overflow-hidden rounded-md border-2 border-transparent bg-surface shadow-card peer-checked:border-primary peer-checked:bg-primary-soft peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
+                  <span className="relative block h-full overflow-hidden rounded-md border-2 border-transparent bg-surface shadow-card peer-checked:border-primary peer-checked:bg-primary-soft peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
                     <ProductPhoto
                       url={option.imageUrl}
                       size={150}
                       className="aspect-square w-full"
                     />
+                    {option.photos.length > 0 ? (
+                      <SeePhotos
+                        count={option.photos.length}
+                        label={option.key || title}
+                        className="inset-x-0 top-0 aspect-square"
+                        onOpen={() =>
+                          setViewing({
+                            photos: option.photos,
+                            title: option.key ? `${title}, ${option.key}` : title,
+                            chooseLabel: `Choose ${option.key || "this print"}`,
+                            onChoose: () => {
+                              setPickedColor(option.key);
+                              setPickedSize(null);
+                              setPickedId(null);
+                              setViewing(null);
+                            },
+                          })
+                        }
+                      />
+                    ) : null}
                     <span className="block px-1 py-1.5 text-center text-xs leading-tight">
                       {option.key || "As pictured"}
                     </span>
@@ -249,11 +303,31 @@ export function SelectionForm({
                     className="peer sr-only"
                   />
                   <span className="flex h-full items-center gap-3 rounded-md border-2 border-border bg-surface p-2 peer-checked:border-primary peer-checked:bg-primary-soft peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
-                    <ProductPhoto
-                      url={product.imageUrl}
-                      size={80}
-                      className="size-20 shrink-0 rounded"
-                    />
+                    <span className="relative size-20 shrink-0">
+                      <ProductPhoto
+                        url={product.imageUrl}
+                        size={80}
+                        className="size-20 rounded"
+                      />
+                      {product.photos.length > 0 ? (
+                        <SeePhotos
+                          count={product.photos.length}
+                          label={product.listingName ?? describeProduct(product)}
+                          className="inset-0 rounded"
+                          onOpen={() =>
+                            setViewing({
+                              photos: product.photos,
+                              title: product.listingName ?? describeProduct(product),
+                              chooseLabel: "Choose this one",
+                              onChoose: () => {
+                                setPickedId(product.id);
+                                setViewing(null);
+                              },
+                            })
+                          }
+                        />
+                      ) : null}
+                    </span>
                     <span className="text-sm leading-snug">
                       {product.listingName ?? describeProduct(product)}
                     </span>
@@ -267,16 +341,37 @@ export function SelectionForm({
         {chosen ? (
           <div className="flex items-start gap-3 rounded-md bg-primary-soft p-3">
             {chosen.imageUrl ? (
-              <ProductPhoto
-                url={chosen.imageUrl}
-                size={112}
-                className="size-28 shrink-0 rounded-md"
-              />
+              <button
+                type="button"
+                onClick={() => setViewing({ photos: chosen.photos, title: describeProduct(chosen) })}
+                aria-label="See the photos of your choice up close"
+                className="relative shrink-0 overflow-hidden rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ProductPhoto
+                  url={chosen.imageUrl}
+                  size={112}
+                  className="size-28"
+                />
+                <span className="absolute right-1 bottom-1 grid size-7 place-items-center rounded-full bg-black/60 text-white">
+                  <ZoomIn className="size-4" aria-hidden />
+                </span>
+              </button>
             ) : null}
             <div className="grid min-w-0 gap-1">
               <p>
                 You chose: <strong>{describeProduct(chosen)}</strong>
               </p>
+              {chosen.photos.length > 1 ? (
+                <p>
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => setViewing({ photos: chosen.photos, title: describeProduct(chosen) })}
+                  >
+                    See all {chosen.photos.length} photos
+                  </button>
+                </p>
+              ) : null}
               {/* The full name only where it was what told the versions apart. */}
               {matches.length > 1 && chosen.listingName ? (
                 <p className="text-sm text-muted-foreground">
@@ -459,6 +554,9 @@ export function SelectionForm({
       >
         Confirm my choice
       </SubmitButton>
+      {viewing ? (
+        <PhotoViewer photos={viewing.photos} title={viewing.title} chooseLabel={viewing.chooseLabel} onChoose={viewing.onChoose} onClose={() => setViewing(null)} />
+      ) : null}
     </form>
   );
 }

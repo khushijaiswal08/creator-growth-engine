@@ -733,6 +733,8 @@ model Product {
   amazonUrl   String?
   websiteUrl  String?
   imageUrl    String?
+  // More photos of the same listing (Amazon's other images, in order), for the creator's full-screen view. Main photo is imageUrl.
+  imageUrls   String[] @default([])
   // Amazon price in US dollars, for reference when deciding what to offer.
   price       Decimal? @db.Decimal(10, 2)
   stock       Int? // null = not known

@@ -89,7 +89,7 @@ export default async function SelectPage({ params }: { params: Promise<{ token: 
     where: giftableProductsWhere(creator.campaign),
     // Best-stocked first, so what we have most of is what creators see first.
     orderBy: [{ stock: { sort: "desc", nulls: "last" } }, { title: "asc" }, { color: "asc" }, { size: "asc" }],
-    select: { id: true, title: true, listingName: true, color: true, size: true, amazonUrl: true, websiteUrl: true, imageUrl: true, stock: true },
+    select: { id: true, title: true, listingName: true, color: true, size: true, amazonUrl: true, websiteUrl: true, imageUrl: true, imageUrls: true, stock: true },
   });
 
   // Product types with the most stock come first; while stock is not known, the ones with the widest choice.
@@ -102,8 +102,10 @@ export default async function SelectPage({ params }: { params: Promise<{ token: 
     .sort((a, b) => b[1].stock - a[1].stock || b[1].choices - a[1].choices || a[0].localeCompare(b[0]))
     .map(([title]) => title);
   // Stock numbers stay on the server: this page is public.
-  const products: SelectableProduct[] = offered.map(({ id, title, listingName, color, size, amazonUrl, websiteUrl, imageUrl }) => ({
+  // The main photo first, then the listing's other photos, for the full-screen view.
+  const products: SelectableProduct[] = offered.map(({ id, title, listingName, color, size, amazonUrl, websiteUrl, imageUrl, imageUrls }) => ({
     id, title, listingName, color, size, amazonUrl, websiteUrl, imageUrl,
+    photos: [...new Set([imageUrl, ...(imageUrls ?? [])].filter((url): url is string => Boolean(url)))],
   }));
 
   return (
