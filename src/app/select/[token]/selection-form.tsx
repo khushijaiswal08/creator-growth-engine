@@ -24,6 +24,8 @@ export type SelectableProduct = {
   amazonUrl: string | null;
   websiteUrl: string | null;
   imageUrl: string | null;
+  /** The type within the product, e.g. "Ruffle Rectangle" (src/lib/product-style.ts). */
+  style: string;
   /** Every photo of the listing, main one first. */
   photos: string[];
 };
@@ -57,7 +59,8 @@ function SeePhotos({ count, label, onOpen, className }: { count: number; label: 
 const SEARCH_FROM = 13;
 
 /**
- * Product, then print or colour (with photos), then size. A missing colour or
+ * Product, then its type when it comes in several (Rectangle, Round, Ruffle...: 28 Nov 2026, so a creator
+ * is not scrolling through every tablecloth at once), then print or colour (with photos), then size. A missing colour or
  * size counts as a choice of its own, and when several listings still match
  * (plain, ruffled and scalloped versions of the same cover, say) the creator
  * picks between them, so every product can be reached and none is guessed.
@@ -76,6 +79,7 @@ export function SelectionForm({
   const [title, setTitle] = useState(
     categories.length === 1 ? categories[0] : "",
   );
+  const [pickedStyle, setPickedStyle] = useState<string | null>(null);
   const [pickedColor, setPickedColor] = useState<string | null>(null);
   const [pickedSize, setPickedSize] = useState<string | null>(null);
   const [pickedId, setPickedId] = useState<string | null>(null);
@@ -96,22 +100,38 @@ export function SelectionForm({
     [products, title],
   );
 
+  // The product's types, the most prints first; each shows the photo of its best-stocked print.
+  const styles = useMemo(() => {
+    const found = new Map<string, { imageUrl: string | null; photos: string[]; prints: Set<string> }>();
+    for (const product of ofTitle) {
+      const entry = found.get(product.style) ?? { imageUrl: null, photos: [], prints: new Set<string>() };
+      if (!entry.imageUrl && product.imageUrl) Object.assign(entry, { imageUrl: product.imageUrl, photos: product.photos });
+      entry.prints.add(product.color ?? "");
+      found.set(product.style, entry);
+    }
+    return [...found]
+      .map(([key, entry]) => ({ key, imageUrl: entry.imageUrl, photos: entry.photos, prints: entry.prints.size }))
+      .sort((a, b) => b.prints - a.prints);
+  }, [ofTitle]);
+  const style = styles.length === 1 ? styles[0].key : pickedStyle;
+  const ofStyle = useMemo(() => (style === null ? [] : ofTitle.filter((product) => product.style === style)), [ofTitle, style]);
+
   // Prints arrive best-stocked first; each shows the first photo found for it, and that listing's photos up close.
   const colors = useMemo(() => {
     const shown = new Map<string, { imageUrl: string | null; photos: string[] }>();
-    for (const product of ofTitle) {
+    for (const product of ofStyle) {
       const key = product.color ?? "";
       if (!shown.get(key)?.imageUrl) shown.set(key, { imageUrl: product.imageUrl, photos: product.photos });
     }
     return [...shown].map(([key, { imageUrl, photos }]) => ({ key, imageUrl, photos }));
-  }, [ofTitle]);
+  }, [ofStyle]);
   const [viewing, setViewing] = useState<{ photos: string[]; title: string; chooseLabel?: string; onChoose?: () => void } | null>(null);
   const color = colors.length === 1 ? colors[0].key : pickedColor;
 
   const ofColor =
     color === null
       ? []
-      : ofTitle.filter((product) => (product.color ?? "") === color);
+      : ofStyle.filter((product) => (product.color ?? "") === color);
   const sizes = [...new Set(ofColor.map((product) => product.size ?? ""))].sort(
     (a, b) => a.localeCompare(b, "en", { numeric: true }),
   );
@@ -167,6 +187,7 @@ export function SelectionForm({
             value={title}
             onChange={(event) => {
               setTitle(event.target.value);
+              setPickedStyle(null);
               setPickedColor(null);
               setPickedSize(null);
               setPickedId(null);
@@ -182,10 +203,50 @@ export function SelectionForm({
           </NativeSelect>
         </div>
 
-        {title && colors.length > 1 ? (
+        {title && styles.length > 1 ? (
           <fieldset className="grid gap-2">
             <legend className="mb-1.5 text-sm font-medium">
-              Print or colour{" "}
+              Type{" "}
+              <span className="font-normal text-muted-foreground">
+                ({styles.length} types of {title.toLowerCase()})
+              </span>
+            </legend>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {styles.map((option) => (
+                <label key={option.key} className="cursor-pointer">
+                  <input
+                    type="radio"
+                    name="pick-style"
+                    value={option.key}
+                    checked={style === option.key}
+                    onChange={() => {
+                      setPickedStyle(option.key);
+                      setPickedColor(null);
+                      setPickedSize(null);
+                      setPickedId(null);
+                      setSearch("");
+                    }}
+                    className="peer sr-only"
+                  />
+                  <span className="flex h-full items-center gap-2.5 rounded-lg border-2 border-border bg-surface p-2 shadow-card peer-checked:border-primary peer-checked:bg-primary-soft peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
+                    <ProductPhoto url={option.imageUrl} size={64} className="size-14 shrink-0 rounded-md" />
+                    <span className="grid min-w-0 gap-0.5">
+                      <span className="text-sm leading-tight font-semibold">{option.key}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {option.prints} {option.prints === 1 ? "print" : "prints"}
+                      </span>
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        ) : null}
+
+        {title && style !== null && colors.length > 1 ? (
+          <fieldset className="grid gap-2">
+            <legend className="mb-1.5 text-sm font-medium">
+              {styles.length > 1 ? `${style} ${title.toLowerCase()}: print or colour` : "Print or colour"}{" "}
               <span className="font-normal text-muted-foreground">
                 ({colors.length} to choose from)
               </span>

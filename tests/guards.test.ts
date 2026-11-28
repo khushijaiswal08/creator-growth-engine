@@ -4341,3 +4341,21 @@ test("The creator's product page: every photo of a print opens full screen with 
   assert.ok(viewer.includes('role="dialog"') && viewer.includes('aria-modal="true"') && viewer.includes('event.key === "Escape"'), "a proper dialog that Esc closes");
   assert.ok(viewer.includes("sizedImage(photos[index], 2000)"), "the big view asks Amazon for a large photo");
 });
+
+test("The creator's product page asks for the type first (Rectangle, Round, Ruffle...), then the print, so a long list is split", async () => {
+  const { productStyle, CLASSIC } = await import("@/lib/product-style");
+  assert.equal(productStyle("Tablecloth", "CPC Agate Green Block Print Ruffle Rectangle Tablecloth 60x90 Inch"), "Ruffle Rectangle");
+  assert.equal(productStyle("Tablecloth", "Ridhi Light Steel Blue Hand Block Print Cotton Rectangle Tablecloth 90 x 60 inch"), "Rectangle");
+  assert.equal(productStyle("Tablecloth", "CPC Pink Sapphire Block Print Cotton Tablecloth Round 120 Inch Home Decor"), "Round");
+  assert.equal(productStyle("Tablecloth", "Ridhi Pomegranate Red Rectangle Tablecloth"), "Rectangle", "a colour name is not a finish");
+  assert.equal(productStyle("Pillow Cover", "Ridhi Ruffled Square Pillow Cover 18x18"), "Ruffle", "shape only splits tablecloths and placemats");
+  assert.equal(productStyle("Pillow Cover", "CPC Piping Cushion Cover"), "Piping");
+  assert.equal(productStyle("Napkins", "CPC Cotton Napkins Set of 4"), CLASSIC);
+  assert.equal(productStyle("Tablecloth", null), CLASSIC);
+  assert.equal(productStyle("Tablecloth", "Ridhi Ruby Red Stripe Hand Block Print Rectangle Tablecloth"), "Rectangle", "a stripe is a print, chosen with the colour");
+  assert.equal(productStyle("Tablecloth", "Ridhi Blush Pink Pomegranate Tablecloth 90 x 60", '90" x 60" (Rectangular)'), "Rectangle", "the size field says the shape when the name does not");
+  const form = readFileSync("src/app/select/[token]/selection-form.tsx", "utf8");
+  assert.ok(form.includes('name="pick-style"') && form.includes("ofStyle.filter((product) => (product.color ?? \"\") === color)"), "prints are those of the chosen type");
+  assert.ok(form.includes("const style = styles.length === 1 ? styles[0].key : pickedStyle;"), "one type only: no extra step");
+  assert.ok(readFileSync("src/app/select/[token]/page.tsx", "utf8").includes("style: productStyle(title, listingName, size),"));
+});

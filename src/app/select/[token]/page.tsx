@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { brandName } from "@/lib/brands";
 import { db } from "@/lib/db";
 import { giftableProductsWhere } from "@/lib/gifts";
+import { productStyle } from "@/lib/product-style";
 import { TERMINAL_STATUSES } from "@/lib/next-action";
 import { callerIp, hitRateLimit, isRateLimited, RATE_LIMITS, recordHit } from "@/lib/rate-limit";
 import { selectionLinkExpired } from "@/lib/selection";
@@ -105,6 +106,7 @@ export default async function SelectPage({ params }: { params: Promise<{ token: 
   // The main photo first, then the listing's other photos, for the full-screen view.
   const products: SelectableProduct[] = offered.map(({ id, title, listingName, color, size, amazonUrl, websiteUrl, imageUrl, imageUrls }) => ({
     id, title, listingName, color, size, amazonUrl, websiteUrl, imageUrl,
+    style: productStyle(title, listingName, size),
     photos: [...new Set([imageUrl, ...(imageUrls ?? [])].filter((url): url is string => Boolean(url)))],
   }));
 
