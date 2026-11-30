@@ -302,8 +302,8 @@ export function GiftsTable({
                 <th className="px-3 py-3 text-left first:pl-5 last:pr-5">Creator</th>
                 <th className="px-3 py-3 text-left first:pl-5 last:pr-5 max-md:hidden">Product</th>
                 <th className="px-3 py-3 text-left first:pl-5 last:pr-5 max-md:hidden">Status</th>
-                <th className="px-3 py-3 text-left first:pl-5 last:pr-5 max-lg:hidden">Chosen</th>
-                <th className="px-3 py-3 text-left first:pl-5 last:pr-5 max-md:hidden">Tracking</th>
+                <th className={cn("px-3 py-3 text-left first:pl-5 last:pr-5 max-lg:hidden", open && "hidden")}>Chosen</th>
+                <th className={cn("px-3 py-3 text-left first:pl-5 last:pr-5 max-md:hidden", open && "hidden")}>Tracking</th>
                 <th className="px-3 py-3 text-left first:pl-5 last:pr-5 max-lg:hidden">Items</th>
                 <th className="py-3 pr-5 pl-3" />
               </tr>
@@ -359,8 +359,9 @@ export function GiftsTable({
                         <Pill tone={GIFT_STATUS_TONES[statusOf(order)]}>{GIFT_STATUS_LABELS[statusOf(order)]}</Pill>
                         {stamp ? <div className="mt-1 text-xs font-medium text-muted-foreground">{formatShortDay(stamp)}</div> : null}
                       </td>
-                      <td className="px-3 py-3.5 whitespace-nowrap text-muted-foreground max-lg:hidden">{formatShortDay(order.createdAt)}</td>
-                      <td className="px-3 py-3.5 max-md:hidden">
+                      {/* With the panel open, the date and tracking (shown in the panel) step aside so the rest stays in view. */}
+                      <td className={cn("px-3 py-3.5 whitespace-nowrap text-muted-foreground max-lg:hidden", open && "hidden")}>{formatShortDay(order.createdAt)}</td>
+                      <td className={cn("px-3 py-3.5 max-md:hidden", open && "hidden")}>
                         {order.trackingNumber ? (
                           <>
                             <a href={trackingUrl(order.carrier, order.trackingNumber)} target="_blank" rel="noopener noreferrer" className="link" onClick={(event) => event.stopPropagation()}>

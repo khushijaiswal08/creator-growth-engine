@@ -84,7 +84,9 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
         }
       />
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      {/* The table gets the full width on a laptop (its last columns were cut off); the two boxes sit above it,
+          side by side, and move to the right only on very wide screens (30 Nov 2026). */}
+      <div className="grid gap-4 min-[1700px]:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <Panel>
           <form method="get" className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
             <label htmlFor="q" className="sr-only">
@@ -204,7 +206,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
           </Table>
         </Panel>
 
-        <div className="grid gap-4 self-start">
+        <div className="order-first grid gap-4 self-start md:grid-cols-2 min-[1700px]:order-none min-[1700px]:grid-cols-1">
         <Panel title="Product list from the ERP">
           <div className="grid gap-1 px-5 pt-4 pb-3 text-sm">
             {!erpReady ? (

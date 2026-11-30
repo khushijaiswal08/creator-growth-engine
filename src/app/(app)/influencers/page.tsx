@@ -131,7 +131,8 @@ export default async function InfluencersPage({
               <TableHead className="text-right">Clicks</TableHead>
               <TableHead className="text-right">Orders</TableHead>
               <TableHead className="text-right">Sales</TableHead>
-              <TableHead>Email</TableHead>
+              {/* Only on wide screens, so the table fits a laptop without hiding columns off the edge (30 Nov 2026). */}
+              <TableHead className="max-2xl:hidden">Email</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -161,7 +162,7 @@ export default async function InfluencersPage({
                     <TableCell className="text-right tabular-nums">{whole(figure?.clicks)}</TableCell>
                     <TableCell className="text-right tabular-nums">{whole(figure?.orders)}</TableCell>
                     <TableCell className="text-right font-semibold tabular-nums">{money(figure?.salesUsd)}</TableCell>
-                    <TableCell className="text-muted-foreground">{influencer.email}</TableCell>
+                    <TableCell className="text-muted-foreground max-2xl:hidden">{influencer.email}</TableCell>
                   </TableRow>
                 );
               })

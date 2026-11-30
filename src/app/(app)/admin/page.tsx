@@ -54,9 +54,9 @@ export default async function AdminPage() {
     <>
       <PageHeader title="Admin" />
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid items-start gap-4 lg:grid-cols-2">
         <div id="connections" className="scroll-mt-20">
-        <Panel title="Connections working in the background" className="h-full">
+        <Panel title="Connections working in the background">
           {problems.length === 0 ? (
             <p className="px-4 py-3 text-muted-foreground">No problems noted. Dropbox, the Instagram post finder and the ERP product list report here if they stop working.</p>
           ) : (
