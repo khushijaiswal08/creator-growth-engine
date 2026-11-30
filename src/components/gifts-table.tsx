@@ -168,10 +168,21 @@ function addressOf(order: GiftRow): string {
  * a person approves, tracking and the buttons. Addresses arrive already decrypted from
  * the page, which is signed in and brand scoped.
  */
-export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: { value: string; options: Record<string, string>; status: GiftOrderStatus | null }; footer: string }) {
+export function GiftsTable({
+  orders,
+  sort,
+  footer,
+  openCreator = null,
+}: {
+  orders: GiftRow[];
+  sort: { value: string; options: Record<string, string>; status: GiftOrderStatus | null };
+  footer: string;
+  /** A creator whose gift opens straight away (Approve on Home), by their campaign link. */
+  openCreator?: string | null;
+}) {
   const router = useRouter();
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(() => orders.find((order) => order.campaignCreatorId === openCreator)?.id ?? null);
   const [pending, startTransition] = useTransition();
   const [notice, setNotice] = useState<Notice | null>(null);
   const rachna = useRachna();
@@ -384,7 +395,7 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
                           </Button>
                         ) : DELIVERABLE.has(statusOf(order)) ? (
                           <Button size="sm" variant="outline" disabled={pending} onClick={(event) => { event.stopPropagation(); deliver(order); }}>
-                            Delivered
+                            Mark delivered
                           </Button>
                         ) : (
                           <Button size="sm" variant="outline" onClick={(event) => { event.stopPropagation(); setOpenId(order.id); }}>
@@ -422,6 +433,9 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
           </div>
 
           <div className="grid gap-5 p-5">
+            {open.status === "needs_approval" ? (
+              open.creatorNote ? <p className="text-sm text-muted-foreground">Creator&apos;s note: {open.creatorNote}</p> : null
+            ) : (
             <div className="flex items-start gap-3">
               <ProductPhoto url={open.product.imageUrl} size={56} className="size-14 shrink-0 rounded-md" />
               <div className="min-w-0 text-sm">
@@ -457,6 +471,7 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
                 {open.orderNumber ? <p className="mt-1 text-xs text-muted-foreground">Amazon order {open.orderNumber}</p> : null}
               </div>
             </div>
+            )}
 
             <div>
               <div className="mb-1.5 flex items-center justify-between gap-2">

@@ -63,7 +63,7 @@ export default async function SettingsPage() {
         <h2 className="mb-4">Rachna, your guide</h2>
         <RachnaTipsToggle on={user.showRachnaTips} />
         <p className="mt-4 border-t pt-4 text-[13px] font-medium text-muted-foreground">
-          Reply reading: {readerConfigured() ? "Claude reads pasted replies." : "built-in rules. Claude takes over once ANTHROPIC_API_KEY is set on the server."}
+          Reply reading: {readerConfigured() ? "Claude reads pasted replies." : "simple built-in rules for now; the AI reads replies once its key is added."}
         </p>
       </section>
 

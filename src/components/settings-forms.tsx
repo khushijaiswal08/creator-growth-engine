@@ -62,7 +62,7 @@ export function AutoSendForm({ brandId, keysSet, on, holdMinutes, dailyCap }: { 
       <p className="text-sm font-medium text-muted-foreground">
         {keysSet
           ? "When on, every approved gift of this brand goes to Amazon by itself, the same way as pressing Send to Amazon: Amazon is asked first, and a gift it cannot ship waits for a person with the reason."
-          : "Needs this brand's Amazon (SP-API) keys first. Until then, use Send to Amazon or the Amazon file."}
+          : "Switches on once this brand's Amazon connection is set up. Until then, create the order in the ERP or use the Amazon file."}
       </p>
       <label className="flex items-center gap-2.5 text-sm font-semibold">
         <input type="checkbox" name="on" defaultChecked={on} disabled={!keysSet} className="size-4 accent-[var(--primary)]" />

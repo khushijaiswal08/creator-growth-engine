@@ -2,6 +2,7 @@ import type { CreatorStatus } from "@prisma/client";
 import { cn } from "cn";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Button } from "@/components/ui/button";
 import { notFound } from "next/navigation";
 import { setInfluencerArchived } from "@/actions/influencers";
 import { ActionMenu, MENU_ITEM_CLASS } from "@/components/action-menu";
@@ -409,7 +410,14 @@ export default async function InfluencerPage({
                               {link.collaborationType || link.requestedFee !== null ? "." : ""}
                             </p>
                           </div>
-                          <MessageButton target={targetFor(link)} size="default" variant="action" label="Open message" />
+                          {/* The button does the next step: a gift to approve or to order opens the gift itself, not a message (30 Nov 2026). */}
+                          {link.nextAction === "Approve the gift order" || link.nextAction === "Place the Amazon order" ? (
+                            <Button asChild size="default" variant="action">
+                              <Link href={`/orders?status=${link.nextAction === "Approve the gift order" ? "needs_approval" : "approved"}&creator=${link.id}`}>{link.nextAction === "Approve the gift order" ? "Approve the items" : "Open the gift"}</Link>
+                            </Button>
+                          ) : (
+                            <MessageButton target={targetFor(link)} size="default" variant="action" label="Open message" />
+                          )}
                         </div>
                         {sequence.length > 0 ? (
                           <ol className="mt-4 grid gap-1 border-t border-[#f1c7d4] pt-3 dark:border-[color:var(--rachna-line)] text-sm">
@@ -550,7 +558,7 @@ export default async function InfluencerPage({
 
                 {links.length > 0 ? (
                   <section className="card p-5">
-                    <h2 className="mb-3">Past collaborations</h2>
+                    <h2 className="mb-3">Collaborations</h2>
                     <ul className="grid gap-2.5 text-sm">
                       {links.map((link) => (
                         <li key={link.id} className="flex items-start justify-between gap-3">

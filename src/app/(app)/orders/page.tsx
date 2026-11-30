@@ -35,7 +35,7 @@ const TAB_LABELS: Record<GiftOrderStatus, string> = {
 const SORTS = { newest: "Newest first", oldest: "Oldest first", status: "By status" } as const;
 type Sort = keyof typeof SORTS;
 
-export default async function OrdersPage({ searchParams }: { searchParams: Promise<{ status?: string; sort?: string }> }) {
+export default async function OrdersPage({ searchParams }: { searchParams: Promise<{ status?: string; sort?: string; creator?: string }> }) {
   const view = viewed(await requireUser());
   const params = await searchParams;
   const raw = params.status ?? "";
@@ -44,7 +44,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
 
   const [stored, counts, campaignsDelivered, toOrderCounts, giftCampaigns] = await Promise.all([
     db.giftOrder.findMany({
-      where: { ...view.gifts, status: filter ?? { not: "cancelled" } },
+      where: { ...view.gifts, status: filter ?? { in: [...OPEN_GIFT_STATUSES] } },
       orderBy: sort === "status" ? [{ status: "asc" }, { createdAt: "desc" }] : { createdAt: sort === "oldest" ? "asc" : "desc" },
       take: PAGE_SIZE,
       include: {
@@ -156,6 +156,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       </nav>
 
       <GiftsTable
+        openCreator={params.creator ?? null}
         orders={orders}
         sort={{ value: sort, options: SORTS, status: filter }}
         footer={orders.length === 0 ? "" : `1 to ${orders.length} of ${orders.length}${orders.length === PAGE_SIZE ? " shown" : ""} · Rows per page ${PAGE_SIZE}`}

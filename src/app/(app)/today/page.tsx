@@ -178,7 +178,8 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
         lateDays,
         verb: verbFor(queue.key, queue.message),
         primary: queue.key === "replies" || queue.key === "selection" || queue.key === "gifts" || lateDays > 0,
-        href: queue.message ? null : queue.key === "gifts" ? "/orders?status=needs_approval" : `/influencers/${item.influencer.id}`,
+        // Approve opens that creator's gift with its item checklist (30 Nov 2026).
+        href: queue.message ? null : queue.key === "gifts" ? `/orders?status=needs_approval&creator=${item.id}` : `/influencers/${item.influencer.id}`,
         profiles: item.influencer.profiles.map(({ id, platform, handle }) => ({ id, platform, handle })),
         email: item.influencer.email,
         amazonCreator: item.influencer.amazonTier !== null,
