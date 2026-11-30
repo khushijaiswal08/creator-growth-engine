@@ -2,9 +2,9 @@ import type { Prisma } from "@prisma/client";
 import { attributionTotals } from "@/lib/amazon-stats";
 import { inBatches } from "@/lib/batches";
 import { db } from "@/lib/db";
-import { DAY_MS, dayValueInZone, startOfMonthInZone, startOfWeekInZone, wholePercent } from "@/lib/format";
+import { DAY_MS, wholePercent } from "@/lib/format";
 import { GIFT_VALUE_SELECT, type GiftValue, giftsValue, salesPerGiftDollar } from "@/lib/gift-value";
-import { fullMonthsInside, monthsLater } from "@/lib/report-period";
+import { bucketRanges, type BucketRange, fullMonthsInside } from "@/lib/report-period";
 import { TIDY_NOTE } from "@/lib/tidy-up-rules";
 
 /**
@@ -17,7 +17,7 @@ import { TIDY_NOTE } from "@/lib/tidy-up-rules";
  * posted) count each creator once per period, however many rows they have.
  */
 
-export { PERIOD_KEYS, PERIOD_LABELS, previousPeriod, resolvePeriod } from "@/lib/report-period";
+export { bucketRanges, type BucketRange, PERIOD_KEYS, PERIOD_LABELS, previousPeriod, resolvePeriod } from "@/lib/report-period";
 
 type Range = { from: Date; to: Date };
 
@@ -177,26 +177,7 @@ export async function readingFiguresFor(range: Range, campaign: Prisma.CampaignW
   return { repliesRead: read.length, hot: hot.length, accuracy: wholePercent(agreed, read.length), hotAnsweredInDay };
 }
 
-export type BucketRange = Range & { unit: "week" | "month"; label: string };
 type Bucket = BucketRange & { figures: Figures };
-
-/** The period split into weeks (up to about ten weeks) or months (a quarter or longer), oldest first. */
-export function bucketRanges(period: Range): BucketRange[] {
-  const days = (period.to.getTime() - period.from.getTime()) / DAY_MS;
-  const byMonth = days > 70;
-  const ranges: BucketRange[] = [];
-  let cursor = byMonth ? startOfMonthInZone(period.from) : startOfWeekInZone(period.from);
-  if (cursor < period.from) cursor = period.from;
-  let guard = 0;
-  while (cursor < period.to && guard < 60) {
-    guard += 1;
-    const next = byMonth ? monthsLater(startOfMonthInZone(new Date(cursor.getTime() + DAY_MS)), 1) : new Date(startOfWeekInZone(new Date(cursor.getTime() + DAY_MS)).getTime() + 7 * DAY_MS);
-    const end = next > period.to ? period.to : next;
-    ranges.push({ from: cursor, to: end, unit: byMonth ? "month" : "week", label: byMonth ? dayValueInZone(cursor).slice(0, 7) : `Week of ${dayValueInZone(cursor)}` });
-    cursor = end;
-  }
-  return ranges;
-}
 
 /** Every figure per bucket of the period, oldest first. The trend chart and the week-by-week table both read these. */
 export async function bucketsFor(period: Range, campaign: Prisma.CampaignWhereInput): Promise<Bucket[]> {

@@ -81,3 +81,23 @@ export function fullMonthsInside(range: { from: Date; to: Date }): { key: string
   }
   return months;
 }
+
+export type BucketRange = { from: Date; to: Date; unit: "week" | "month"; label: string };
+
+/** The period split into weeks (up to about ten weeks) or months (a quarter or longer), oldest first. */
+export function bucketRanges(period: { from: Date; to: Date }): BucketRange[] {
+  const days = (period.to.getTime() - period.from.getTime()) / DAY_MS;
+  const byMonth = days > 70;
+  const ranges: BucketRange[] = [];
+  let cursor = byMonth ? startOfMonthInZone(period.from) : startOfWeekInZone(period.from);
+  if (cursor < period.from) cursor = period.from;
+  let guard = 0;
+  while (cursor < period.to && guard < 60) {
+    guard += 1;
+    const next = byMonth ? monthsLater(startOfMonthInZone(new Date(cursor.getTime() + DAY_MS)), 1) : new Date(startOfWeekInZone(new Date(cursor.getTime() + DAY_MS)).getTime() + 7 * DAY_MS);
+    const end = next > period.to ? period.to : next;
+    ranges.push({ from: cursor, to: end, unit: byMonth ? "month" : "week", label: byMonth ? dayValueInZone(cursor).slice(0, 7) : `Week of ${dayValueInZone(cursor)}` });
+    cursor = end;
+  }
+  return ranges;
+}

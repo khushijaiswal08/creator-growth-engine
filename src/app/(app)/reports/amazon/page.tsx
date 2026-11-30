@@ -1,82 +1,103 @@
+import { cn } from "cn";
+import { Download } from "lucide-react";
 import type { Metadata } from "next";
-import Link from "next/link";
 import { Avatar } from "@/components/avatar";
 import { AttributionUpload, BusinessUpload } from "@/components/amazon-upload";
 import { CreatorName } from "@/components/creator-card";
 import { EmptyRow, PageHeader } from "@/components/panel";
+import { PeriodPicker } from "@/components/period-picker";
 import { NO_ATTRIBUTION_TEXT, ReportStatus } from "@/components/report-status";
 import { ReportTabs } from "@/components/report-tabs";
+import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { attributionByInfluencer, attributionTotals, conversionRate, EMPTY_TOTALS, unitsByMonth } from "@/lib/amazon-stats";
+import { type AmazonBrandReport, amazonBrandReport, type AsinUnitsTable, type AttributionTotals, attributionTotals, conversionRate, isAllZero, productLabel, unitsByAsin } from "@/lib/amazon-stats";
 import { brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
 import { BRANDS, brandName, brandsLabel } from "@/lib/brands";
 import { db } from "@/lib/db";
-import { DAY_MS, formatDateTime, formatDollars, isoDay } from "@/lib/format";
+import { formatDateTime, formatDay, formatDollars, formatMonth, formatShortDay, isoDay } from "@/lib/format";
+import { withQuery } from "@/lib/query-string";
+import { bucketRanges, previousPeriod, resolvePeriod } from "@/lib/report-period";
 import { hasAttribution, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Amazon sales" };
 
-const PERIODS = [
-  { key: "30", label: "Last 30 days", days: 30 },
-  { key: "90", label: "Last 90 days", days: 90 },
-  { key: "all", label: "All time", days: null },
-] as const;
-const MONTHS_SHOWN = 6;
 const IMPORTS_SHOWN = 6;
+/** Creators with tags but nothing counted are folded into one line; this many names are shown in it. */
+const QUIET_NAMES_SHOWN = 8;
 
+// Business Report months are stored as plain dates (the first day at midnight UTC), so they are read in UTC.
 const monthLabel = (date: Date) => date.toLocaleString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" });
+const count = (value: number) => value.toLocaleString("en-US");
+const plural = (value: number, one: string, many: string) => `${count(value)} ${value === 1 ? one : many}`;
+
+/** Up in green, down in red, the same in grey: this period against the one just before it. */
+function Delta({ now, before, money = false, nothingBefore = false }: { now: number; before: number; money?: boolean; nothingBefore?: boolean }) {
+  // No clicks or orders at all the period before usually means no file covered it: say so rather than "up by everything".
+  if (nothingBefore) return <span className="chip border-transparent bg-surface-2">nothing counted the period before</span>;
+  const delta = Math.round(now) - Math.round(before);
+  if (delta === 0) return <span className="chip border-transparent bg-surface-2">same vs previous</span>;
+  const up = delta > 0;
+  return (
+    <span className={cn("chip border-transparent", up ? "bg-success-soft text-success-text" : "bg-danger-soft text-danger-text")}>
+      {up ? "▲" : "▼"} {money ? "$" : ""}
+      {count(Math.abs(delta))} vs previous
+    </span>
+  );
+}
 
 /**
  * What Amazon says the creators brought in, from the two files the team
  * uploads: the Attribution report (clicks, orders and sales per creator link)
  * and the monthly Business Report (units sold per product). Both are per
- * brand, since each brand is its own seller account.
+ * brand, since each brand is its own seller account, so every figure below
+ * is shown brand by brand and never added across the two.
  */
-export default async function AmazonReportPage({ searchParams }: { searchParams: Promise<{ period?: string }> }) {
+export default async function AmazonReportPage({ searchParams }: { searchParams: Promise<{ period?: string; from?: string; to?: string }> }) {
   const user = await requireUser();
   const view = viewed(user);
   const params = await searchParams;
-  const period = PERIODS.find((option) => option.key === params.period) ?? PERIODS[0];
   const now = new Date();
-  // The last N days up to and including today, on the team's clock.
-  const range = period.days ? { from: new Date(now.getTime() - (period.days - 1) * DAY_MS), to: new Date(now.getTime() + DAY_MS) } : undefined;
-  const brandIds = view.brandId ? [view.brandId] : BRANDS.map((brand) => brand.id);
+  // Attribution files come in by month, so this month is the useful first view.
+  const period = resolvePeriod(params.period ?? "this-month", params.from, params.to, now);
+  const earlier = previousPeriod(period);
+  const buckets = bucketRanges(period);
+  const brands = brandsIn(view);
+  const brandIds = brands.map((brand) => brand.id);
   // Someone with one brand imports for it; someone with both picks.
   const uploadBrands = (user.brandId ? BRANDS.filter((brand) => brand.id === user.brandId) : BRANDS).map((brand) => ({ id: brand.id, name: brand.name }));
 
-  const viewBrands = brandsIn(view);
-  const [totals, links, units, imports, statuses, brandTotals] = await Promise.all([
-    attributionByInfluencer(view.creators, range),
-    // Live links, and removed ones that still have numbers.
-    db.attributionLink.findMany({
-      where: { campaignCreator: view.creators, OR: [{ archived: false }, { stats: { some: {} } }] },
-      select: { campaignCreator: { select: { campaign: { select: { name: true } }, influencer: { select: { id: true, name: true } } } } },
-    }),
-    unitsByMonth(brandIds, MONTHS_SHOWN, now),
-    db.reportImport.findMany({ where: { brandId: { in: brandIds } }, orderBy: { createdAt: "desc" }, take: IMPORTS_SHOWN, select: { id: true, brandId: true, kind: true, fileName: true, periodStart: true, periodEnd: true, rows: true, matched: true, createdAt: true, importedBy: { select: { name: true } } } }),
+  const [statuses, imports, perBrand] = await Promise.all([
     reportStatusFor(view),
-    // Each brand's own total: the two seller accounts are never added together.
-    Promise.all(viewBrands.map((brand) => attributionTotals(withinBrand(view, brand.id)?.creators ?? { id: { in: [] } }, range))),
+    db.reportImport.findMany({ where: { brandId: { in: brandIds } }, orderBy: { createdAt: "desc" }, take: IMPORTS_SHOWN, select: { id: true, brandId: true, kind: true, periodStart: true, periodEnd: true, rows: true, matched: true, createdAt: true, importedBy: { select: { name: true } } } }),
+    Promise.all(
+      brands.map(async (brand) => {
+        const creators = withinBrand(view, brand.id)?.creators ?? { id: { in: [] } };
+        const [report, before, units] = await Promise.all([amazonBrandReport(brand.id, creators, period, buckets), attributionTotals(creators, earlier), unitsByAsin(brand.id, creators, period)]);
+        return { brand, report, before, units };
+      }),
+    ),
   ]);
-  const brandSums = viewBrands.map((brand, index) => ({ brand, uploaded: hasAttribution(statuses.find((status) => status.brandId === brand.id)), totals: brandTotals[index] }));
-
-  // Every creator with a link, with what their links brought in during the period, best first.
-  const byCreator = new Map<string, { id: string; name: string; links: number; campaigns: Set<string> }>();
-  for (const link of links) {
-    const { influencer, campaign } = link.campaignCreator;
-    const row = byCreator.get(influencer.id) ?? { id: influencer.id, name: influencer.name, links: 0, campaigns: new Set<string>() };
-    row.links += 1;
-    row.campaigns.add(campaign.name);
-    byCreator.set(influencer.id, row);
-  }
-  const creators = [...byCreator.values()]
-    .map((row) => ({ ...row, totals: totals.get(row.id) ?? EMPTY_TOTALS }))
-    .sort((a, b) => b.totals.productSales - a.totals.productSales || b.totals.clicks - a.totals.clicks || a.name.localeCompare(b.name));
+  const named = brands.length > 1;
+  const linkCount = perBrand.reduce((sum, row) => sum + row.report.creators.length, 0);
+  const exportHref = (brandId: string) => withQuery("/reports/amazon/export", { brand: brandId, period: period.key, from: params.from, to: params.to });
 
   return (
     <>
-      <PageHeader title="Amazon sales" meta={`${brandsLabel(view.brandId, "Both brands")} ·${creators.length} ${creators.length === 1 ? "creator" : "creators"} with a tracking link`} />
+      <PageHeader
+        title="Amazon sales"
+        meta={`${brandsLabel(view.brandId, "Both brands")} · ${period.label} · ${formatShortDay(period.from)} to ${formatDay(new Date(period.to.getTime() - 1))} · ${plural(linkCount, "creator", "creators")} with a tracking link`}
+      >
+        {/* One file per brand: the two seller accounts never share a file. */}
+        {brands.map((brand) => (
+          <Button key={brand.id} asChild variant="outline">
+            <a href={exportHref(brand.id)}>
+              <Download strokeWidth={2.4} />
+              {named ? `Export ${brand.short} CSV` : "Export CSV"}
+            </a>
+          </Button>
+        ))}
+      </PageHeader>
       <ReportTabs current="amazon" />
       <ReportStatus statuses={statuses} />
 
@@ -93,133 +114,11 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
         </section>
       </div>
 
-      <section className="card mb-6 overflow-hidden" aria-labelledby="creators-title">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-5 py-4">
-          <h2 id="creators-title">Creators on Amazon</h2>
-          {brandSums.map(({ brand, uploaded, totals: sum }) => (
-            <span key={brand.id} className="text-sm text-muted-foreground">
-              {brandSums.length > 1 ? <span className="font-semibold text-foreground">{brand.short}: </span> : null}
-              {uploaded ? `${sum.clicks.toLocaleString("en-US")} clicks · ${sum.purchases.toLocaleString("en-US")} orders · ${formatDollars(sum.productSales)}` : "no Attribution report yet"}
-            </span>
-          ))}
-          <nav aria-label="Period" className="ml-auto flex gap-1.5">
-            {PERIODS.map((option) => (
-              <Link key={option.key} href={option.key === "30" ? "/reports/amazon" : `/reports/amazon?period=${option.key}`} className="chip" aria-current={option.key === period.key ? "true" : undefined}>
-                {option.label}
-              </Link>
-            ))}
-          </nav>
-        </div>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Creator</TableHead>
-              <TableHead className="text-right">Clicks</TableHead>
-              <TableHead className="text-right">Page views</TableHead>
-              <TableHead className="text-right">Add to cart</TableHead>
-              <TableHead className="text-right">Orders</TableHead>
-              <TableHead className="text-right">Units</TableHead>
-              <TableHead className="text-right">Sales</TableHead>
-              <TableHead className="text-right">Conversion</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {creators.length === 0 ? (
-              <EmptyRow colSpan={8}>No tracking links yet. Open a creator, add their Amazon tracking link, then import the Attribution report here.</EmptyRow>
-            ) : !brandSums.some((row) => row.uploaded) ? (
-              // Nothing uploaded for any brand in view: a sentence, not a table of zeros.
-              <EmptyRow colSpan={8}>
-                {NO_ATTRIBUTION_TEXT}. {creators.length} {creators.length === 1 ? "creator already has" : "creators already have"} a tracking link.
-              </EmptyRow>
-            ) : (
-              creators.map((row) => {
-                const conversion = conversionRate(row.totals);
-                return (
-                  <TableRow key={row.id}>
-                    <TableCell>
-                      <div className="flex items-center gap-2.5">
-                        <Avatar name={row.name} className="size-8 text-[11px]" />
-                        <div className="min-w-0">
-                          <CreatorName id={row.id} name={row.name} className="font-bold text-foreground hover:text-primary-text" />
-                          <div className="truncate text-xs text-muted-foreground">
-                            {[...row.campaigns].join(", ")}
-                            {row.links > 1 ? ` · ${row.links} links` : ""}
-                          </div>
-                        </div>
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">{row.totals.clicks.toLocaleString("en-US")}</TableCell>
-                    <TableCell className="text-right tabular-nums">{row.totals.detailPageViews.toLocaleString("en-US")}</TableCell>
-                    <TableCell className="text-right tabular-nums">{row.totals.addToCarts.toLocaleString("en-US")}</TableCell>
-                    <TableCell className="text-right font-bold tabular-nums">{row.totals.purchases.toLocaleString("en-US")}</TableCell>
-                    <TableCell className="text-right tabular-nums">{row.totals.unitsSold.toLocaleString("en-US")}</TableCell>
-                    <TableCell className="text-right font-bold tabular-nums">{formatDollars(row.totals.productSales)}</TableCell>
-                    <TableCell className="text-right tabular-nums" title={conversion === null ? "Under 10 clicks: too few to read" : undefined}>
-                      {conversion === null ? <span className="text-muted-foreground">–</span> : `${conversion}%`}
-                    </TableCell>
-                  </TableRow>
-                );
-              })
-            )}
-          </TableBody>
-        </Table>
-      </section>
+      <PeriodPicker path="/reports/amazon" period={period} from={params.from} to={params.to} />
 
-      <section className="card mb-6 overflow-hidden" aria-labelledby="units-title">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-5 py-4">
-          <h2 id="units-title">Units sold by month</h2>
-          <span className="text-sm text-muted-foreground">From the Business Report; in brackets, units Amazon Attribution counted for creator links to those products.</span>
-        </div>
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Product</TableHead>
-              {units.months.map((month) => (
-                <TableHead key={month.toISOString()} className="text-right">
-                  {monthLabel(month)}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {!units.imported.some(Boolean) ? (
-              <EmptyRow colSpan={units.months.length + 1}>No Business Report imported yet. Upload last month&apos;s file above.</EmptyRow>
-            ) : (
-              <>
-                {units.groups.map((group) => (
-                  <TableRow key={group.title}>
-                    <TableCell className="font-semibold">{group.title}</TableCell>
-                    {units.months.map((month, at) => (
-                      <TableCell key={month.toISOString()} className="text-right tabular-nums">
-                        {units.imported[at] && group.units[at] ? group.units[at].toLocaleString("en-US") : <span className="text-muted-foreground">–</span>}
-                        {group.fromCreators[at] ? <span className="ml-1 text-xs font-semibold text-primary-text">({group.fromCreators[at]})</span> : null}
-                      </TableCell>
-                    ))}
-                  </TableRow>
-                ))}
-                <TableRow className="bg-surface-2/60 font-bold">
-                  <TableCell>All products</TableCell>
-                  {units.months.map((month, at) => (
-                    <TableCell key={month.toISOString()} className="text-right tabular-nums">
-                      {units.imported[at] ? (
-                        <>
-                          <div>{units.totals.units[at].toLocaleString("en-US")}</div>
-                          <div className="text-xs font-semibold text-muted-foreground">{formatDollars(units.totals.sales[at])}</div>
-                        </>
-                      ) : (
-                        <span className="text-xs font-semibold text-muted-foreground" title="No Business Report imported for this month">not imported</span>
-                      )}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              </>
-            )}
-          </TableBody>
-        </Table>
-        <p className="border-t px-5 py-3 text-xs text-muted-foreground">
-          Amazon finalises a month about two days after it ends; import it from the 3rd for final numbers. A summary Attribution file is spread evenly over the days it covers.
-        </p>
-      </section>
+      {perBrand.map(({ brand, report, before, units }) => (
+        <BrandSection key={brand.id} brandName={named ? brand.name : undefined} report={report} before={before} units={units} uploaded={hasAttribution(statuses.find((status) => status.brandId === brand.id))} />
+      ))}
 
       <section className="card overflow-hidden" aria-labelledby="imports-title">
         <div className="border-b px-5 py-4">
@@ -244,5 +143,351 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
         )}
       </section>
     </>
+  );
+}
+
+/** One brand's figures: the headline with the change against the previous period, then the four tables. */
+function BrandSection({ brandName: name, report, before, units, uploaded }: { brandName?: string; report: AmazonBrandReport; before: AttributionTotals; units: AsinUnitsTable; uploaded: boolean }) {
+  const title = (text: string) => (name ? `${name}: ${text}` : text);
+  const { totals } = report;
+  const conversion = conversionRate(totals);
+  const nothingBefore = isAllZero(before);
+  return (
+    <div className="mb-8">
+      {name ? <h2 className="mb-3 text-lg">{name}</h2> : null}
+      {!uploaded ? (
+        <div className="card mb-6 p-5 text-sm text-muted-foreground">
+          {NO_ATTRIBUTION_TEXT}.{" "}
+          {report.creators.length > 0 ? `${plural(report.creators.length, "creator already has", "creators already have")} a tracking link.` : "No creator has a tracking link yet: open a creator and add their Amazon tracking link first."}
+        </div>
+      ) : (
+        <>
+          <section aria-label={title("Headline figures")} className="mb-5 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
+            <div className="card grid content-start gap-1.5 p-4">
+              <p className="label">Sales from creator links</p>
+              <p className="stat-number text-[28px]">{formatDollars(totals.productSales)}</p>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <Delta now={totals.productSales} before={before.productSales} money nothingBefore={nothingBefore} />
+              </div>
+            </div>
+            <div className="card grid content-start gap-1.5 p-4">
+              <p className="label">Orders</p>
+              <p className="stat-number text-[28px]">{count(totals.purchases)}</p>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <Delta now={totals.purchases} before={before.purchases} nothingBefore={nothingBefore} />
+                <span>{plural(totals.unitsSold, "unit", "units")}</span>
+              </div>
+            </div>
+            <div className="card grid content-start gap-1.5 p-4">
+              <p className="label">Link clicks</p>
+              <p className="stat-number text-[28px]">{count(totals.clicks)}</p>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <Delta now={totals.clicks} before={before.clicks} nothingBefore={nothingBefore} />
+                <span>{conversion === null ? "click to order: under 10 clicks" : `${conversion}% click to order`}</span>
+              </div>
+            </div>
+            <div className="card grid content-start gap-1.5 p-4">
+              <p className="label">Brand Referral Bonus</p>
+              <p className="stat-number text-[28px]">{totals.brandReferralBonus === null ? "–" : formatDollars(totals.brandReferralBonus)}</p>
+              <p className="text-xs text-muted-foreground">{totals.brandReferralBonus === null ? "Not in the Attribution report for this period" : "Amazon's estimate, from the Attribution report"}</p>
+            </div>
+          </section>
+
+          <SalesChart title={title("Sales and orders by week")} buckets={report.buckets} />
+          <CreatorsTable title={title("Creators on Amazon")} report={report} />
+          <ByProductTable title={title("Creator by product")} report={report} />
+        </>
+      )}
+      <UnitsTable title={title("Units sold by month")} units={units} />
+    </div>
+  );
+}
+
+function CreatorsTable({ title, report }: { title: string; report: AmazonBrandReport }) {
+  const active = report.creators.filter((row) => !isAllZero(row.totals));
+  const quiet = report.creators.filter((row) => isAllZero(row.totals));
+  return (
+    <section className="card mb-6 overflow-hidden" aria-label={title}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-5 py-4">
+        <h2>{title}</h2>
+        <span className="text-sm text-muted-foreground">
+          {count(report.totals.clicks)} clicks · {count(report.totals.purchases)} orders · {formatDollars(report.totals.productSales)}
+        </span>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Creator</TableHead>
+            <TableHead className="text-right">Clicks</TableHead>
+            <TableHead className="text-right">Page views</TableHead>
+            <TableHead className="text-right">Add to cart</TableHead>
+            <TableHead className="text-right">Orders</TableHead>
+            <TableHead className="text-right">Units</TableHead>
+            <TableHead className="text-right">Sales</TableHead>
+            <TableHead className="text-right">Brand Referral Bonus</TableHead>
+            <TableHead className="text-right">Click to order</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {report.creators.length === 0 ? (
+            <EmptyRow colSpan={9}>No tracking links yet. Open a creator, add their Amazon tracking link, then import the Attribution report above.</EmptyRow>
+          ) : (
+            <>
+              {active.map((row) => {
+                const conversion = conversionRate(row.totals);
+                return (
+                  <TableRow key={row.influencerId}>
+                    <TableCell>
+                      <div className="flex items-center gap-2.5">
+                        <Avatar name={row.name} className="size-8 text-[11px]" />
+                        <div className="min-w-0">
+                          <CreatorName id={row.influencerId} name={row.name} className="font-bold text-foreground hover:text-primary-text" />
+                          <div className="truncate text-xs text-muted-foreground">
+                            {row.campaigns.join(", ")}
+                            {row.links > 1 ? ` · ${row.links} links` : ""}
+                          </div>
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{count(row.totals.clicks)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{count(row.totals.detailPageViews)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{count(row.totals.addToCarts)}</TableCell>
+                    <TableCell className="text-right font-bold tabular-nums">{count(row.totals.purchases)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{count(row.totals.unitsSold)}</TableCell>
+                    <TableCell className="text-right font-bold tabular-nums">{formatDollars(row.totals.productSales)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{row.totals.brandReferralBonus === null ? <span className="text-muted-foreground">–</span> : formatDollars(row.totals.brandReferralBonus)}</TableCell>
+                    <TableCell className="text-right tabular-nums" title={conversion === null ? "Under 10 clicks: too few to read" : undefined}>
+                      {conversion === null ? <span className="text-muted-foreground">–</span> : `${conversion}%`}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+              {quiet.length > 0 ? (
+                <TableRow>
+                  <TableCell colSpan={9} className="text-sm text-muted-foreground">
+                    <span className="font-semibold text-foreground">{plural(quiet.length, "creator has a tag", "creators have tags")} but no clicks yet</span>
+                    {": "}
+                    {quiet.slice(0, QUIET_NAMES_SHOWN).map((row, at) => (
+                      <span key={row.influencerId}>
+                        {at > 0 ? ", " : ""}
+                        <CreatorName id={row.influencerId} name={row.name} className="hover:text-primary-text" />
+                      </span>
+                    ))}
+                    {quiet.length > QUIET_NAMES_SHOWN ? ` and ${quiet.length - QUIET_NAMES_SHOWN} more` : ""}
+                  </TableCell>
+                </TableRow>
+              ) : null}
+            </>
+          )}
+        </TableBody>
+      </Table>
+      <p className="border-t px-5 py-3 text-xs text-muted-foreground">
+        Click to order is orders per 100 clicks on the creator&apos;s links, shown from 10 clicks up. Brand Referral Bonus is Amazon&apos;s own estimate in the Attribution file; &quot;–&quot; means the file did not include it.
+      </p>
+    </section>
+  );
+}
+
+function ByProductTable({ title, report }: { title: string; report: AmazonBrandReport }) {
+  return (
+    <section className="card mb-6 overflow-hidden" aria-label={title}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-5 py-4">
+        <h2>{title}</h2>
+        <span className="text-sm text-muted-foreground">Which product page each creator&apos;s link sends people to, and what it sold. A Store page link opens the brand&apos;s Amazon store, not one product.</span>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Creator</TableHead>
+            <TableHead>Product</TableHead>
+            <TableHead className="text-right">Clicks</TableHead>
+            <TableHead className="text-right">Orders</TableHead>
+            <TableHead className="text-right">Units</TableHead>
+            <TableHead className="text-right">Sales</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {report.byProduct.length === 0 ? (
+            <EmptyRow colSpan={6}>No clicks or orders on creator links in this period.</EmptyRow>
+          ) : (
+            report.byProduct.map((row) => (
+              <TableRow key={`${row.influencerId}-${row.asin ?? "store"}`}>
+                <TableCell>
+                  <CreatorName id={row.influencerId} name={row.name} className="font-bold text-foreground hover:text-primary-text" />
+                </TableCell>
+                <TableCell>
+                  {row.asin === null ? (
+                    <span className="font-semibold">Store page</span>
+                  ) : row.product ? (
+                    <div className="min-w-0">
+                      <div className="font-semibold">{row.product.sku}</div>
+                      <div className="text-xs text-muted-foreground">{productLabel(row.product)}</div>
+                    </div>
+                  ) : (
+                    <div className="min-w-0">
+                      <div className="font-semibold">{row.asin}</div>
+                      <div className="text-xs text-muted-foreground">Not in our product list</div>
+                    </div>
+                  )}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{count(row.totals.clicks)}</TableCell>
+                <TableCell className="text-right font-bold tabular-nums">{count(row.totals.purchases)}</TableCell>
+                <TableCell className="text-right tabular-nums">{count(row.totals.unitsSold)}</TableCell>
+                <TableCell className="text-right font-bold tabular-nums">{formatDollars(row.totals.productSales)}</TableCell>
+              </TableRow>
+            ))
+          )}
+        </TableBody>
+      </Table>
+    </section>
+  );
+}
+
+function UnitsTable({ title, units }: { title: string; units: AsinUnitsTable }) {
+  const anyImported = units.imported.some(Boolean);
+  const columns = units.months.length + 4;
+  const notImported = units.months.filter((_, at) => !units.imported[at]).map(monthLabel);
+  return (
+    <section className="card mb-6 overflow-hidden" aria-label={title}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-5 py-4">
+        <h2>{title}</h2>
+        <span className="text-sm text-muted-foreground">From the Business Report, one row per product variant (child ASIN). In brackets, units Amazon Attribution counted for creator links to it.</span>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Product</TableHead>
+            {units.months.map((month) => (
+              <TableHead key={month.toISOString()} className="text-right">
+                {monthLabel(month)}
+              </TableHead>
+            ))}
+            <TableHead className="text-right">Amazon sales</TableHead>
+            <TableHead className="text-right">From creator links</TableHead>
+            <TableHead className="text-right" title="Share of this product's Amazon sales from creator links (not proof of cause)">
+              Creator-link share
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {!anyImported ? (
+            <EmptyRow colSpan={columns}>No Business Report uploaded for {units.months.map(monthLabel).join(", ")}. Upload the month above.</EmptyRow>
+          ) : (
+            <>
+              {units.rows.map((row) => (
+                <TableRow key={row.asin}>
+                  <TableCell>
+                    <div className="min-w-0">
+                      <div className="font-semibold">{row.sku ?? row.asin}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {row.product ? productLabel(row.product) : (row.title ?? "Not in our product list")}
+                        {row.sku ? ` · ${row.asin}` : ""}
+                      </div>
+                    </div>
+                  </TableCell>
+                  {units.months.map((month, at) => (
+                    <TableCell key={month.toISOString()} className="text-right tabular-nums">
+                      {units.imported[at] && row.units[at] ? count(row.units[at]) : <span className="text-muted-foreground">–</span>}
+                      {row.linkUnits[at] ? <span className="ml-1 text-xs font-semibold text-primary-text">({row.linkUnits[at]})</span> : null}
+                      {units.imported[at] && row.sessions[at] !== null ? <div className="text-xs text-muted-foreground">{plural(row.sessions[at]!, "session", "sessions")}</div> : null}
+                    </TableCell>
+                  ))}
+                  <TableCell className="text-right tabular-nums">{row.salesUsd ? formatDollars(row.salesUsd) : <span className="text-muted-foreground">–</span>}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.linkSalesUsd ? formatDollars(row.linkSalesUsd) : <span className="text-muted-foreground">–</span>}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.share === null ? <span className="text-muted-foreground">–</span> : `${row.share}%`}</TableCell>
+                </TableRow>
+              ))}
+              <TableRow className="bg-surface-2/60 font-bold">
+                <TableCell>All products</TableCell>
+                {units.months.map((month, at) => (
+                  <TableCell key={month.toISOString()} className="text-right tabular-nums">
+                    {units.imported[at] ? (
+                      <>
+                        <div>{count(units.totals.units[at])}</div>
+                        <div className="text-xs font-semibold text-muted-foreground">{formatDollars(units.totals.sales[at])}</div>
+                      </>
+                    ) : (
+                      <span className="text-xs font-semibold text-muted-foreground" title="No Business Report imported for this month">
+                        not imported
+                      </span>
+                    )}
+                  </TableCell>
+                ))}
+                <TableCell className="text-right tabular-nums">{formatDollars(units.totals.salesUsd)}</TableCell>
+                <TableCell className="text-right tabular-nums">{formatDollars(units.totals.linkSalesUsd)}</TableCell>
+                <TableCell className="text-right tabular-nums">{units.totals.share === null ? "–" : `${units.totals.share}%`}</TableCell>
+              </TableRow>
+            </>
+          )}
+        </TableBody>
+      </Table>
+      <p className="border-t px-5 py-3 text-xs text-muted-foreground">
+        The Business Report is monthly, so every month the chosen period touches shows in full.
+        {notImported.length > 0 && anyImported ? ` Not uploaded yet: ${notImported.join(", ")}; those months are left out of the sales and the share.` : ""} Creator-link share is the share of this product&apos;s Amazon sales from creator links (not proof of cause: some of those buyers may have bought anyway). Amazon finalises a month about two days after it ends; import it from the 3rd for final numbers.
+      </p>
+    </section>
+  );
+}
+
+/** Sales per week (or month, for a quarter or longer) as bars, with the orders written above each bar. Plain SVG drawn on the server. */
+function SalesChart({ title, buckets }: { title: string; buckets: AmazonBrandReport["buckets"] }) {
+  const width = 640;
+  const height = 200;
+  const left = 52;
+  const right = 12;
+  const top = 22;
+  const bottom = 30;
+  const label = (bucket: AmazonBrandReport["buckets"][number]) => (bucket.unit === "month" ? formatMonth(bucket.from) : formatShortDay(bucket.from));
+  const highest = Math.max(1, ...buckets.map((bucket) => bucket.productSales));
+  // Four round steps, so the scale reads $0, $50, $100 rather than odd amounts.
+  const magnitude = 10 ** Math.floor(Math.log10(highest / 4));
+  const tickStep = Math.max(1, Math.ceil(highest / 4 / magnitude) * magnitude);
+  const max = tickStep * 4;
+  const groupWidth = buckets.length ? (width - left - right) / buckets.length : 0;
+  const barWidth = Math.max(3, Math.min(40, groupWidth * 0.6));
+  const y = (value: number) => top + (height - top - bottom) * (1 - value / max);
+  const labelEvery = Math.max(1, Math.ceil(buckets.length / 8));
+  const showOrders = buckets.length <= 14;
+  const summary = buckets.length ? `${title}: ${buckets.map((bucket) => `${label(bucket)} ${formatDollars(bucket.productSales)}, ${plural(bucket.purchases, "order", "orders")}`).join("; ")}.` : "No weeks in this period.";
+  return (
+    <section className="card mb-6 p-5" aria-label={title}>
+      <div className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2>{title}</h2>
+        <span className="text-xs text-muted-foreground">Bars are sales from creator links; the number above each bar is orders. A summary Attribution file is spread evenly over the days it covers.</span>
+      </div>
+      <svg role="img" aria-label={summary} viewBox={`0 0 ${width} ${height}`} className="h-auto w-full">
+        {[0, 1, 2, 3, 4].map((index) => {
+          const tick = index * tickStep;
+          return (
+            <g key={tick}>
+              <line x1={left} x2={width - right} y1={y(tick)} y2={y(tick)} stroke="#e5e7eb" className="dark:stroke-border" strokeWidth="1" />
+              <text x={left - 8} y={y(tick) + 4} textAnchor="end" fontSize="11" fill="#6b7280" className="dark:fill-muted-foreground">
+                {formatDollars(tick)}
+              </text>
+            </g>
+          );
+        })}
+        {buckets.map((bucket, index) => {
+          const middle = left + groupWidth * (index + 0.5);
+          return (
+            <g key={bucket.from.toISOString()}>
+              <rect x={middle - barWidth / 2} y={y(bucket.productSales)} width={barWidth} height={y(0) - y(bucket.productSales)} rx="2" className="fill-primary">
+                <title>{`${label(bucket)}: ${formatDollars(bucket.productSales)}, ${plural(bucket.purchases, "order", "orders")}`}</title>
+              </rect>
+              {showOrders && bucket.purchases > 0 ? (
+                <text x={middle} y={y(bucket.productSales) - 5} textAnchor="middle" fontSize="11" fontWeight="700" fill="#374151" className="dark:fill-foreground">
+                  {bucket.purchases}
+                </text>
+              ) : null}
+              {index % labelEvery === 0 ? (
+                <text x={middle} y={height - 10} textAnchor="middle" fontSize="11" fill="#6b7280" className="dark:fill-muted-foreground">
+                  {label(bucket)}
+                </text>
+              ) : null}
+            </g>
+          );
+        })}
+      </svg>
+    </section>
   );
 }

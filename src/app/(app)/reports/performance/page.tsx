@@ -5,21 +5,21 @@ import Link from "next/link";
 import { AutoSubmitSelect } from "@/components/auto-submit-select";
 import { Avatar } from "@/components/avatar";
 import { PageHeader } from "@/components/panel";
+import { PeriodPicker } from "@/components/period-picker";
 import { NoAttributionNote, ReportStatus } from "@/components/report-status";
 import { ReportTabs } from "@/components/report-tabs";
 import { attributionByInfluencer, attributionTotals, conversionRate } from "@/lib/amazon-stats";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { brandsIn, viewed } from "@/lib/brand-scope";
 import { brandsLabel } from "@/lib/brands";
 import { contentRate } from "@/lib/creator-card";
 import { db } from "@/lib/db";
 import { openCampaignIn } from "@/lib/due";
-import { dayValueInZone, formatCount, formatDay, formatDollars, formatMonth, formatShortDay } from "@/lib/format";
+import { formatCount, formatDay, formatDollars, formatMonth, formatShortDay } from "@/lib/format";
 import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
 import { replyRate } from "@/lib/outreach-stats";
-import { bucketsFor, FIGURE_LABELS, figuresFor, moneyFor, type MoneyFigures, PERIOD_KEYS, PERIOD_LABELS, postsInRangeWhere, previousPeriod, readingFiguresFor, resolvePeriod, type Figures } from "@/lib/performance-stats";
+import { bucketsFor, FIGURE_LABELS, figuresFor, moneyFor, type MoneyFigures, postsInRangeWhere, previousPeriod, readingFiguresFor, resolvePeriod, type Figures } from "@/lib/performance-stats";
 import { displayHandle } from "@/lib/profile-url";
 import { withQuery } from "@/lib/query-string";
 import { hasAttribution, reportStatusFor } from "@/lib/report-status";
@@ -204,28 +204,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       <ReportTabs current="performance" />
       <ReportStatus statuses={statuses} />
 
-      <div id="report-periods" className="mb-5 flex flex-wrap items-center gap-2">
-        {PERIOD_KEYS.filter((key) => key !== "custom").map((key) => (
-          <Link key={key} href={href({ period: key, from: undefined, to: undefined })} className="chip" aria-current={period.key === key ? "true" : undefined}>
-            {PERIOD_LABELS[key]}
-          </Link>
-        ))}
-        <span className="mx-1 text-xs text-muted-foreground">or</span>
-        <form method="get" className="flex flex-wrap items-center gap-2">
-          <input type="hidden" name="period" value="custom" />
-          {chosen ? <input type="hidden" name="campaign" value={chosen.id} /> : null}
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            From
-            <Input name="from" type="date" defaultValue={params.from ?? dayValueInZone(period.from)} className="h-8 w-36 max-md:h-10" />
-          </label>
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            To
-            <Input name="to" type="date" defaultValue={params.to ?? dayValueInZone(new Date(period.to.getTime() - 1))} className="h-8 w-36 max-md:h-10" />
-          </label>
-          <Button type="submit" size="sm" variant="outline">
-            Apply
-          </Button>
-        </form>
+      <PeriodPicker path="/reports/performance" period={period} from={params.from} to={params.to} keep={{ campaign: chosen?.id }}>
         {campaigns.length > 1 ? (
           <form method="get" className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
             <input type="hidden" name="period" value={period.key} />
@@ -242,7 +221,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
             </AutoSubmitSelect>
           </form>
         ) : null}
-      </div>
+      </PeriodPicker>
 
       <section id="report-tiles" aria-label="Headline figures" className="mb-5 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
         <div className="card grid gap-1.5 p-4">

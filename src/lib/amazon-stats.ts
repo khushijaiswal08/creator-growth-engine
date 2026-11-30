@@ -15,7 +15,7 @@ import { DAY_MS, dayValueInZone } from "@/lib/format";
  * so a period that holds only part of it gets that part, never all or nothing.
  * Links that were removed keep counting for the days they covered.
  */
-type AttributionTotals = { clicks: number; detailPageViews: number; addToCarts: number; purchases: number; unitsSold: number; productSales: number; brandReferralBonus: number | null };
+export type AttributionTotals = { clicks: number; detailPageViews: number; addToCarts: number; purchases: number; unitsSold: number; productSales: number; brandReferralBonus: number | null };
 
 export const EMPTY_TOTALS: AttributionTotals = { clicks: 0, detailPageViews: 0, addToCarts: 0, purchases: 0, unitsSold: 0, productSales: 0, brandReferralBonus: null };
 
@@ -200,4 +200,289 @@ export async function unitsByMonth(brandIds: string[], monthCount: number, now =
     .sort((a, b) => b.units.reduce((s, v) => s + v, 0) - a.units.reduce((s, v) => s + v, 0));
   const column = (pick: (row: (typeof list)[number]) => number[]) => months.map((_, at) => Math.round(list.reduce((sum, row) => sum + pick(row)[at], 0) * 100) / 100);
   return { months, imported, groups: list, totals: { units: column((row) => row.units), sales: column((row) => row.sales), fromCreators: column((row) => row.fromCreators) } };
+}
+
+/* The Amazon sales page: one brand at a time, always over a period. */
+
+/** True when a creator's links counted nothing at all in the period (folded into one line on the page). */
+export function isAllZero(totals: AttributionTotals): boolean {
+  return totals.clicks === 0 && totals.detailPageViews === 0 && totals.addToCarts === 0 && totals.purchases === 0 && totals.unitsSold === 0 && totals.productSales === 0 && !totals.brandReferralBonus;
+}
+
+/**
+ * The share of a product's Amazon sales that came through creator links, as a percentage with one
+ * decimal; null when there are no Amazon sales to compare with. It is a share, not proof the link caused the sale.
+ */
+export function creatorLinkShare(linkSalesUsd: number, amazonSalesUsd: number | null): number | null {
+  if (amazonSalesUsd === null || amazonSalesUsd <= 0) return null;
+  return Math.round((linkSalesUsd / amazonSalesUsd) * 1000) / 10;
+}
+
+/** The key of one creator's links to one product; a link with no ASIN (a Store page) has an empty ASIN. */
+export const creatorProductKey = (influencerId: string, asin: string | null) => `${influencerId}|${(asin ?? "").toUpperCase()}`;
+
+export type GroupableRow = StatRow & { asin: string | null; influencerId: string };
+
+/**
+ * Adds up one brand's Attribution rows for a period, from one fetch: the total, per creator, per creator and
+ * product, and per bucket (week or month) of the period. Rows are plain calendar days; fromDay and toDay
+ * (and each bucket's) are calendar days too, the end not included. Summary rows are spread over their days.
+ */
+export function groupAttribution(rows: GroupableRow[], fromDay: Date, toDay: Date, buckets: { from: Date; to: Date }[] = []) {
+  let totals = { ...EMPTY_TOTALS };
+  const byInfluencer = new Map<string, AttributionTotals>();
+  const byInfluencerAsin = new Map<string, AttributionTotals>();
+  const bucketSums = buckets.map(() => ({ purchases: 0, productSales: 0 }));
+  for (const row of rows) {
+    const share = shareInside(row, fromDay, toDay);
+    if (share <= 0) continue;
+    totals = addRow(totals, row, share);
+    byInfluencer.set(row.influencerId, addRow(byInfluencer.get(row.influencerId) ?? { ...EMPTY_TOTALS }, row, share));
+    const key = creatorProductKey(row.influencerId, row.asin);
+    byInfluencerAsin.set(key, addRow(byInfluencerAsin.get(key) ?? { ...EMPTY_TOTALS }, row, share));
+    buckets.forEach((bucket, at) => {
+      const part = shareInside(row, bucket.from, bucket.to);
+      if (part <= 0) return;
+      bucketSums[at].purchases += row.purchases * part;
+      bucketSums[at].productSales += Number(row.productSales) * part;
+    });
+  }
+  const roundAll = (map: Map<string, AttributionTotals>) => new Map([...map].map(([key, value]) => [key, rounded(value)]));
+  return {
+    totals: rounded(totals),
+    byInfluencer: roundAll(byInfluencer),
+    byInfluencerAsin: roundAll(byInfluencerAsin),
+    buckets: bucketSums.map((sum) => ({ purchases: Math.round(sum.purchases), productSales: Math.round(sum.productSales * 100) / 100 })),
+  };
+}
+
+export type ProductLabel = { sku: string; title: string; color: string | null; size: string | null };
+const PRODUCT_LABEL_SELECT = { asin: true, sku: true, title: true, color: true, size: true } as const;
+
+/** "Tablecloth · Sage · 60 in", for a product row. */
+export function productLabel(product: Pick<ProductLabel, "title" | "color" | "size"> | null | undefined): string {
+  if (!product) return "";
+  return [product.title, product.color, product.size].filter(Boolean).join(" · ");
+}
+
+export type AmazonBrandReport = {
+  brandId: string;
+  totals: AttributionTotals;
+  /** Every creator with a tracking link in this brand, best first. */
+  creators: { influencerId: string; name: string; links: number; campaigns: string[]; totals: AttributionTotals }[];
+  /** Per creator and product page, only where the links counted something. Store page links have no ASIN. */
+  byProduct: { influencerId: string; name: string; asin: string | null; product: ProductLabel | null; totals: AttributionTotals }[];
+  /** Per week (or month, for a quarter or longer) of the period, oldest first. */
+  buckets: { label: string; unit: "week" | "month"; from: Date; purchases: number; productSales: number }[];
+};
+
+/**
+ * One brand's Attribution figures for a period. `creators` is the viewer's scope; the brand is added
+ * on top, so the two brands are never mixed. The period always bounds the query.
+ */
+export async function amazonBrandReport(brandId: string, creators: Prisma.CampaignCreatorWhereInput, period: Range, buckets: { from: Date; to: Date; label: string; unit: "week" | "month" }[]): Promise<AmazonBrandReport> {
+  const scoped: Prisma.CampaignCreatorWhereInput = { AND: [creators, { campaign: { brandId } }] };
+  const fromDay = zoneDay(period.from);
+  const toDay = zoneDay(period.to);
+  const [links, stats] = await Promise.all([
+    // Live links, and removed ones that still have numbers.
+    db.attributionLink.findMany({
+      where: { campaignCreator: scoped, OR: [{ archived: false }, { stats: { some: {} } }] },
+      select: { asin: true, campaignCreator: { select: { influencerId: true, campaign: { select: { name: true } }, influencer: { select: { name: true } } } } },
+    }),
+    // Bounded by the period: rows that end on or after its first day and start before the day after its last.
+    db.attributionStat.findMany({
+      where: { link: { campaignCreator: scoped }, periodStart: { lt: toDay }, periodEnd: { gte: fromDay } },
+      select: { ...STAT_SELECT, link: { select: { asin: true, campaignCreator: { select: { influencerId: true } } } } },
+    }),
+  ]);
+  const asins = [...new Set(links.map((link) => link.asin).filter((asin): asin is string => Boolean(asin)))];
+  const products = asins.length ? await db.product.findMany({ where: { brandId, asin: { in: asins } }, orderBy: { sku: "asc" }, select: PRODUCT_LABEL_SELECT }) : [];
+  const productByAsin = new Map<string, ProductLabel>();
+  for (const product of products) if (product.asin && !productByAsin.has(product.asin.toUpperCase())) productByAsin.set(product.asin.toUpperCase(), product);
+
+  const grouped = groupAttribution(
+    stats.map((row) => ({ ...row, asin: row.link.asin, influencerId: row.link.campaignCreator.influencerId })),
+    fromDay,
+    toDay,
+    buckets.map((bucket) => ({ from: zoneDay(bucket.from), to: zoneDay(bucket.to) })),
+  );
+
+  const people = new Map<string, { influencerId: string; name: string; links: number; campaigns: Set<string> }>();
+  const asinOf = new Map<string, string | null>();
+  for (const link of links) {
+    const { influencerId, influencer, campaign } = link.campaignCreator;
+    const row = people.get(influencerId) ?? { influencerId, name: influencer.name, links: 0, campaigns: new Set<string>() };
+    row.links += 1;
+    row.campaigns.add(campaign.name);
+    people.set(influencerId, row);
+    asinOf.set(creatorProductKey(influencerId, link.asin), link.asin);
+  }
+  const creatorRows = [...people.values()]
+    .map((row) => ({ influencerId: row.influencerId, name: row.name, links: row.links, campaigns: [...row.campaigns], totals: grouped.byInfluencer.get(row.influencerId) ?? EMPTY_TOTALS }))
+    .sort((a, b) => b.totals.productSales - a.totals.productSales || b.totals.clicks - a.totals.clicks || a.name.localeCompare(b.name));
+  const byProduct = [...grouped.byInfluencerAsin]
+    .filter(([, totals]) => !isAllZero(totals))
+    .map(([key, totals]) => {
+      const [influencerId, upperAsin] = key.split("|");
+      const asin = asinOf.get(key) ?? (upperAsin || null);
+      return { influencerId, name: people.get(influencerId)?.name ?? "Creator", asin, product: asin ? (productByAsin.get(asin.toUpperCase()) ?? null) : null, totals };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name) || b.totals.productSales - a.totals.productSales);
+  return {
+    brandId,
+    totals: grouped.totals,
+    creators: creatorRows,
+    byProduct,
+    buckets: buckets.map((bucket, at) => ({ label: bucket.label, unit: bucket.unit, from: bucket.from, ...grouped.buckets[at] })),
+  };
+}
+
+/** The calendar months (as plain dates, the first day at midnight UTC) that a period touches on the team's clock, the latest twelve at most. */
+export function monthsTouching(period: Range): Date[] {
+  const first = dayValueInZone(period.from).slice(0, 7);
+  const last = dayValueInZone(new Date(period.to.getTime() - 1)).slice(0, 7);
+  const months: Date[] = [];
+  let cursor = new Date(`${first}-01T00:00:00Z`);
+  const end = new Date(`${last}-01T00:00:00Z`);
+  for (let guard = 0; cursor <= end && guard < 240; guard += 1) {
+    months.push(cursor);
+    cursor = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, 1));
+  }
+  return months.slice(-12);
+}
+
+export type AsinUnitsTable = {
+  months: Date[];
+  /** Months that have a Business Report imported; the others show "not imported" rather than zero. */
+  imported: boolean[];
+  rows: {
+    asin: string;
+    sku: string | null;
+    product: ProductLabel | null;
+    title: string | null;
+    units: number[];
+    sessions: (number | null)[];
+    /** Units Amazon Attribution counted for creator links to this ASIN, per month. */
+    linkUnits: number[];
+    /** Over the imported months shown. */
+    salesUsd: number;
+    linkSalesUsd: number;
+    share: number | null;
+  }[];
+  totals: { units: number[]; sales: number[]; sessions: number[]; salesUsd: number; linkSalesUsd: number; share: number | null };
+};
+
+/**
+ * One brand's Business Report by child ASIN for the calendar months a period touches (the report is
+ * monthly, so a whole month shows even for a shorter period), with sessions, and what Amazon
+ * Attribution counted for this brand's creator links to the same ASIN in those months.
+ */
+export async function unitsByAsin(brandId: string, creators: Prisma.CampaignCreatorWhereInput, period: Range): Promise<AsinUnitsTable> {
+  const months = monthsTouching(period);
+  const first = months[0];
+  const lastMonth = months[months.length - 1];
+  const after = new Date(Date.UTC(lastMonth.getUTCFullYear(), lastMonth.getUTCMonth() + 1, 1));
+  const index = (date: Date) => months.findIndex((month) => month.getUTCFullYear() === date.getUTCFullYear() && month.getUTCMonth() === date.getUTCMonth());
+
+  const [sales, stats] = await Promise.all([
+    db.productMonthlySales.findMany({
+      where: { brandId, month: { gte: first, lt: after } },
+      select: { month: true, childAsin: true, sku: true, title: true, unitsOrdered: true, orderedProductSales: true, sessions: true, product: { select: PRODUCT_LABEL_SELECT } },
+    }),
+    db.attributionStat.findMany({
+      where: { periodStart: { lt: after }, periodEnd: { gte: first }, link: { asin: { not: null }, campaignCreator: { AND: [creators, { campaign: { brandId } }] } } },
+      select: { periodStart: true, periodEnd: true, unitsSold: true, productSales: true, link: { select: { asin: true } } },
+    }),
+  ]);
+  const imported = months.map(() => false);
+  for (const row of sales) {
+    const at = index(row.month);
+    if (at >= 0) imported[at] = true;
+  }
+
+  type Working = { asin: string; sku: string | null; product: ProductLabel | null; title: string | null; units: number[]; sessions: (number | null)[]; linkUnits: number[]; sales: number[]; linkSales: number[] };
+  const rows = new Map<string, Working>();
+  const rowFor = (asin: string) => {
+    const key = asin.toUpperCase();
+    let found = rows.get(key);
+    if (!found) {
+      found = { asin, sku: null, product: null, title: null, units: months.map(() => 0), sessions: months.map(() => null), linkUnits: months.map(() => 0), sales: months.map(() => 0), linkSales: months.map(() => 0) };
+      rows.set(key, found);
+    }
+    return found;
+  };
+  for (const row of sales) {
+    const at = index(row.month);
+    if (at < 0) continue;
+    const target = rowFor(row.childAsin);
+    target.sku ??= row.product?.sku ?? row.sku;
+    target.product ??= row.product;
+    target.title ??= row.title;
+    target.units[at] += row.unitsOrdered;
+    if (row.sessions !== null) target.sessions[at] = (target.sessions[at] ?? 0) + row.sessions;
+    target.sales[at] += Number(row.orderedProductSales);
+  }
+  for (const row of stats) {
+    const target = rowFor(row.link.asin!);
+    months.forEach((month, at) => {
+      const next = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1));
+      const part = shareInside(row, month, next);
+      if (part <= 0) return;
+      target.linkUnits[at] += row.unitsSold * part;
+      target.linkSales[at] += Number(row.productSales) * part;
+    });
+  }
+  // ASINs that only creator links name: their catalogue label, so the row still reads as a product.
+  const unlabelled = [...rows.values()].filter((row) => !row.product).map((row) => row.asin);
+  if (unlabelled.length) {
+    const products = await db.product.findMany({ where: { brandId, asin: { in: unlabelled } }, orderBy: { sku: "asc" }, select: PRODUCT_LABEL_SELECT });
+    for (const product of products) {
+      const row = rows.get(product.asin!.toUpperCase());
+      if (row && !row.product) {
+        row.product = product;
+        row.sku ??= product.sku;
+      }
+    }
+  }
+  return asinTable(months, imported, [...rows.values()]);
+}
+
+/** The table from per-month figures: totals and the creator-link share over the imported months only, so both sides compare like with like. */
+export function asinTable(months: Date[], imported: boolean[], working: { asin: string; sku: string | null; product: ProductLabel | null; title: string | null; units: number[]; sessions: (number | null)[]; linkUnits: number[]; sales: number[]; linkSales: number[] }[]): AsinUnitsTable {
+  const cents = (value: number) => Math.round(value * 100) / 100;
+  const overImported = (values: number[]) => cents(values.reduce((sum, value, at) => sum + (imported[at] ? value : 0), 0));
+  const list = working
+    .map((row) => {
+      const salesUsd = overImported(row.sales);
+      const linkSalesUsd = overImported(row.linkSales);
+      return { row, salesUsd, linkSalesUsd };
+    })
+    .sort((a, b) => b.row.units.reduce((s, v) => s + v, 0) - a.row.units.reduce((s, v) => s + v, 0) || b.linkSalesUsd - a.linkSalesUsd || a.row.asin.localeCompare(b.row.asin));
+  const salesUsd = cents(list.reduce((sum, item) => sum + item.salesUsd, 0));
+  const linkSalesUsd = cents(list.reduce((sum, item) => sum + item.linkSalesUsd, 0));
+  return {
+    months,
+    imported,
+    rows: list.map(({ row, salesUsd: rowSales, linkSalesUsd: rowLinkSales }) => ({
+      asin: row.asin,
+      sku: row.sku,
+      product: row.product,
+      title: row.title,
+      units: row.units,
+      sessions: row.sessions,
+      linkUnits: row.linkUnits.map((value) => Math.round(value)),
+      salesUsd: rowSales,
+      linkSalesUsd: rowLinkSales,
+      share: creatorLinkShare(rowLinkSales, rowSales),
+    })),
+    totals: {
+      units: months.map((_, at) => list.reduce((sum, item) => sum + item.row.units[at], 0)),
+      sales: months.map((_, at) => cents(list.reduce((sum, item) => sum + item.row.sales[at], 0))),
+      sessions: months.map((_, at) => list.reduce((sum, item) => sum + (item.row.sessions[at] ?? 0), 0)),
+      salesUsd,
+      linkSalesUsd,
+      share: creatorLinkShare(linkSalesUsd, salesUsd),
+    },
+  };
 }

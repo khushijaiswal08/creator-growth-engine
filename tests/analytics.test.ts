@@ -227,3 +227,78 @@ test("creator card chart: Attribution sales spread over calendar months, months 
   assert.deepEqual(months.map((point) => point.month), keys);
   assert.deepEqual([months[5].salesUsd, months[5].linkSalesUsd, months[4].linkSalesUsd], [7, 12, 0], "typed-in and link sales sit side by side");
 });
+
+test("Amazon sales page: creator totals equal their creator-by-product rows, weeks add up to the period", async () => {
+  const { groupAttribution, creatorProductKey, isAllZero, EMPTY_TOTALS } = await import("@/lib/amazon-stats");
+  const day = (text: string) => new Date(`${text}T00:00:00Z`);
+  const stat = (start: string, end: string, influencerId: string, asin: string | null, clicks: number, purchases: number, sales: number, bonus: number | null = null) => ({
+    periodStart: day(start),
+    periodEnd: day(end),
+    influencerId,
+    asin,
+    clicks,
+    detailPageViews: clicks,
+    addToCarts: purchases,
+    purchases,
+    unitsSold: purchases,
+    productSales: sales as never,
+    brandReferralBonus: bonus as never,
+  });
+  const rows = [
+    stat("2026-11-03", "2026-11-03", "maya", "B0TABLE001", 20, 2, 60, 6),
+    stat("2026-11-10", "2026-11-10", "maya", null, 5, 1, 30),
+    stat("2026-11-11", "2026-11-11", "maya", "b0table001", 4, 1, 25),
+    stat("2026-11-12", "2026-11-12", "noor", "B0NAPKIN01", 10, 3, 90),
+    // Before the period: left out.
+    stat("2026-10-20", "2026-10-20", "noor", "B0NAPKIN01", 99, 9, 999),
+  ];
+  const weeks = [
+    { from: day("2026-11-01"), to: day("2026-11-08") },
+    { from: day("2026-11-08"), to: day("2026-11-15") },
+    { from: day("2026-11-15"), to: day("2026-12-01") },
+  ];
+  const grouped = groupAttribution(rows, day("2026-11-01"), day("2026-12-01"), weeks);
+  assert.deepEqual([grouped.totals.clicks, grouped.totals.purchases, grouped.totals.productSales, grouped.totals.brandReferralBonus], [39, 7, 205, 6]);
+  const maya = grouped.byInfluencer.get("maya")!;
+  const mayaProducts = [...grouped.byInfluencerAsin].filter(([key]) => key.startsWith("maya|")).map(([, totals]) => totals);
+  assert.equal(mayaProducts.length, 2, "a Store page link and one product (the ASIN matched whatever its case)");
+  assert.equal(mayaProducts.reduce((sum, totals) => sum + totals.productSales, 0), maya.productSales);
+  assert.equal(mayaProducts.reduce((sum, totals) => sum + totals.purchases, 0), maya.purchases);
+  assert.equal(grouped.byInfluencerAsin.get(creatorProductKey("maya", null))?.productSales, 30, "Store page");
+  assert.equal(grouped.byInfluencer.get("maya")?.brandReferralBonus, 6);
+  assert.equal(grouped.byInfluencer.get("noor")?.brandReferralBonus, null, "no bonus in the file stays unknown, not $0");
+  assert.deepEqual(grouped.buckets, [{ purchases: 2, productSales: 60 }, { purchases: 5, productSales: 145 }, { purchases: 0, productSales: 0 }]);
+  assert.equal(grouped.buckets.reduce((sum, bucket) => sum + bucket.productSales, 0), grouped.totals.productSales);
+  // A summary row over two weeks is spread over them.
+  const spread = groupAttribution([stat("2026-11-01", "2026-11-14", "maya", null, 14, 14, 140)], day("2026-11-01"), day("2026-12-01"), weeks);
+  assert.deepEqual(spread.buckets.map((bucket) => bucket.purchases), [7, 7, 0]);
+  assert.equal(isAllZero(EMPTY_TOTALS), true);
+  assert.equal(isAllZero({ ...EMPTY_TOTALS, clicks: 1 }), false);
+});
+
+test("Amazon sales page: units by child ASIN count only uploaded months, and the creator-link share compares like with like", async () => {
+  const { asinTable, creatorLinkShare, monthsTouching } = await import("@/lib/amazon-stats");
+  assert.equal(creatorLinkShare(25, 200), 12.5);
+  assert.equal(creatorLinkShare(25, 0), null);
+  assert.equal(creatorLinkShare(25, null), null);
+  const months = [new Date("2026-10-01T00:00:00Z"), new Date("2026-11-01T00:00:00Z")];
+  const table = asinTable(months, [true, false], [
+    { asin: "B0TABLE001", sku: "TC-1", product: null, title: "Tablecloth", units: [10, 0], sessions: [100, null], linkUnits: [2, 3], sales: [400, 0], linkSales: [80, 120] },
+    { asin: "B0NAPKIN01", sku: "NP-1", product: null, title: "Napkins", units: [4, 0], sessions: [40, null], linkUnits: [0, 0], sales: [100, 0], linkSales: [0, 0] },
+  ]);
+  assert.deepEqual(table.rows.map((row) => row.asin), ["B0TABLE001", "B0NAPKIN01"], "most units first");
+  assert.deepEqual([table.rows[0].salesUsd, table.rows[0].linkSalesUsd, table.rows[0].share], [400, 80, 20], "November is not uploaded, so its link sales stay out of the share");
+  assert.equal(table.rows[1].share, 0);
+  assert.deepEqual([table.totals.units, table.totals.salesUsd, table.totals.linkSalesUsd, table.totals.share], [[14, 0], 500, 80, 16]);
+  // The months a period touches, as Business Report months.
+  const keys = (period: { from: Date; to: Date }) => monthsTouching(period).map((month) => month.toISOString().slice(0, 7));
+  assert.deepEqual(keys(resolvePeriod("this-week", undefined, undefined, NOW)), ["2026-11", "2026-12"], "a week across a month end touches both months");
+  assert.deepEqual(keys(resolvePeriod("last-quarter", undefined, undefined, NOW)), ["2026-07", "2026-08", "2026-09"]);
+  assert.deepEqual(keys(resolvePeriod("this-month", undefined, undefined, NOW)), ["2026-11"]);
+});
+
+test("report periods: the trend and Amazon buckets come from the shared helper", async () => {
+  const shared = await import("@/lib/report-period");
+  const stats = await import("@/lib/performance-stats");
+  assert.equal(stats.bucketRanges, shared.bucketRanges);
+});

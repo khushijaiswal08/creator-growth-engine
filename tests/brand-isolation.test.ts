@@ -231,6 +231,8 @@ for (const [mine, theirs] of [
       "/admin/tidy-up",
       `/reports/outreach/export?campaign=${other.campaignId}`,
       `/reports/performance/export?campaign=${other.campaignId}`,
+      `/reports/amazon/export?brand=${theirs}`,
+      `/reports/amazon/export?brand=${theirs}&period=last-quarter`,
     ];
     for (const pathname of refused) {
       const status = (await get(cookie, pathname)).status;
@@ -241,6 +243,15 @@ for (const [mine, theirs] of [
     const file = await (await get(cookie, `/orders/export?brand=${mine}`)).text();
     assert.match(file, new RegExp(`${mine}-SKU`));
     assert.doesNotMatch(file, new RegExp(`${theirs}-SKU`));
+    // The Amazon sales file is one brand per file: the own brand's works, never carrying the other brand's creator or clicks.
+    const amazonFile = await get(cookie, `/reports/amazon/export?brand=${mine}&period=this-quarter`);
+    assert.equal(amazonFile.status, 200);
+    const amazonText = await amazonFile.text();
+    assert.match(amazonText, new RegExp(`${mine} creator`), "the Amazon file lists the own brand's creator");
+    assert.doesNotMatch(amazonText, new RegExp(`${theirs} creator`), "the Amazon file never lists the other brand's creator");
+    assert.doesNotMatch(amazonText, new RegExp(theirs === "ridhi" ? ",111," : ",222,"), "nor the other brand's clicks");
+    // With no brand named, a one-brand user gets their own brand's file.
+    assert.match(await (await get(cookie, "/reports/amazon/export")).text(), new RegExp(`${mine} creator`));
     // The scheduler endpoint needs its secret, cookie or not.
     assert.equal((await get(cookie, "/api/cron/automations")).status, 401);
     assert.equal((await get(cookie, "/api/cron/weekly-summary")).status, 401);
