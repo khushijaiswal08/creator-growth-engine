@@ -146,8 +146,8 @@ function SidebarHead({ onToggle }: { onToggle: () => void }) {
   const label = collapsed ? "Expand the sidebar" : "Collapse the sidebar";
   const { stack, push } = HEAD_LAYOUT[ui.preference ?? "auto"];
   return (
-    <div className={cn("relative mb-3 flex items-center gap-2.5 px-1.5 pt-1 pb-2", stack)}>
-      <Link href="/today" title="Creator Setu" className="flex min-w-0 items-center gap-3 rounded-xl outline-none focus-visible:ring-[3px] focus-visible:ring-ring/35">
+    <div className={cn("mb-3 flex items-center gap-2 px-1.5 pt-1 pb-2", stack)}>
+      <Link href="/today" title="Creator Setu" className="flex min-w-0 flex-1 items-center gap-3 rounded-xl outline-none focus-visible:ring-[3px] focus-visible:ring-ring/35">
         <Mark />
         <span className={cn("min-w-0", ui.label)}>
           <span className="block text-[15px] leading-tight font-extrabold tracking-[-0.01em] text-foreground">Creator Setu</span>
@@ -170,12 +170,12 @@ const ICON_BUTTON = "relative flex size-[42px] shrink-0 items-center justify-cen
 
 const ASIDE_WIDTH = { collapsed: "md:w-[72px]", expanded: "md:w-[248px]", auto: "md:w-[72px] lg:w-[248px]" };
 
-// In the icon rail the mark and the button stack; in the full column they share a line.
-// In the full column the button floats at the right and shows on hover, so the name keeps its room.
+// In the icon rail the mark and the button stack; in the full column they share a line, the button at the end
+// of it with its own room (30 Nov 2026: floating over the name, it covered "Cotton Print Club").
 const HEAD_LAYOUT = {
   collapsed: { stack: "flex-col", push: "" },
-  expanded: { stack: "", push: "absolute top-1/2 right-0 -translate-y-1/2 opacity-0 group-hover/side:opacity-100 focus-visible:opacity-100" },
-  auto: { stack: "flex-col lg:flex-row", push: "lg:absolute lg:top-1/2 lg:right-0 lg:-translate-y-1/2 lg:opacity-0 lg:group-hover/side:opacity-100 lg:focus-visible:opacity-100" },
+  expanded: { stack: "", push: "ml-auto size-7 border-transparent bg-transparent shadow-none" },
+  auto: { stack: "flex-col lg:flex-row", push: "lg:ml-auto lg:size-7 lg:border-transparent lg:bg-transparent lg:shadow-none" },
 };
 
 function TopBar({
