@@ -54,3 +54,54 @@ test("performance-stats still hands out the same period helpers", async () => {
   assert.equal(stats.previousPeriod, previousPeriod);
   assert.equal(stats.PERIOD_KEYS, PERIOD_KEYS);
 });
+
+test("posts: a post counts on the day it went up, or the day it was added when that is not known", async () => {
+  const { postDay, postInRange, postsInRangeWhere } = await import("@/lib/performance-stats");
+  const lastMonth = resolvePeriod("last-month", undefined, undefined, NOW);
+  const thisMonth = resolvePeriod("this-month", undefined, undefined, NOW);
+  const posted = new Date(lastMonth.from.getTime() + 3 * 86_400_000);
+  const added = new Date(thisMonth.from.getTime() + 2 * 86_400_000);
+  const late = { postedAt: posted, createdAt: added };
+  assert.equal(postDay(late).getTime(), posted.getTime());
+  assert.ok(postInRange(late, lastMonth), "posted last month, added this month: counts last month");
+  assert.ok(!postInRange(late, thisMonth), "and not this month");
+  const undated = { postedAt: null, createdAt: added };
+  assert.ok(postInRange(undated, thisMonth), "no post date: counts on the day it was added");
+  assert.ok(!postInRange(undated, lastMonth));
+  assert.ok(postInRange({ postedAt: thisMonth.from, createdAt: added }, thisMonth), "the first instant is inside");
+  assert.ok(!postInRange({ postedAt: thisMonth.to, createdAt: added }, thisMonth), "the end is outside");
+  const where = postsInRangeWhere(thisMonth);
+  assert.deepEqual(where, {
+    OR: [{ postedAt: { gte: thisMonth.from, lt: thisMonth.to } }, { postedAt: null, createdAt: { gte: thisMonth.from, lt: thisMonth.to } }],
+  });
+});
+
+test("content rate: counted per creator, posted over posted plus No content", async () => {
+  const { contentRateOfCreators } = await import("@/lib/performance-stats");
+  // A creator with two posts counts once.
+  assert.deepEqual(contentRateOfCreators(["a", "a", "b", "c"], ["d"]), { posted: 3, noContent: 1, contentRate: 75 });
+  // A creator who posted and was also marked No content counts once, as posted.
+  assert.deepEqual(contentRateOfCreators(["a"], ["a", "b", "b"]), { posted: 1, noContent: 1, contentRate: 50 });
+  assert.deepEqual(contentRateOfCreators([], []), { posted: 0, noContent: 0, contentRate: null });
+  assert.deepEqual(contentRateOfCreators([], ["x"]), { posted: 0, noContent: 1, contentRate: 0 });
+});
+
+test("trend buckets follow the period: weeks for a month, months for a quarter", async () => {
+  const { bucketRanges } = await import("@/lib/performance-stats");
+  const month = bucketRanges(resolvePeriod("this-month", undefined, undefined, NOW));
+  assert.ok(month.length >= 4 && month.every((bucket) => bucket.unit === "week"));
+  const quarter = resolvePeriod("last-quarter", undefined, undefined, NOW);
+  const months = bucketRanges(quarter);
+  assert.equal(months.length, 3);
+  assert.ok(months.every((bucket) => bucket.unit === "month"));
+  assert.equal(months[0].from.getTime(), quarter.from.getTime());
+  assert.equal(months[2].to.getTime(), quarter.to.getTime());
+  for (let index = 1; index < months.length; index += 1) assert.equal(months[index].from.getTime(), months[index - 1].to.getTime(), "no gaps");
+});
+
+test("performance labels say what they count", async () => {
+  const { FIGURE_LABELS } = await import("@/lib/performance-stats");
+  assert.equal(FIGURE_LABELS.giftsOrdered, "Gift picked by creator");
+  assert.equal(FIGURE_LABELS.posted, "Creators who posted");
+  assert.equal(new Set(Object.values(FIGURE_LABELS)).size, Object.keys(FIGURE_LABELS).length, "every label is different, so CSV headers are too");
+});

@@ -308,7 +308,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
               <span>vs last month</span>
             </>
           ) : (
-            <span>{month.posted} posted this month</span>
+            <span>{month.posted} {month.posted === 1 ? "creator" : "creators"} posted this month</span>
           )}
         </Kpi>
       </section>

@@ -15,9 +15,9 @@ import { brandsLabel } from "@/lib/brands";
 import { contentRate } from "@/lib/creator-card";
 import { db } from "@/lib/db";
 import { openCampaignIn } from "@/lib/due";
-import { DAY_MS, dayValueInZone, formatCount, formatDay, formatDollars, formatMonth, formatShortDay, startOfWeekInZone } from "@/lib/format";
+import { dayValueInZone, formatCount, formatDay, formatDollars, formatMonth, formatShortDay } from "@/lib/format";
 import { replyRate } from "@/lib/outreach-stats";
-import { bucketsFor, FIGURE_LABELS, figuresFor, messageTrendFor, PERIOD_KEYS, PERIOD_LABELS, previousPeriod, readingFiguresFor, resolvePeriod, type Figures } from "@/lib/performance-stats";
+import { bucketsFor, FIGURE_LABELS, figuresFor, PERIOD_KEYS, PERIOD_LABELS, postsInRangeWhere, previousPeriod, readingFiguresFor, resolvePeriod, type Figures } from "@/lib/performance-stats";
 import { displayHandle } from "@/lib/profile-url";
 import { withQuery } from "@/lib/query-string";
 import { requireUser } from "@/lib/session";
@@ -25,9 +25,16 @@ import { trackRecordFor } from "@/lib/track-record";
 
 export const metadata: Metadata = { title: "Performance" };
 
-const TREND_WEEKS = 8;
 const TOP = 8;
 const TABLE_KEYS: (keyof Figures)[] = ["messages", "replies", "contacted", "agreed", "giftsShipped", "giftsDelivered", "posted", "noContent", "contentRate"];
+
+/** What the trend chart shows per week or month, in the colours of the drop-off chart. */
+const TREND_SERIES: { key: keyof Figures; label: string; swatch: string; fill: string }[] = [
+  { key: "messages", label: "Messages", swatch: "bg-primary", fill: "fill-primary" },
+  { key: "replies", label: "Replies", swatch: "bg-[#2563eb]", fill: "fill-[#2563eb]" },
+  { key: "giftsDelivered", label: "Gifts delivered", swatch: "bg-[#d97706]", fill: "fill-[#d97706]" },
+  { key: "posted", label: "Creators who posted", swatch: "bg-[#16a34a]", fill: "fill-[#16a34a]" },
+];
 
 const percent = (value: number | null) => (value === null ? "–" : `${value}%`);
 
@@ -53,8 +60,8 @@ function Delta({ now, before, points = false, money = false }: { now: number | n
 
 /**
  * The performance report: one period (week, month, quarter or custom dates),
- * per brand and campaign, with the previous period beside it, an eight-week
- * trend of messages and replies, where creators drop off, the top creators of
+ * per brand and campaign, with the previous period beside it, a trend of the
+ * period week by week (month by month for a quarter), where creators drop off, the top creators of
  * the period and the week-by-week table. Amazon orders and sales come from the
  * imported Attribution reports (Reports > Amazon sales).
  */
@@ -71,16 +78,13 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
   const where = chosen ? { id: chosen.id } : view.campaigns;
   // The period is always set, so the link always has a "?": the Export button's replace() relies on it.
   const href = (overrides: Record<string, string | undefined>) => withQuery("/reports/performance", { period: period.key, from: params.from, to: params.to, campaign: chosen?.id, ...overrides });
-  const thisWeek = startOfWeekInZone(now);
-  const trendPeriod = { from: new Date(thisWeek.getTime() - (TREND_WEEKS - 1) * 7 * DAY_MS), to: new Date(thisWeek.getTime() + 7 * DAY_MS) };
-  const inPeriod = { gte: period.from, lt: period.to };
 
   const earlier = previousPeriod(period);
   const messagedIn = (range: { from: Date; to: Date }) => db.message.groupBy({ by: ["campaignCreatorId"], where: { direction: "outbound", sentAt: { gte: range.from, lt: range.to }, campaignCreator: { campaign: where } } });
   // The creators behind the period's posts, with the figures that rank them, and their all-time content rate:
   // collaborations that ended in a post, over those that ended at all. Each step needs the one before, so they run as one chain beside the rest.
   const topCreators = async () => {
-    const postsByCreator = await db.post.groupBy({ by: ["campaignCreatorId"], where: { createdAt: inPeriod, campaignCreator: { campaign: where } }, _count: { _all: true }, orderBy: { _count: { campaignCreatorId: "desc" } }, take: TOP * 2 });
+    const postsByCreator = await db.post.groupBy({ by: ["campaignCreatorId"], where: { ...postsInRangeWhere(period), campaignCreator: { campaign: where } }, _count: { _all: true }, orderBy: { _count: { campaignCreatorId: "desc" } }, take: TOP * 2 });
     const topLinks = postsByCreator.length
       ? await db.campaignCreator.findMany({
           where: { id: { in: postsByCreator.map((row) => row.campaignCreatorId) } },
@@ -100,12 +104,11 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       .slice(0, TOP);
     return { top, records: await trackRecordFor(top.map((row) => row.link.influencer.id), view) };
   };
-  const [campaigns, figures, before, buckets, trend, messagedNow, messagedBefore, reading, readingBefore, amazonPeriod, amazonBefore, { top, records }] = await Promise.all([
+  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonPeriod, amazonBefore, { top, records }] = await Promise.all([
     checked ?? listCampaigns(),
     figuresFor(period, where),
     figuresFor(earlier, where),
     bucketsFor(period, where),
-    messageTrendFor(trendPeriod, where),
     messagedIn(period),
     messagedIn(earlier),
     readingFiguresFor(period, where),
@@ -134,8 +137,8 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     `Messages sent: ${figures.messages} (${before.messages} the period before)`,
     `Replies: ${figures.replies}${replyRateNow !== null ? `, reply rate ${replyRateNow}%` : ""}`,
     `Agreed: ${figures.agreed}`,
-    `Gifts chosen: ${figures.giftsOrdered}, shipped: ${figures.giftsShipped}, delivered: ${figures.giftsDelivered}`,
-    `Content posted: ${figures.posted}, no content: ${figures.noContent}${figures.contentRate !== null ? `, content rate ${figures.contentRate}%` : ""}`,
+    `${FIGURE_LABELS.giftsOrdered}: ${figures.giftsOrdered}, shipped: ${figures.giftsShipped}, delivered: ${figures.giftsDelivered}`,
+    `Creators who posted: ${figures.posted}, no content: ${figures.noContent}${figures.contentRate !== null ? `, content rate ${figures.contentRate}%` : ""}`,
     `Amazon from creator links: ${amazonNow.purchases} orders, ${formatDollars(amazonNow.productSales)} in sales, ${amazonNow.clicks} clicks`,
     "",
     `Full report: ${process.env.APP_URL ?? ""}${href({})}`,
@@ -145,13 +148,16 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
   // Where creators drop off: each step as a share of the first.
   const funnel = [
     { label: "Contacted", value: figures.contacted, color: "bg-[#93c5fd]" },
-    { label: "Replied", value: figures.replies, color: "bg-[#60a5fa]" },
+    { label: "Replied", value: figures.replied, color: "bg-[#60a5fa]" },
     { label: "Agreed", value: figures.agreed, color: "bg-[#3b82f6]" },
-    { label: "Gift chosen", value: figures.giftsOrdered, color: "bg-[#2563eb]" },
-    { label: "Delivered", value: figures.giftsDelivered, color: "bg-[#d97706]" },
+    { label: "Gift picked", value: figures.giftPickers, color: "bg-[#2563eb]" },
+    { label: "Delivered", value: figures.deliveredCreators, color: "bg-[#d97706]" },
     { label: "Posted", value: figures.posted, color: "bg-[#16a34a]" },
   ];
   const widest = Math.max(1, ...funnel.map((step) => step.value));
+  // Each step counts what happened inside the period, so a creator contacted last month and picking a gift now
+  // counts only under Gift picked: a later step can be bigger than an earlier one.
+  const grows = funnel.some((step, index) => index > 0 && step.value > funnel[index - 1].value);
   let biggestDrop: { from: string; to: string; lost: number } | null = null;
   for (let index = 1; index < funnel.length; index += 1) {
     const lost = funnel[index - 1].value - funnel[index].value;
@@ -252,7 +258,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <Delta now={figures.contentRate} before={before.contentRate} points />
             <span>
-              {figures.posted} posted, {figures.noContent} no content
+              {figures.posted} {figures.posted === 1 ? "creator" : "creators"} posted, {figures.noContent} no content
             </span>
           </div>
         </div>
@@ -305,11 +311,11 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           </div>
         </div>
         <div className="card grid gap-1.5 p-4">
-          <p className="label">Rachna was right</p>
+          <p className="label">AI reply reading matched the team</p>
           <p className="stat-number text-[28px]">{percent(reading.accuracy)}</p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <Delta now={reading.accuracy} before={readingBefore.accuracy} points />
-            <span>matched the team&apos;s choice</span>
+            <span>of replies Rachna read</span>
           </div>
         </div>
         <div className="card grid gap-1.5 p-4">
@@ -325,17 +331,21 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       <div className="mb-5 grid gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <section className="card p-5" aria-labelledby="trend-title">
           <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
-            <h2 id="trend-title">Messages and replies, week by week</h2>
-            <span className="ml-auto flex items-center gap-4 text-xs text-accent-text">
-              <span className="inline-flex items-center gap-1.5">
-                <i aria-hidden className="inline-block size-2.5 rounded-sm bg-primary" /> Messages
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <i aria-hidden className="inline-block size-2.5 rounded-sm bg-[#2563eb]" /> Replies
-              </span>
+            <h2 id="trend-title">{buckets[0]?.unit === "month" ? "Trend, month by month" : "Trend, week by week"}</h2>
+            <span className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-accent-text">
+              {TREND_SERIES.map((series) => (
+                <span key={series.key} className="inline-flex items-center gap-1.5">
+                  <i aria-hidden className={cn("inline-block size-2.5 rounded-sm", series.swatch)} /> {series.label}
+                </span>
+              ))}
             </span>
           </div>
-          <TrendChart points={trend.map((bucket) => ({ label: formatShortDay(bucket.from), messages: bucket.messages, replies: bucket.replies }))} />
+          <TrendChart
+            points={buckets.map((bucket) => ({
+              label: bucket.unit === "week" ? formatShortDay(bucket.from) : formatMonth(bucket.from),
+              values: TREND_SERIES.map((series) => bucket.figures[series.key] ?? 0),
+            }))}
+          />
         </section>
 
         <section id="report-funnel" className="card flex flex-col p-5" aria-labelledby="funnel-title">
@@ -354,9 +364,12 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
             ))}
           </ol>
           <p className="mt-auto border-t pt-3 text-xs text-muted-foreground">
+            {grows ? "Some creators started earlier, so a later step can be bigger than the one before. " : ""}
             {biggestDrop
               ? `Biggest gap: ${biggestDrop.lost} ${biggestDrop.lost === 1 ? "creator" : "creators"} reached ${biggestDrop.from.toLowerCase()} but not ${biggestDrop.to.toLowerCase()} yet in this period.`
-              : "Each step counts what happened inside the period, so a creator contacted earlier and posting now appears only under Posted."}
+              : grows
+                ? ""
+                : "Each step counts creators once, by what happened inside the period, so a creator contacted earlier and posting now appears only under Posted."}
           </p>
         </section>
       </div>
@@ -382,9 +395,12 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
                 <TableHead className="text-right">Followers</TableHead>
                 <TableHead className="text-right">Engagement</TableHead>
                 <TableHead>Amazon tier</TableHead>
-                <TableHead className="text-right">Monthly sales</TableHead>
+                <TableHead className="text-right leading-snug whitespace-normal">
+                  Monthly sales
+                  <span className="block text-[11px] font-normal text-muted-foreground">creator&apos;s own Amazon sales, old sheet</span>
+                </TableHead>
                 <TableHead className="text-right">Amazon orders</TableHead>
-                <TableHead>Last collaboration</TableHead>
+                <TableHead>Last contacted</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -457,8 +473,8 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
   );
 }
 
-/** Two lines over the last weeks, drawn on the server as plain SVG. */
-function TrendChart({ points }: { points: { label: string; messages: number; replies: number }[] }) {
+/** Grouped bars, one group per week or month of the period, drawn on the server as plain SVG. */
+function TrendChart({ points }: { points: { label: string; values: number[] }[] }) {
   const width = 640;
   const height = 220;
   const left = 36;
@@ -466,14 +482,16 @@ function TrendChart({ points }: { points: { label: string; messages: number; rep
   const top = 14;
   const bottom = 32;
   // Four equal whole-number steps, so the scale reads 0, 2, 4, 6, 8 rather than 0, 1, 3, 4, 5.
-  const tickStep = Math.max(1, Math.ceil(Math.max(4, ...points.map((point) => Math.max(point.messages, point.replies))) / 4));
+  const tickStep = Math.max(1, Math.ceil(Math.max(4, ...points.flatMap((point) => point.values)) / 4));
   const max = tickStep * 4;
-  const step = points.length > 1 ? (width - left - right) / (points.length - 1) : 0;
-  const x = (index: number) => left + index * step;
+  const groupWidth = points.length ? (width - left - right) / points.length : 0;
+  const barWidth = Math.max(2, Math.min(18, (groupWidth * 0.8) / TREND_SERIES.length));
   const y = (value: number) => top + (height - top - bottom) * (1 - value / max);
-  const line = (pick: (point: (typeof points)[number]) => number) => points.map((point, index) => `${x(index)},${y(pick(point))}`).join(" ");
   const ticks = [0, 1, 2, 3, 4].map((index) => index * tickStep);
-  const summary = points.length ? `Messages went from ${points[0].messages} to ${points[points.length - 1].messages} a week, replies from ${points[0].replies} to ${points[points.length - 1].replies}.` : "No data yet.";
+  // With many groups, label every few so the dates do not run into each other.
+  const labelEvery = Math.max(1, Math.ceil(points.length / 8));
+  const total = (index: number) => points.reduce((sum, point) => sum + (point.values[index] ?? 0), 0);
+  const summary = points.length ? `In this period: ${TREND_SERIES.map((series, index) => `${total(index)} ${series.label.toLowerCase()}`).join(", ")}.` : "No data yet.";
 
   return (
     <svg role="img" aria-label={summary} viewBox={`0 0 ${width} ${height}`} className="h-auto w-full">
@@ -485,17 +503,24 @@ function TrendChart({ points }: { points: { label: string; messages: number; rep
           </text>
         </g>
       ))}
-      <polyline fill="none" className="stroke-primary" strokeWidth="3" strokeLinejoin="round" points={line((point) => point.messages)} />
-      <polyline fill="none" stroke="#2563eb" strokeWidth="3" strokeLinejoin="round" points={line((point) => point.replies)} />
-      {points.map((point, index) => (
-        <g key={point.label}>
-          <circle cx={x(index)} cy={y(point.messages)} r="4" className="fill-primary" />
-          <circle cx={x(index)} cy={y(point.replies)} r="4" fill="#2563eb" />
-          <text x={x(index)} y={height - 10} textAnchor={index === 0 ? "start" : index === points.length - 1 ? "end" : "middle"} fontSize="11" fill="#6b7280" className="dark:fill-muted-foreground">
-            {point.label}
-          </text>
-        </g>
-      ))}
+      {points.map((point, index) => {
+        const middle = left + groupWidth * (index + 0.5);
+        const start = middle - (barWidth * TREND_SERIES.length) / 2;
+        return (
+          <g key={point.label}>
+            {point.values.map((value, series) => (
+              <rect key={TREND_SERIES[series].key} x={start + series * barWidth} y={y(value)} width={Math.max(1, barWidth - 1)} height={y(0) - y(value)} rx="1.5" className={TREND_SERIES[series].fill}>
+                <title>{`${point.label}: ${value} ${TREND_SERIES[series].label.toLowerCase()}`}</title>
+              </rect>
+            ))}
+            {index % labelEvery === 0 ? (
+              <text x={middle} y={height - 10} textAnchor="middle" fontSize="11" fill="#6b7280" className="dark:fill-muted-foreground">
+                {point.label}
+              </text>
+            ) : null}
+          </g>
+        );
+      })}
     </svg>
   );
 }

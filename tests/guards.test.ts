@@ -1566,15 +1566,36 @@ test("the performance dashboard resolves periods in the app zone and counts what
   await db.message.createMany({ data: [{ campaignCreatorId: a.id, userId: user.id, channel: "dm", direction: "outbound", body: "hi", sentAt: inside }, { campaignCreatorId: a.id, userId: user.id, channel: "dm", direction: "inbound", body: "yes", sentAt: inside }] });
   const profile = await db.socialProfile.findFirstOrThrow({ where: { influencerId: a.influencerId } });
   await db.post.create({ data: { campaignCreatorId: a.id, socialProfileId: profile.id, url: "https://www.instagram.com/p/perf1/", createdAt: inside } });
+  // A second post by the same creator counts the creator once; a post that went up in August but was added in September counts in August.
+  await db.post.create({ data: { campaignCreatorId: a.id, socialProfileId: profile.id, url: "https://www.instagram.com/p/perf2/", postedAt: inside, createdAt: inside } });
+  const profileB = await db.socialProfile.findFirstOrThrow({ where: { influencerId: b.influencerId } });
+  await db.post.create({ data: { campaignCreatorId: b.id, socialProfileId: profileB.id, url: "https://www.instagram.com/p/perf3/", postedAt: outside, createdAt: inside } });
+  await db.campaignCreator.update({ where: { id: a.id }, data: { repliedAt: inside } });
 
   const figures = await figuresFor(custom, { id: campaign.id });
-  assert.deepEqual(figures, { creatorsAdded: 1, messages: 1, replies: 1, contacted: 1, agreed: 1, giftsOrdered: 1, giftsShipped: 1, giftsDelivered: 1, posted: 1, completed: 0, noContent: 1, contentRate: 50 });
+  assert.deepEqual(figures, {
+    creatorsAdded: 1,
+    messages: 1,
+    replies: 1,
+    contacted: 1,
+    replied: 1,
+    agreed: 1,
+    giftsOrdered: 1,
+    giftPickers: 1,
+    giftsShipped: 1,
+    giftsDelivered: 1,
+    deliveredCreators: 1,
+    posted: 1,
+    completed: 0,
+    noContent: 1,
+    contentRate: 50,
+  });
   const buckets = await bucketsFor(custom, { id: campaign.id });
   assert.ok(buckets.length >= 4 && buckets.length <= 6, "September splits into weeks");
   assert.equal(buckets.reduce((sum, bucket) => sum + bucket.figures.posted, 0), 1);
   const empty = await figuresFor(previousPeriod(custom), { id: campaign.id });
   assert.equal(empty.contacted, 1, "the August contact falls in the previous period");
-  assert.equal(empty.posted, 0);
+  assert.equal(empty.posted, 1, "the post that went up in August counts in August");
 });
 
 test("Creator Connections creators are reached inside Amazon first, then by DM or email, and Amazon messages count like any other", async () => {
