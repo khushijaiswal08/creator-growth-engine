@@ -88,3 +88,26 @@ export async function createCampaign(_prev: FormState, formData: FormData): Prom
   revalidatePath("/campaigns");
   redirect(`/campaigns/${campaign.id}`);
 }
+
+/**
+ * Admin only: change a campaign's brief and keywords after it was created (30 Nov 2026: Discovery asked for
+ * keywords that nobody could add). Only campaigns of the brands this person may see.
+ */
+export async function updateCampaignBrief(_prev: FormState, formData: FormData): Promise<FormState> {
+  const user = await requireUser();
+  if (user.role !== "admin") return { error: "Only an admin can change the brief and keywords." };
+  const campaignId = field(formData, "campaignId");
+  const campaign = await db.campaign.findFirst({ where: { AND: [{ id: campaignId }, allowed(user).campaigns] }, select: { id: true, name: true } });
+  if (!campaign) return { error: "This campaign is not in your brand." };
+  const brief = field(formData, "brief").trim();
+  if (!brief) return { error: "The brief cannot be empty." };
+  if (brief.length > 10_000) return { error: "The brief is too long." };
+  const nicheKeywords = splitKeywords(field(formData, "nicheKeywords")).slice(0, 40);
+  const negativeKeywords = splitKeywords(field(formData, "negativeKeywords")).slice(0, 40);
+  await db.$transaction(async (tx) => {
+    await tx.campaign.update({ where: { id: campaign.id }, data: { brief, nicheKeywords, negativeKeywords } });
+    await logActivity(tx, { userId: user.id, kind: "campaign_created", body: `Brief and keywords of "${campaign.name}" changed: niche ${nicheKeywords.join(", ") || "none"}; avoid ${negativeKeywords.join(", ") || "none"}.` });
+  });
+  revalidatePath(`/campaigns/${campaign.id}`);
+  return { message: "Saved." };
+}

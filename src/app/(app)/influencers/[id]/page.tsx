@@ -329,7 +329,7 @@ export default async function InfluencerPage({
         ]}
         panels={{
           overview: (
-            <div className="grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+            <div className="grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:grid-rows-[auto_1fr]">
               <div className="grid content-start gap-5">
                 {links.length === 0 ? (
                   <section className="card p-5">
@@ -486,21 +486,9 @@ export default async function InfluencerPage({
                   )}
                 </section>
 
-                {/* Full width under the timeline, where its boxes have room (30 Nov 2026: too cramped in the side column). */}
-                {active ? (
-                  <AttributionLinkCard
-                    campaignCreatorId={active.id}
-                    campaignName={active.campaign.name}
-                    suggestedName={suggestedAdGroupName(influencer.profiles[0]?.platform ?? null, influencer.profiles[0]?.handle ?? null, active.id)}
-                    links={active.attributionLinks.map((link) => {
-                      const totals = linkStats.get(link.id) ?? { clicks: 0, purchases: 0, sales: 0 };
-                      return { id: link.id, url: link.url, adGroupName: link.adGroupName, landing: link.asin ? `Product page ${link.asin}` : "Amazon page", ...totals, conversion: conversionRate(totals) };
-                    })}
-                  />
-                ) : null}
               </div>
 
-              <aside className="grid content-start gap-5">
+              <aside className="grid content-start gap-5 xl:row-span-2">
                 {active?.giftOrders[0] ? (
                   <section className="card p-5">
                     <div className="mb-3 flex items-center justify-between">
@@ -584,6 +572,21 @@ export default async function InfluencerPage({
                   </section>
                 ) : null}
               </aside>
+
+              {/* Under the timeline on a laptop (its boxes need room), after the gift and About on a phone (30 Nov 2026). */}
+              <div className="xl:col-start-1 xl:row-start-2">
+                {active ? (
+                  <AttributionLinkCard
+                    campaignCreatorId={active.id}
+                    campaignName={active.campaign.name}
+                    suggestedName={suggestedAdGroupName(influencer.profiles[0]?.platform ?? null, influencer.profiles[0]?.handle ?? null, active.id)}
+                    links={active.attributionLinks.map((link) => {
+                      const totals = linkStats.get(link.id) ?? { clicks: 0, purchases: 0, sales: 0 };
+                      return { id: link.id, url: link.url, adGroupName: link.adGroupName, landing: link.asin ? `Product page ${link.asin}` : "Amazon page", ...totals, conversion: conversionRate(totals) };
+                    })}
+                  />
+                ) : null}
+              </div>
             </div>
           ),
 

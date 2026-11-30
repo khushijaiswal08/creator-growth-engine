@@ -9,7 +9,7 @@ import { ActionMenu, MENU_ITEM_CLASS } from "@/components/action-menu";
 import { Avatar } from "@/components/avatar";
 import { BoardFilter, type BoardFilters } from "@/components/board-filter";
 import { DiscoveryPanel } from "@/components/discovery-panel";
-import { AutomationSettingsForm } from "@/components/journey-forms";
+import { AutomationSettingsForm, CampaignBriefForm } from "@/components/journey-forms";
 import { MessageButton, MessageComposer } from "@/components/message-button";
 import { EmptyRow } from "@/components/panel";
 import { PipelineBoard, type BoardCard } from "@/components/pipeline-board";
@@ -445,7 +445,7 @@ async function ListView({
                     </TableCell>
                     <TableCell>{creator.owner?.name ?? <span className="text-muted-foreground">Unassigned</span>}</TableCell>
                     <TableCell className="text-muted-foreground">{formatDay(creator.lastContactedAt) || "–"}</TableCell>
-                    <TableCell className="max-w-56 whitespace-normal">
+                    <TableCell className="min-w-48 max-w-64 whitespace-normal">
                       {creator.nextAction ? (
                         <>
                           {creator.nextAction}
@@ -605,18 +605,7 @@ async function SettingsView({
     <div className="grid gap-5">
       <section className="card p-5">
         <h2>Brief and keywords</h2>
-        <p className="mt-2 max-w-3xl text-sm whitespace-pre-line">{campaign.brief}</p>
-        <dl className="mt-3 grid gap-1 text-sm">
-          <div className="flex gap-2">
-            <dt className="text-muted-foreground">Niche:</dt>
-            <dd>{campaign.nicheKeywords.length > 0 ? campaign.nicheKeywords.join(", ") : "none yet"}</dd>
-          </div>
-          <div className="flex gap-2">
-            <dt className="text-muted-foreground">Avoid:</dt>
-            <dd>{campaign.negativeKeywords.length > 0 ? campaign.negativeKeywords.join(", ") : "none"}</dd>
-          </div>
-        </dl>
-        <p className="mt-3 text-xs text-muted-foreground">The brief and keywords are set when a campaign is created; ask an admin to change them.</p>
+        <CampaignBriefForm campaignId={campaign.id} brief={campaign.brief} niche={campaign.nicheKeywords} avoid={campaign.negativeKeywords} />
       </section>
       <section className="card overflow-hidden">
         <div className="border-b px-4 py-3">

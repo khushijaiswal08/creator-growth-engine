@@ -2,6 +2,7 @@
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { importTracking, updateGift } from "@/actions/gifts";
+import { updateCampaignBrief } from "@/actions/campaigns";
 import { addPost, runAutomationsNow, saveCampaignAutomation, setOfferedForList, syncProductsFromErp, uploadProducts } from "@/actions/journey";
 import { logReply, readReplyText } from "@/actions/replies";
 import { Cloud as RachnaCloud, RachnaPortrait, useRachna } from "@/components/rachna/rachna";
@@ -357,6 +358,36 @@ export function AutomationSettingsForm({
       <FormError state={state} />
       <div className="flex items-center gap-3">
         <SubmitButton pendingLabel="Saving...">Save settings</SubmitButton>
+        <FormMessage state={state} />
+      </div>
+    </form>
+  );
+}
+
+/** Admin only: the campaign brief and keywords, editable after the campaign was created (30 Nov 2026). */
+export function CampaignBriefForm({ campaignId, brief, niche, avoid }: { campaignId: string; brief: string; niche: string[]; avoid: string[] }) {
+  const [state, action] = useActionState(updateCampaignBrief, null);
+  return (
+    <form action={action} className="mt-3 grid max-w-3xl gap-3">
+      <input type="hidden" name="campaignId" value={campaignId} />
+      <div className="grid gap-1.5">
+        <Label htmlFor={`brief-${campaignId}`}>Brief</Label>
+        <Textarea id={`brief-${campaignId}`} name="brief" rows={4} maxLength={10000} required defaultValue={brief} />
+      </div>
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid gap-1.5">
+          <Label htmlFor={`niche-${campaignId}`}>Niche keywords</Label>
+          <Input id={`niche-${campaignId}`} name="nicheKeywords" defaultValue={niche.join(", ")} placeholder="table linen, block print, home decor" />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor={`avoid-${campaignId}`}>Avoid (skip creators about these)</Label>
+          <Input id={`avoid-${campaignId}`} name="negativeKeywords" defaultValue={avoid.join(", ")} placeholder="giveaway, wholesale" />
+        </div>
+      </div>
+      <p className="text-xs text-muted-foreground">Separate keywords with commas. Discovery uses the niche keywords to find creators.</p>
+      <FormError state={state} />
+      <div className="flex items-center gap-3">
+        <SubmitButton pendingLabel="Saving...">Save brief and keywords</SubmitButton>
         <FormMessage state={state} />
       </div>
     </form>
