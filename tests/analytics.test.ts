@@ -382,3 +382,56 @@ test("ranking: the address bar choices round-trip, and the old sort is labelled 
   assert.equal(rankingQuery(rankingParams({})).period, undefined, "all time is the default, left out of the address");
   assert.equal(SORTS.gmv, "Creator's own Amazon sales (old sheet, Oct 2026)");
 });
+
+test("by product: a multi-item gift credits each product, a not-approved item counts nothing, posts count after the gift arrived", async () => {
+  const { productRows, median } = await import("@/lib/product-stats");
+  const product = (id: string, brandId = "A", price: number | null = 20, asin: string | null = `B0${id}`) => ({ id, brandId, sku: `SKU-${id}`, title: "Tablecloth", color: "Sage", size: "60 in", asin, price });
+  const cloth = product("1");
+  const runner = product("2", "A", 10);
+  const napkin = product("3");
+  const other = product("9", "B");
+  const day = (text: string) => new Date(`${text}T12:00:00Z`);
+  const gifts = [
+    // Creator c1: two products and one item a person did not approve.
+    {
+      campaignCreatorId: "c1",
+      status: "delivered" as const,
+      quantity: 1,
+      shippedAt: day("2026-11-02"),
+      deliveredAt: day("2026-11-05"),
+      product: cloth,
+      lines: [
+        { quantity: 2, approved: true, unitPriceUsd: 25, product: cloth },
+        { quantity: 1, approved: null, unitPriceUsd: null, product: runner },
+        { quantity: 4, approved: false, unitPriceUsd: 5, product: napkin },
+      ],
+    },
+    // Creator c2: an old-style gift with no item rows, shipped only.
+    { campaignCreatorId: "c2", status: "shipped" as const, quantity: 3, shippedAt: day("2026-11-10"), deliveredAt: null, product: cloth, lines: [] },
+    // Another brand's product never shows in brand A's table.
+    { campaignCreatorId: "c3", status: "delivered" as const, quantity: 1, shippedAt: day("2026-11-03"), deliveredAt: day("2026-11-04"), product: other, lines: [] },
+  ];
+  const posts = [
+    { campaignCreatorId: "c1", postedAt: day("2026-11-01"), createdAt: day("2026-11-01") }, // before the gift arrived: not counted
+    { campaignCreatorId: "c1", postedAt: day("2026-11-12"), createdAt: day("2026-11-12") },
+    { campaignCreatorId: "c1", postedAt: day("2026-11-20"), createdAt: day("2026-11-20") },
+    { campaignCreatorId: "c3", postedAt: day("2026-11-06"), createdAt: day("2026-11-06") },
+  ];
+  const rows = productRows(gifts, posts, "A");
+  assert.deepEqual(rows.map((row) => row.product.id), ["1", "2"], "the not-approved napkins and brand B's product are left out");
+  const [first, second] = rows;
+  assert.equal(first.unitsGifted, 5, "2 on the item line plus 3 on the old-style gift");
+  assert.equal(first.creatorsGifted, 2);
+  assert.equal(first.creatorsPosted, 1, "c1 posted after delivery; c2 has not posted");
+  assert.equal(first.contentRate, 50);
+  assert.equal(first.medianDaysToPost, 7, "5 Nov delivered, first post after it on 12 Nov");
+  assert.equal(first.giftValueUsd, 2 * 25 + 3 * 20, "saved price on the line, today's price on the old gift");
+  assert.equal(first.currentPrice, true);
+  assert.equal(second.unitsGifted, 1, "an undecided item counts");
+  assert.equal(second.creatorsPosted, 1, "the same post is credited to every product in the gift");
+  assert.equal(second.giftValueUsd, 10);
+  assert.equal(productRows([{ ...gifts[1], status: "cancelled" as const }], [], "A").length, 0, "a cancelled gift counts nothing");
+  assert.equal(median([]), null);
+  assert.equal(median([9, 1, 4]), 4);
+  assert.equal(median([1, 2, 4, 8]), 3);
+});

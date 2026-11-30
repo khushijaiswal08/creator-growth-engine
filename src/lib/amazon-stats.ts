@@ -109,6 +109,28 @@ export async function attributionTotals(creators: Prisma.CampaignCreatorWhereInp
   return totalOf(rows.map((row) => ({ row, share: share(row) })));
 }
 
+/**
+ * What these creators' links to the given product pages brought in over the period, by ASIN (upper case).
+ * `tagged` holds every ASIN that has at least one such link (live, or removed but with figures), so a page can
+ * tell "no tagged links" apart from links that sold nothing.
+ */
+export async function attributionByAsin(creators: Prisma.CampaignCreatorWhereInput, asins: string[], range: Range): Promise<{ tagged: Set<string>; byAsin: Map<string, AttributionTotals> }> {
+  if (asins.length === 0) return { tagged: new Set(), byAsin: new Map() };
+  // Both spellings, so an ASIN typed in lower case on either side still matches.
+  const spellings = [...new Set(asins.flatMap((asin) => [asin, asin.toUpperCase()]))];
+  const { where, share } = statFilter(creators, range);
+  const [links, rows] = await Promise.all([
+    db.attributionLink.findMany({ where: { asin: { in: spellings }, campaignCreator: creators, OR: [{ archived: false }, { stats: { some: {} } }] }, select: { asin: true } }),
+    db.attributionStat.findMany({ where: { ...where, link: { asin: { in: spellings }, campaignCreator: creators } }, select: { ...STAT_SELECT, link: { select: { asin: true } } } }),
+  ]);
+  const sums = new Map<string, AttributionTotals>();
+  for (const row of rows) {
+    const key = row.link.asin!.toUpperCase();
+    sums.set(key, addRow(sums.get(key) ?? { ...EMPTY_TOTALS }, row, share(row)));
+  }
+  return { tagged: new Set(links.map((link) => link.asin!.toUpperCase())), byAsin: new Map([...sums].map(([key, totals]) => [key, rounded(totals)])) };
+}
+
 /** The same, per influencer (across their campaigns), for tables of creators. */
 export async function attributionByInfluencer(creators: Prisma.CampaignCreatorWhereInput, range?: Range): Promise<Map<string, AttributionTotals>> {
   return byInfluencerOf(await rowsFor(creators, range));

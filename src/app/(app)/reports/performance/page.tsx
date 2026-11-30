@@ -22,6 +22,7 @@ import { replyRate } from "@/lib/outreach-stats";
 import { bucketsFor, FIGURE_LABELS, figuresFor, moneyFor, type MoneyFigures, postsInRangeWhere, previousPeriod, readingFiguresFor, resolvePeriod, type Figures } from "@/lib/performance-stats";
 import { displayHandle } from "@/lib/profile-url";
 import { withQuery } from "@/lib/query-string";
+import { productStatsFor, type ProductStats, variantLabel } from "@/lib/product-stats";
 import { hasAttribution, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
 import { trackRecordFor } from "@/lib/track-record";
@@ -110,7 +111,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
   // Amazon figures are per brand: each brand is its own seller account, so the two are never added together.
   const amazonBrands = brandsIn(view).filter((brand) => !chosen || brand.id === chosen.brandId);
   const amazonFor = (brandId: string) => Promise.all([attributionTotals({ campaign: { ...where, brandId } }, period), attributionTotals({ campaign: { ...where, brandId } }, earlier)]);
-  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonByBrand, amazonByCreator, allStatuses, { top, records }, moneyByBrand] = await Promise.all([
+  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonByBrand, amazonByCreator, allStatuses, { top, records }, moneyByBrand, productsByBrand] = await Promise.all([
     checked ?? listCampaigns(),
     figuresFor(period, where),
     figuresFor(earlier, where),
@@ -126,6 +127,8 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     topCreators(),
     // Gifts and money, brand by brand (never added together).
     Promise.all(amazonBrands.map((brand) => moneyFor(period, where, brand.id, now))),
+    // Which products earn content and sales, brand by brand.
+    Promise.all(amazonBrands.map((brand) => productStatsFor(period, where, brand.id))),
   ]);
   const statuses = allStatuses.filter((status) => amazonBrands.some((brand) => brand.id === status.brandId));
   const amazon = amazonBrands.map((brand, index) => ({
@@ -134,6 +137,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     now: amazonByBrand[index][0],
     before: amazonByBrand[index][1],
     money: moneyByBrand[index],
+    products: productsByBrand[index],
   }));
   // Reply rate the way the outreach report defines it: replies divided by the creators messaged in the period.
   const replyRateNow = replyRate({ replies: figures.replies, creators: messagedNow.length });
@@ -346,6 +350,10 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           </p>
         </section>
       </div>
+
+      {amazon.map((row) => (
+        <ProductTable key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} stats={row.products} uploaded={row.uploaded} />
+      ))}
 
       <section className="card mb-5 overflow-hidden" aria-labelledby="top-title">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-3">
@@ -582,6 +590,109 @@ function MoneyRow({ brandName, money, uploaded, amazon }: { brandName?: string; 
           }
         />
       </div>
+    </section>
+  );
+}
+
+/**
+ * One brand's "By product" table: what was gifted of each product in the period, how many of those creators
+ * posted, how fast, the gift value, and what Amazon says the product sold through creator links and overall.
+ */
+function ProductTable({ brandName, stats, uploaded }: { brandName?: string; stats: ProductStats; uploaded: boolean }) {
+  const title = brandName ? `${brandName}: By product` : "By product";
+  const months = monthList(stats.businessMonths);
+  return (
+    <section className="card mb-5 overflow-hidden" aria-label={title}>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-4 py-3">
+        <h2>{title}</h2>
+        <span className="text-xs text-muted-foreground">Products in gifts shipped in this period</span>
+      </div>
+      {stats.rows.length === 0 ? (
+        <p className="px-4 py-8 text-center text-muted-foreground">No gifts shipped in this period, so there is nothing to show by product yet.</p>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Product</TableHead>
+              <TableHead className="text-right">Units gifted</TableHead>
+              <TableHead className="text-right">Creators gifted</TableHead>
+              <TableHead className="text-right leading-snug whitespace-normal">Posted after receiving</TableHead>
+              <TableHead className="text-right">Content rate</TableHead>
+              <TableHead className="text-right leading-snug whitespace-normal">Days to post (median)</TableHead>
+              <TableHead className="text-right leading-snug whitespace-normal">
+                Gift value
+                <span className="block text-[11px] font-normal text-muted-foreground">{GIFT_VALUE_LABEL}</span>
+              </TableHead>
+              <TableHead className="text-right leading-snug whitespace-normal">
+                Sales from creator links
+                <span className="block text-[11px] font-normal text-muted-foreground">links to this product</span>
+              </TableHead>
+              <TableHead className="text-right leading-snug whitespace-normal">
+                Amazon units sold
+                <span className="block text-[11px] font-normal text-muted-foreground">Business Report, {months}</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {stats.rows.map((row) => {
+              const variant = variantLabel(row.product);
+              return (
+                <TableRow key={row.product.id}>
+                  <TableCell>
+                    <div className="font-semibold">{row.product.sku}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {row.product.title}
+                      {variant ? ` · ${variant}` : ""}
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{row.unitsGifted}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.creatorsGifted}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.creatorsPosted}</TableCell>
+                  <TableCell className="text-right tabular-nums">{percent(row.contentRate)}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.medianDaysToPost === null ? <span className="text-muted-foreground">–</span> : `${row.medianDaysToPost} ${row.medianDaysToPost === 1 ? "day" : "days"}`}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.giftValueUsd === null ? <span className="text-muted-foreground">no price</span> : formatDollars(row.giftValueUsd)}
+                    {row.currentPrice && row.giftValueUsd !== null ? <span className="block text-[11px] text-muted-foreground">some at today&apos;s price</span> : null}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.linkSales === null ? (
+                      <span className="text-muted-foreground">no tagged links</span>
+                    ) : !uploaded ? (
+                      <span className="text-muted-foreground">no report yet</span>
+                    ) : (
+                      <>
+                        {formatDollars(row.linkSales.salesUsd)}
+                        <span className="block text-[11px] text-muted-foreground">{row.linkSales.orders === 1 ? "1 order" : `${row.linkSales.orders} orders`}</span>
+                      </>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.product.asin === null ? (
+                      <span className="text-muted-foreground">no ASIN</span>
+                    ) : row.businessUnits === null ? (
+                      <span className="text-muted-foreground">not uploaded</span>
+                    ) : (
+                      row.businessUnits.toLocaleString("en-US")
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      )}
+      {stats.rows.length > 0 ? (
+        <p className="border-t px-4 py-3 text-xs text-muted-foreground">
+          A post does not say which product it shows, so each post counts for every product in that creator&apos;s gift. &quot;Posted after receiving&quot; counts posts up to today that went up on or after the day
+          the gift was delivered (or shipped, when no delivery date is on file). Content rate here is creators who posted out of creators gifted this product.
+          {stats.businessImported ? "" : ` No Business Report uploaded for ${months} yet.`}{" "}
+          <Link href="/reports/amazon" className="link">
+            Amazon sales
+          </Link>
+        </p>
+      ) : null}
     </section>
   );
 }
