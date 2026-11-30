@@ -10,6 +10,7 @@ import { ActivityList } from "@/components/activity-list";
 import { AttributionLinkCard } from "@/components/attribution-link";
 import { Avatar } from "@/components/avatar";
 import { EditDetailsButton, LogReplyButton } from "@/components/creator-actions";
+import { AmazonCreatorForm } from "@/components/creator-connections-form";
 import { AddProfileForm, AddToCampaignForm, EditInfluencerForm } from "@/components/influencer-forms";
 import { EnterGiftButton } from "@/components/gift-entry";
 import { AddPostForm, CopyButton, LogReplyForm } from "@/components/journey-forms";
@@ -30,7 +31,9 @@ import { activityOfInfluencer, allowed, viewed } from "@/lib/brand-scope";
 import { LATEST_METRICS } from "@/lib/creator-card-data";
 import { db } from "@/lib/db";
 import { openCampaignIn } from "@/lib/due";
-import { capitalize, formatCount, formatDay, formatDollars, plural, timeAgo } from "@/lib/format";
+import { formatPlainDay } from "@/lib/creator-connections";
+import { capitalize, formatCount, formatDay, formatDollars, isoDay, plural, timeAgo } from "@/lib/format";
+import { TIER_ORDER } from "@/lib/ranking";
 import { GIFT_STATUS_LABELS, GIFT_STATUS_TONES } from "@/lib/gifts";
 import { CAMPAIGN_TIMINGS_SELECT, deliverySteps, suggestedTemplate } from "@/lib/next-action";
 import { describeProduct } from "@/lib/product-list";
@@ -286,7 +289,7 @@ export default async function InfluencerPage({
             <Stat label="Followers" value={followers === null ? "–" : formatCount(followers)} />
             <Stat label="Engagement" value={engagement === null ? "–" : `${engagement}%`} />
             <Stat label="Location" value={influencer.location ?? "–"} />
-            <Stat label="Amazon sales, monthly avg" value={gmv === null ? "–" : formatDollars(gmv)} />
+            <Stat label="Amazon sales, monthly avg" value={gmv === null ? "–" : `${formatDollars(gmv)}${influencer.amazonGmvAsOf ? ` (as of ${formatPlainDay(influencer.amazonGmvAsOf)})` : ""}`} />
             <Stat label="Last post" value={lastPost ? timeAgo(lastPost, now) : "–"} />
             <Stat label="Content delivered" value={trackRecord && trackRecord.gifts > 0 ? `${trackRecord.delivered} of ${plural(trackRecord.gifts, "gift")}` : "–"} />
           </dl>
@@ -530,6 +533,7 @@ export default async function InfluencerPage({
                         <dd>
                           {[influencer.amazonTier ? `${influencer.amazonTier} tier` : null, gmv !== null ? `${formatDollars(gmv)} avg monthly` : null].filter(Boolean).join(", ")}
                           {influencer.amazonGmvDetail ? <span className="block text-xs text-muted-foreground">{influencer.amazonGmvDetail}</span> : null}
+                          <span className="block text-xs text-muted-foreground">{influencer.amazonGmvAsOf ? `As of ${formatPlainDay(influencer.amazonGmvAsOf)}` : "No “as of” date on file"}</span>
                         </dd>
                       </>
                     ) : null}
@@ -539,6 +543,10 @@ export default async function InfluencerPage({
                     <dd className="whitespace-pre-line">{influencer.notes ?? <span className="text-muted-foreground">None</span>}</dd>
                   </dl>
                   <details className="disclosure mt-4">
+                    <summary>{influencer.amazonTier || gmv !== null ? "Update Amazon tier and sales" : "Add Amazon tier and sales"}</summary>
+                    <AmazonCreatorForm influencerId={influencer.id} tier={influencer.amazonTier} gmvUsd={gmv} asOf={influencer.amazonGmvAsOf ? isoDay(influencer.amazonGmvAsOf) : null} tierOptions={TIER_ORDER} />
+                  </details>
+                  <details className="disclosure mt-2">
                     <summary>Add another profile</summary>
                     <AddProfileForm influencerId={influencer.id} />
                   </details>

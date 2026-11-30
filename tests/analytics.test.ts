@@ -435,3 +435,64 @@ test("by product: a multi-item gift credits each product, a not-approved item co
   assert.equal(median([9, 1, 4]), 4);
   assert.equal(median([1, 2, 4, 8]), 3);
 });
+
+test("Creator Connections: the match suggests by name or handle, best first, and never decides", async () => {
+  const { nameKey, suggestMatches } = await import("@/lib/creator-connections");
+  assert.equal(nameKey("Priya's Home Finds!"), "priyashomefinds");
+  assert.equal(nameKey("@Chloé.Décor"), "chloedecor");
+  const creators = [
+    { influencerId: "a", name: "Priya Sharma", handles: ["priyashomefinds"] },
+    { influencerId: "b", name: "Priya Home", handles: ["priya_home"] },
+    { influencerId: "c", name: "Mira Patel", handles: ["mira.makes"] },
+    { influencerId: "d", name: "Priya's Home Finds", handles: [] },
+  ];
+  const found = suggestMatches("Priya's Home Finds", creators);
+  assert.deepEqual(found.map((match) => match.influencerId), ["d", "a", "b"], "same name, then same handle, then part of the name");
+  assert.equal(found[0].reason, "Same name");
+  assert.match(found[1].reason, /Same handle \(@priyashomefinds\)/);
+  assert.deepEqual(suggestMatches("Mira", creators).map((match) => match.influencerId), ["c"]);
+  assert.deepEqual(suggestMatches("Nobody Here", creators), [], "no look-alike, no suggestion");
+  assert.deepEqual(suggestMatches("x", creators), [], "one letter is too little to match on");
+  assert.equal(suggestMatches("Priya", creators, 2).length, 2, "the list is capped");
+});
+
+test("Creator Connections: typed figures are read strictly; empty stays empty, never 0", async () => {
+  const { parseUsdField, parseWholeField, plainDayFromField } = await import("@/lib/creator-connections");
+  assert.equal(parseWholeField(""), null);
+  assert.equal(parseWholeField("1,204"), 1204);
+  assert.equal(parseWholeField("2.5"), "bad");
+  assert.equal(parseWholeField("-3"), "bad");
+  assert.equal(parseUsdField(" $1,204.50 "), 1204.5);
+  assert.equal(parseUsdField("96"), 96);
+  assert.equal(parseUsdField("9.999"), "bad");
+  assert.equal(parseUsdField("abc"), "bad");
+  assert.equal(parseUsdField(undefined), null);
+  assert.equal(plainDayFromField("2026-11-03", NOW)?.toISOString(), "2026-11-03T00:00:00.000Z");
+  assert.equal(plainDayFromField("2026-02-30", NOW), null, "not a real day");
+  assert.equal(plainDayFromField("2026-12-25", NOW), null, "not in the future");
+});
+
+test("Creator Connections: totals stay per brand, keep untyped figures empty and never touch Attribution", async () => {
+  const { connectionsTotals, monthSpan, totalsByBrand } = await import("@/lib/creator-connections");
+  const oct = new Date("2026-10-01T00:00:00Z");
+  const nov = new Date("2026-11-01T00:00:00Z");
+  const rows = [
+    { brandId: "ridhi", month: oct, clicks: 100, orders: 3, salesUsd: 90.1, commissionUsd: 9.01 },
+    { brandId: "ridhi", month: nov, clicks: null, orders: 2, salesUsd: 60.2, commissionUsd: null },
+    { brandId: "cotton-print-club", month: nov, clicks: 50, orders: 1, salesUsd: 25, commissionUsd: 2.5 },
+  ];
+  const byBrand = totalsByBrand(rows);
+  assert.deepEqual(byBrand.map((entry) => entry.brandId), ["ridhi", "cotton-print-club"], "one line per brand, in the portal's order");
+  const ridhi = byBrand[0].totals;
+  assert.deepEqual([ridhi.rows, ridhi.clicks, ridhi.orders, ridhi.salesUsd, ridhi.commissionUsd], [2, 100, 5, 150.3, 9.01]);
+  assert.equal(byBrand[1].totals.salesUsd, 25, "the other brand's sales are not added in");
+  const empty = connectionsTotals([{ month: nov, clicks: null, orders: null, salesUsd: null, commissionUsd: null }]);
+  assert.deepEqual([empty.clicks, empty.orders, empty.salesUsd, empty.commissionUsd], [null, null, null, null], "nothing typed is not $0");
+  assert.equal(monthSpan(ridhi.months), "2 months, Oct 2026 to Nov 2026");
+  assert.equal(monthSpan([nov]), "Nov 2026");
+  // The creator card's Sales figure is built from Attribution and hand-logged post sales only.
+  const { readFileSync } = await import("node:fs");
+  const card = readFileSync("src/lib/creator-card-data.ts", "utf8");
+  const salesLine = card.split(/\r?\n/).find((line) => line.trim().startsWith("salesUsd: Math.round("));
+  assert.ok(salesLine && !/connection/i.test(salesLine), "Creator Connections never feeds the card's Sales figure");
+});

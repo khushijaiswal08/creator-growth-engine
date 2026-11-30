@@ -8,12 +8,14 @@ import { PageHeader } from "@/components/panel";
 import { PeriodPicker } from "@/components/period-picker";
 import { NoAttributionNote, ReportStatus } from "@/components/report-status";
 import { ReportTabs } from "@/components/report-tabs";
-import { attributionByInfluencer, attributionTotals, conversionRate } from "@/lib/amazon-stats";
+import { attributionByInfluencer, attributionTotals, conversionRate, monthsTouching } from "@/lib/amazon-stats";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { brandsIn, viewed } from "@/lib/brand-scope";
 import { brandsLabel } from "@/lib/brands";
 import { contentRate } from "@/lib/creator-card";
+import { CONNECTIONS_EXPLAINED, CONNECTIONS_LABEL, type ConnectionsTotals, formatPlainMonth } from "@/lib/creator-connections";
+import { connectionsFor } from "@/lib/creator-connections-data";
 import { db } from "@/lib/db";
 import { openCampaignIn } from "@/lib/due";
 import { formatCount, formatDay, formatDollars, formatMonth, formatShortDay } from "@/lib/format";
@@ -110,8 +112,9 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
   };
   // Amazon figures are per brand: each brand is its own seller account, so the two are never added together.
   const amazonBrands = brandsIn(view).filter((brand) => !chosen || brand.id === chosen.brandId);
+  const connectionMonths = monthsTouching(period);
   const amazonFor = (brandId: string) => Promise.all([attributionTotals({ campaign: { ...where, brandId } }, period), attributionTotals({ campaign: { ...where, brandId } }, earlier)]);
-  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonByBrand, amazonByCreator, allStatuses, { top, records }, moneyByBrand, productsByBrand] = await Promise.all([
+  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonByBrand, amazonByCreator, allStatuses, { top, records }, moneyByBrand, productsByBrand, connectionsByBrand] = await Promise.all([
     checked ?? listCampaigns(),
     figuresFor(period, where),
     figuresFor(earlier, where),
@@ -129,6 +132,8 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     Promise.all(amazonBrands.map((brand) => moneyFor(period, where, brand.id, now))),
     // Which products earn content and sales, brand by brand.
     Promise.all(amazonBrands.map((brand) => productStatsFor(period, where, brand.id))),
+    // Creator Connections, typed in by month: every month the period touches, brand by brand, kept apart from Attribution.
+    Promise.all(amazonBrands.map((brand) => connectionsFor(brand.id, connectionMonths, chosen ? { id: chosen.id } : null))),
   ]);
   const statuses = allStatuses.filter((status) => amazonBrands.some((brand) => brand.id === status.brandId));
   const amazon = amazonBrands.map((brand, index) => ({
@@ -138,6 +143,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     before: amazonByBrand[index][1],
     money: moneyByBrand[index],
     products: productsByBrand[index],
+    connections: connectionsByBrand[index],
   }));
   // Reply rate the way the outreach report defines it: replies divided by the creators messaged in the period.
   const replyRateNow = replyRate({ replies: figures.replies, creators: messagedNow.length });
@@ -276,6 +282,10 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
 
       {amazon.map((row) => (
         <MoneyRow key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} money={row.money} uploaded={row.uploaded} amazon={row.now} />
+      ))}
+
+      {amazon.map((row) => (
+        <ConnectionsBlock key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} totals={row.connections} months={connectionMonths} giftUsd={row.money.giftValue.usd} campaignChosen={chosen !== null} />
       ))}
 
       <section aria-label="Rachna's reading of replies" className="mb-5 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-3">
@@ -590,6 +600,49 @@ function MoneyRow({ brandName, money, uploaded, amazon }: { brandName?: string; 
           }
         />
       </div>
+    </section>
+  );
+}
+
+/**
+ * One brand's Creator Connections figures, typed in by hand by month, in their own labelled block.
+ * Never added to the Attribution sales above; the commission sits beside the gift value as a cost.
+ */
+function ConnectionsBlock({ brandName, totals, months, giftUsd, campaignChosen }: { brandName?: string; totals: ConnectionsTotals; months: Date[]; giftUsd: number | null; campaignChosen: boolean }) {
+  const title = brandName ? `${brandName}: Creator Connections` : "Creator Connections";
+  const monthsText = months.map(formatPlainMonth).join(", ");
+  const missing = months.filter((month) => !totals.months.some((entered) => entered.getTime() === month.getTime())).map(formatPlainMonth);
+  const money = (value: number | null) => (value === null ? "–" : formatDollars(value));
+  const whole = (value: number | null) => (value === null ? "–" : value.toLocaleString("en-US"));
+  return (
+    <section aria-label={title} className="mb-5">
+      <div className="mb-2 grid gap-0.5">
+        <h2 className="text-sm">{title}</h2>
+        <p className="text-xs font-semibold text-muted-foreground">{CONNECTIONS_LABEL}</p>
+      </div>
+      {totals.rows === 0 ? (
+        <div className="card p-4 text-sm text-muted-foreground">
+          Nothing typed in for {monthsText}
+          {campaignChosen ? " for creators in this campaign" : ""}.{" "}
+          <Link href="/reports/amazon" className="link">
+            Add a creator&apos;s month on Amazon sales
+          </Link>{" "}
+          (the Creator Connections card).
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
+            <MoneyTile label="Creator Connections sales" value={money(totals.salesUsd)} note={`${totals.rows === 1 ? "1 creator month" : `${totals.rows} creator months`} typed in · not part of the sales from creator links`} />
+            <MoneyTile label="Orders" value={whole(totals.orders)} note="As Seller Central showed them" />
+            <MoneyTile label="Clicks" value={whole(totals.clicks)} note="As Seller Central showed them" />
+            <MoneyTile label="Commission (a cost)" value={money(totals.commissionUsd)} note={`Paid to creators on these sales · gift value in this period: ${giftUsd === null ? "–" : formatDollars(giftUsd)}`} />
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Monthly figures: every month the period touches counts in full ({monthsText}).{missing.length > 0 ? ` Nothing typed in yet for ${missing.join(", ")}.` : ""} {CONNECTIONS_EXPLAINED}
+            {campaignChosen ? " With a campaign chosen, only months matched to its creators count." : ""}
+          </p>
+        </>
+      )}
     </section>
   );
 }

@@ -176,6 +176,9 @@ before(async () => {
     const link = await db.attributionLink.create({ data: { campaignCreatorId: creator.id, url: `https://www.amazon.com/dp/B0ISOLATION?maas=m_${brand}&ref_=aa_maas`, maas: `m_${brand}`, asin: "B0ISOLATION", adGroupName: `${brand}-adgroup`, addedById: user.id } });
     const reportImport = await db.reportImport.create({ data: { brandId: brand, kind: "attribution", fileName: `${brand}.csv`, periodStart: new Date(), periodEnd: new Date(), rows: 1, matched: 1, importedById: user.id } });
     await db.attributionStat.create({ data: { linkId: link.id, periodStart: new Date(Date.now() - 3 * 86_400_000), periodEnd: new Date(Date.now() - 3 * 86_400_000), clicks: brand === "ridhi" ? 111 : 222, purchases: 3, productSales: 99, importId: reportImport.id } });
+    // A Creator Connections month typed in for the brand's creator, with sales only this brand has.
+    const thisMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
+    await db.creatorConnectionsMonth.create({ data: { brandId: brand, campaignCreatorId: creator.id, influencerId: influencer.id, amazonCreatorName: `${brand} amazon storefront`, month: thisMonth, clicks: 50, orders: 4, salesUsd: brand === "ridhi" ? 7771 : 8882, commissionUsd: 77, enteredById: user.id } });
     fixtures[brand] = { user, campaignId: campaign.id, influencerId: influencer.id, profileId: profile.id, creatorId: creator.id, giftId: gift.id, assetId: asset.id, uploadToken, linkId: link.id };
   }
 
@@ -262,6 +265,12 @@ for (const [mine, theirs] of [
       assert.doesNotMatch(rankingText, new RegExp(`${theirs} creator`), "the ranking file never lists the other brand's creator");
       assert.doesNotMatch(rankingText, /1 Street/, "the ranking file never carries a street address");
     }
+    // Creator Connections months: the own brand's show on Amazon sales and Performance, the other brand's never do.
+    assert.match(await (await get(cookie, "/reports/amazon")).text(), new RegExp(`${mine} amazon storefront`), "the Amazon page lists the own brand's Creator Connections month");
+    assert.doesNotMatch(await (await get(cookie, "/reports/amazon")).text(), new RegExp(`${theirs} amazon storefront`), "never the other brand's");
+    const performancePage = await (await get(cookie, "/reports/performance?period=this-month")).text();
+    assert.match(performancePage, new RegExp(mine === "ridhi" ? "\$7,771" : "\$8,882"), "Performance shows the own brand's Creator Connections sales");
+    assert.doesNotMatch(performancePage, new RegExp(theirs === "ridhi" ? "\$7,771" : "\$8,882"), "never the other brand's");
     const rankingPage = await (await get(cookie, "/influencers/ranking?period=this-quarter&sort=perDollar")).text();
     assert.doesNotMatch(rankingPage, new RegExp(`${theirs} creator`), "the ranking page never lists the other brand's creator");
     // The scheduler endpoint needs its secret, cookie or not.
@@ -288,7 +297,7 @@ for (const [mine, theirs] of [
 
     // Forged Server Actions against the other brand's records change nothing.
     const ids = actionIds();
-    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction"]) {
+    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction", "saveConnectionsMonth", "suggestConnectionsMatch", "saveAmazonCreatorDetails"]) {
       assert.ok(ids.has(name), `action id for ${name} found in the build`);
     }
     const before = {
@@ -331,6 +340,17 @@ for (const [mine, theirs] of [
     // The Creator Marketplace field check is for admins only.
     const fieldCheck = await callAction(cookie, ids.get("checkMarketplaceFieldsAction")!, []);
     assert.match(await fieldCheck.text(), /Only an admin can check the Creator Marketplace fields/);
+    // Creator Connections: a month typed in for the other brand, or for the other brand's creator under the own brand,
+    // and the other brand's creator's Amazon tier are all refused; the match never suggests the other brand's creator.
+    await callAction(cookie, ids.get("saveConnectionsMonth")!, [{ brandId: theirs, month: "2026-10", amazonCreatorName: "forged storefront", influencerId: other.influencerId, orders: "5", salesUsd: "50" }]);
+    await callAction(cookie, ids.get("saveConnectionsMonth")!, [{ brandId: theirs, month: "2026-10", amazonCreatorName: "forged storefront", influencerId: null, orders: "5" }]);
+    await callAction(cookie, ids.get("saveConnectionsMonth")!, [{ brandId: mine, month: "2026-10", amazonCreatorName: "forged storefront", influencerId: other.influencerId, orders: "5" }]);
+    await callAction(cookie, ids.get("saveConnectionsMonth")!, ["forged"]);
+    await callAction(cookie, ids.get("saveAmazonCreatorDetails")!, [other.influencerId, { tier: "forged", gmvUsd: "999", asOf: "2026-11-01" }]);
+    for (const brandId of [theirs, mine]) {
+      const suggested = await (await callAction(cookie, ids.get("suggestConnectionsMatch")!, [{ brandId, name: `${theirs} creator` }])).text();
+      assert.doesNotMatch(suggested, new RegExp(`${theirs} creator`), `the match for brand ${brandId} never offers the other brand's creator`);
+    }
     // A forged call with the wrong shape must not crash the action or write anything.
     await callAction(cookie, ids.get("saveCreatorInsight")!, [other.profileId, 12345]);
     const afterwards = {
@@ -346,6 +366,8 @@ for (const [mine, theirs] of [
       publicPosts: await db.profilePost.count(),
     };
     assert.equal(afterwards.insights, before.insights, "no creator numbers saved on the other brand's profile by a forged call");
+    assert.equal(await db.creatorConnectionsMonth.count({ where: { amazonCreatorName: "forged storefront" } }), 0, "no Creator Connections month saved by a forged call");
+    assert.equal(afterwards.influencer.amazonTier, null, "the other brand's creator's Amazon tier not changed by a forged call");
     assert.equal(afterwards.publicPosts, before.publicPosts, "no public posts written for the other brand's profile");
     assert.equal(afterwards.links, before.links, "nobody invited into or out of the other brand by a forged call");
     assert.equal((await db.campaign.findUniqueOrThrow({ where: { id: other.campaignId } })).status, "active", "the other brand's campaign neither deleted nor archived by a forged call");
@@ -378,6 +400,17 @@ for (const [mine, theirs] of [
     const meUser = await db.user.findUniqueOrThrow({ where: { email: me.user.email } });
     assert.deepEqual([ownInsight.reach30d, ownInsight.usAudiencePct, ownInsight.addedById], [12_400, 84, meUser.id]);
     assert.equal(await db.creatorInsight.count({ where: { socialProfileId: other.profileId, evidence: "forged" } }), 0);
+
+    // Typing an own creator's month and Amazon tier works, so the refusals above are not passing by accident.
+    await callAction(cookie, ids.get("saveConnectionsMonth")!, [{ month: "2026-10", amazonCreatorName: "own storefront", influencerId: me.influencerId, orders: "2", salesUsd: "40" }]);
+    const ownMonth = await db.creatorConnectionsMonth.findFirstOrThrow({ where: { amazonCreatorName: "own storefront" } });
+    assert.deepEqual([ownMonth.brandId, ownMonth.influencerId, ownMonth.campaignCreatorId, ownMonth.orders], [mine, me.influencerId, me.creatorId, 2]);
+    await db.creatorConnectionsMonth.delete({ where: { id: ownMonth.id } });
+    await callAction(cookie, ids.get("saveAmazonCreatorDetails")!, [me.influencerId, { tier: "gold", gmvUsd: "2500", asOf: "2026-11-02" }]);
+    const ownAmazon = await db.influencer.findUniqueOrThrow({ where: { id: me.influencerId } });
+    assert.deepEqual([ownAmazon.amazonTier, ownAmazon.amazonMonthlyGmvUsd?.toNumber(), ownAmazon.amazonGmvAsOf?.toISOString()], ["gold", 2500, "2026-11-02T00:00:00.000Z"]);
+    assert.match(await (await get(cookie, `/influencers/${me.influencerId}`)).text(), /As of Nov 2, 2026/, "the creator page shows the as-of date");
+    await db.influencer.update({ where: { id: me.influencerId }, data: { amazonTier: null, amazonMonthlyGmvUsd: null, amazonGmvAsOf: null } });
 
     // The same forged call against an own record does work, so the test is not passing by accident.
     await callAction(cookie, ids.get("updateCreatorStatus")!, [me.creatorId, "product_shipped"]);

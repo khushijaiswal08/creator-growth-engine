@@ -177,38 +177,42 @@ model User {
   discoveryRuns         DiscoveryRun[]
   scoringRuns           ScoringRun[]
   scoringPrompts        ScoringPrompt[]
-  calibrationReviews    FitAssessment[]   @relation("CalibrationReviews")
+  calibrationReviews    FitAssessment[]           @relation("CalibrationReviews")
   brandSettings         BrandSettings[]
   approvedGifts         GiftOrder[]
   tidyUps               TidyUp[]
-  reviewedContent       ContentAsset[]    @relation("ContentReviewer")
-  decidedPostCandidates PostCandidate[]   @relation("PostCandidateDecider")
-  attributionLinks      AttributionLink[] @relation("AttributionLinksAdded")
+  reviewedContent       ContentAsset[]            @relation("ContentReviewer")
+  decidedPostCandidates PostCandidate[]           @relation("PostCandidateDecider")
+  attributionLinks      AttributionLink[]         @relation("AttributionLinksAdded")
   reportImports         ReportImport[]
-  creatorInsights       CreatorInsight[]  @relation("CreatorInsightsAdded")
+  creatorInsights       CreatorInsight[]          @relation("CreatorInsightsAdded")
+  connectionsMonths     CreatorConnectionsMonth[] @relation("ConnectionsMonthsEntered")
 }
 
 model Influencer {
-  id                  String   @id @default(cuid())
+  id                  String    @id @default(cuid())
   name                String
   email               String?
   location            String?
   usSignal            Int? // 0-100, validated in app
-  notes               String?  @db.Text
+  notes               String?   @db.Text
   // Amazon Creator Connections, when the creator is in that programme: tier and sales they drive.
   amazonTier          String?
-  amazonMonthlyGmvUsd Decimal? @db.Decimal(12, 2)
-  amazonGmvDetail     String?  @db.Text
+  amazonMonthlyGmvUsd Decimal?  @db.Decimal(12, 2)
+  amazonGmvDetail     String?   @db.Text
+  // The day the tier and monthly sales above were last checked, typed in by a person (they change month to month).
+  amazonGmvAsOf       DateTime? @db.Date
   // What the creator asks for an affiliate or paid deal, in their words: "10% commission, code PRIYA10".
   affiliateQuote      String?
-  archived            Boolean  @default(false)
-  isSample            Boolean  @default(false) // seed data, archived in one click from /admin
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  archived            Boolean   @default(false)
+  isSample            Boolean   @default(false) // seed data, archived in one click from /admin
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
-  profiles   SocialProfile[]
-  campaigns  CampaignCreator[]
-  activities Activity[]
+  profiles          SocialProfile[]
+  campaigns         CampaignCreator[]
+  activities        Activity[]
+  connectionsMonths CreatorConnectionsMonth[]
 
   @@index([email])
   @@index([archived])
@@ -396,16 +400,17 @@ model CampaignCreator {
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 
-  campaign         Campaign          @relation(fields: [campaignId], references: [id], onDelete: Restrict)
-  influencer       Influencer        @relation(fields: [influencerId], references: [id], onDelete: Restrict)
-  owner            User?             @relation(fields: [ownerId], references: [id])
-  discoveryRun     DiscoveryRun?     @relation(fields: [discoveryRunId], references: [id])
-  assessments      FitAssessment[]
-  tidyChanges      TidyChange[]
-  giftOrders       GiftOrder[]
-  contentAssets    ContentAsset[]
-  postCandidates   PostCandidate[]
-  attributionLinks AttributionLink[]
+  campaign          Campaign                  @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  influencer        Influencer                @relation(fields: [influencerId], references: [id], onDelete: Restrict)
+  owner             User?                     @relation(fields: [ownerId], references: [id])
+  discoveryRun      DiscoveryRun?             @relation(fields: [discoveryRunId], references: [id])
+  assessments       FitAssessment[]
+  tidyChanges       TidyChange[]
+  giftOrders        GiftOrder[]
+  contentAssets     ContentAsset[]
+  postCandidates    PostCandidate[]
+  attributionLinks  AttributionLink[]
+  connectionsMonths CreatorConnectionsMonth[]
 
   agreement  Agreement?
   posts      Post[]
@@ -860,19 +865,19 @@ model GiftOrder {
 
 // One product of a gift and how many units (like the rows under "Add items" on Amazon's MCF page).
 model GiftOrderLine {
-  id          String   @id @default(cuid())
-  giftOrderId String
-  productId   String
-  quantity    Int
-  position    Int
-  createdAt   DateTime @default(now())
+  id           String    @id @default(cuid())
+  giftOrderId  String
+  productId    String
+  quantity     Int
+  position     Int
+  createdAt    DateTime  @default(now())
   // A person's decision on this item (28 Nov 2026: no automatic rules; every gift is approved item by item).
   // null: not decided yet (and lines of gifts approved before then, which all count as approved).
-  approved    Boolean?
-  decidedById String?
-  decidedAt   DateTime?
+  approved     Boolean?
+  decidedById  String?
+  decidedAt    DateTime?
   // The price of one unit in US dollars when the gift was made (Amazon price then), for the cost of gifts sent. null for older lines.
-  unitPriceUsd Decimal? @db.Decimal(10, 2)
+  unitPriceUsd Decimal?  @db.Decimal(10, 2)
 
   giftOrder GiftOrder @relation(fields: [giftOrderId], references: [id], onDelete: Restrict)
   product   Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
@@ -999,6 +1004,46 @@ model ProductMonthlySales {
 
   @@unique([brandId, month, childAsin])
   @@index([brandId, month])
+}
+
+/**
+ * One creator's month in Amazon Creator Connections, typed in by hand from
+ * Seller Central (no file importer is built for it). Amazon counts these
+ * sales its own way, so they are never added to the Attribution sales.
+ * Needs verification: the attribution window (said to be about 24 hours) and
+ * when Amazon finalises a month come from vendor pages, not from Amazon.
+ * The creator match is suggested by the portal and confirmed by a person;
+ * a row with no match keeps only the name as Amazon shows it.
+ */
+model CreatorConnectionsMonth {
+  id                String   @id @default(cuid())
+  brandId           String
+  campaignCreatorId String?
+  influencerId      String?
+  /**
+   * The creator's name exactly as Amazon shows it.
+   */
+  amazonCreatorName String
+  month             DateTime @db.Date // the first day of the month
+  clicks            Int?
+  orders            Int?
+  salesUsd          Decimal? @db.Decimal(12, 2)
+  /**
+   * What the brand pays the creator for those sales: a cost, like gift value.
+   */
+  commissionUsd     Decimal? @db.Decimal(12, 2)
+  enteredById       String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  campaignCreator CampaignCreator? @relation(fields: [campaignCreatorId], references: [id], onDelete: Restrict)
+  influencer      Influencer?      @relation(fields: [influencerId], references: [id], onDelete: Restrict)
+  enteredBy       User             @relation("ConnectionsMonthsEntered", fields: [enteredById], references: [id])
+
+  @@unique([brandId, month, amazonCreatorName])
+  @@index([brandId, month])
+  @@index([influencerId])
+  @@index([campaignCreatorId])
 }
 
 /// One press of Apply on Admin > Tidy up old work, kept so it can be undone in one click.

@@ -14,6 +14,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, Di
 import { WarmthChip } from "@/components/warmth-chip";
 import type { Grade } from "@/lib/creator-card";
 import type { CardPost, CreatorCard } from "@/lib/creator-card-data";
+import { CONNECTIONS_LABEL, formatPlainDay, monthSpan } from "@/lib/creator-connections";
 import { capitalize, formatCount, formatDay, formatDollars, plural } from "@/lib/format";
 import { GIFT_VALUE_LABEL, salesPerGiftDollar } from "@/lib/gift-value";
 import { profileUrl } from "@/lib/profile-url";
@@ -242,10 +243,33 @@ function CardBody({ card }: { card: CreatorCard }) {
                   <p className="font-extrabold text-foreground">Amazon Creator Connections · <span className="capitalize">{influencer.amazonTier}</span></p>
                   {influencer.amazonMonthlyGmvUsd !== null ? <p className="font-semibold text-muted-foreground">{formatDollars(influencer.amazonMonthlyGmvUsd)} a month on Amazon</p> : null}
                 </div>
+                <p className="mt-0.5 text-xs font-semibold text-muted-foreground">{influencer.amazonGmvAsOf ? `As of ${formatPlainDay(influencer.amazonGmvAsOf)}` : "No “as of” date on file: check it on Amazon and update the profile"}</p>
                 <p className="mt-1 font-medium text-muted-foreground">
                   For us: {stats.clicks > 0 ? `${formatCount(stats.clicks)} clicks` : "no clicks logged"}, {stats.salesUsd > 0 ? `${formatDollars(stats.salesUsd)} in sales` : "no sales logged"}.
                 </p>
               </div>
+            ) : null}
+            {card.connections.length > 0 ? (
+              <section aria-label="Creator Connections" className="rounded-2xl border px-4 py-3.5 text-sm">
+                <h3>Creator Connections</h3>
+                <p className="mt-0.5 text-xs font-semibold text-muted-foreground">{CONNECTIONS_LABEL}</p>
+                <ul className="mt-2 grid gap-1.5">
+                  {card.connections.map(({ brandId, brandName, totals }) => (
+                    <li key={brandId} className="font-medium text-muted-foreground">
+                      <span className="font-bold text-foreground">{card.connections.length > 1 ? `${brandName}, ` : ""}{monthSpan(totals.months)}:</span>{" "}
+                      {[
+                        totals.orders !== null ? plural(totals.orders, "order") : null,
+                        totals.salesUsd !== null ? `${formatDollars(totals.salesUsd)} in sales` : null,
+                        totals.clicks !== null ? `${formatCount(totals.clicks)} clicks` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(", ") || "no figures typed in"}
+                      {totals.commissionUsd !== null ? ` · commission ${formatDollars(totals.commissionUsd)} (a cost, like the gift value)` : ""}
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs text-muted-foreground">Typed in from Seller Central. Not part of the Sales figure above, which comes from our Attribution links.</p>
+              </section>
             ) : null}
             <section>
               <div className="mb-2 flex items-center">

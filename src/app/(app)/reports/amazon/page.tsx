@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import { Avatar } from "@/components/avatar";
 import { AttributionUpload, BusinessUpload } from "@/components/amazon-upload";
 import { CreatorName } from "@/components/creator-card";
+import { ConnectionsMonthForm } from "@/components/creator-connections-form";
 import { EmptyRow, PageHeader } from "@/components/panel";
 import { PeriodPicker } from "@/components/period-picker";
 import { NO_ATTRIBUTION_TEXT, ReportStatus } from "@/components/report-status";
@@ -13,6 +14,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { type AmazonBrandReport, amazonBrandReport, type AsinUnitsTable, type AttributionTotals, attributionTotals, conversionRate, isAllZero, productLabel, unitsByAsin } from "@/lib/amazon-stats";
 import { brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
 import { BRANDS, brandName, brandsLabel } from "@/lib/brands";
+import { CONNECTIONS_EXPLAINED, CONNECTIONS_LABEL, formatPlainMonth } from "@/lib/creator-connections";
+import { type ConnectionsRow, recentConnectionsRows } from "@/lib/creator-connections-data";
 import { db } from "@/lib/db";
 import { formatDateTime, formatDay, formatDollars, formatMonth, formatShortDay, isoDay } from "@/lib/format";
 import { withQuery } from "@/lib/query-string";
@@ -67,7 +70,7 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
   // Someone with one brand imports for it; someone with both picks.
   const uploadBrands = (user.brandId ? BRANDS.filter((brand) => brand.id === user.brandId) : BRANDS).map((brand) => ({ id: brand.id, name: brand.name }));
 
-  const [statuses, imports, perBrand] = await Promise.all([
+  const [statuses, imports, perBrand, connections] = await Promise.all([
     reportStatusFor(view),
     db.reportImport.findMany({ where: { brandId: { in: brandIds } }, orderBy: { createdAt: "desc" }, take: IMPORTS_SHOWN, select: { id: true, brandId: true, kind: true, periodStart: true, periodEnd: true, rows: true, matched: true, createdAt: true, importedBy: { select: { name: true } } } }),
     Promise.all(
@@ -77,6 +80,8 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
         return { brand, report, before, units };
       }),
     ),
+    // Creator Connections months typed in by hand, newest first.
+    recentConnectionsRows(brandIds),
   ]);
   const named = brands.length > 1;
   const linkCount = perBrand.reduce((sum, row) => sum + row.report.creators.length, 0);
@@ -111,6 +116,16 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
           <h2 id="br-title">Business Report</h2>
           <p className="mt-1 mb-4 text-sm text-muted-foreground">Seller Central › Reports › Business Reports › Detail Page Sales and Traffic by Child Item, one month at a time. Uploading a month again replaces it.</p>
           <BusinessUpload brands={uploadBrands} />
+        </section>
+        <section className="card overflow-hidden lg:col-span-2" aria-labelledby="cc-title">
+          <div className="grid gap-x-6 gap-y-4 p-5 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
+            <div>
+              <h2 id="cc-title">Creator Connections (typed from Seller Central)</h2>
+              <p className="mt-1 mb-4 text-sm text-muted-foreground">Seller Central › Creator Connections: type in one creator&apos;s month at a time. Typing the same month and name again replaces it.</p>
+              <ConnectionsMonthForm brands={uploadBrands} />
+            </div>
+            <ConnectionsTable rows={connections} named={named} />
+          </div>
         </section>
       </div>
 
@@ -489,5 +504,61 @@ function SalesChart({ title, buckets }: { title: string; buckets: AmazonBrandRep
         })}
       </svg>
     </section>
+  );
+}
+
+/** The Creator Connections months typed in, newest first. Each row is one brand's; nothing here is added to the Attribution figures. */
+function ConnectionsTable({ rows, named }: { rows: ConnectionsRow[]; named: boolean }) {
+  const money = (value: number | null) => (value === null ? <span className="text-muted-foreground">–</span> : formatDollars(value));
+  const whole = (value: number | null) => (value === null ? <span className="text-muted-foreground">–</span> : count(value));
+  return (
+    <div className="min-w-0">
+      <p className="label">{CONNECTIONS_LABEL}</p>
+      <p className="mt-1 mb-3 text-xs text-muted-foreground">{CONNECTIONS_EXPLAINED}</p>
+      <div className="overflow-hidden rounded-xl border">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Month</TableHead>
+              <TableHead>Creator</TableHead>
+              <TableHead className="text-right">Clicks</TableHead>
+              <TableHead className="text-right">Orders</TableHead>
+              <TableHead className="text-right">Sales</TableHead>
+              <TableHead className="text-right">Commission</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.length === 0 ? (
+              <EmptyRow colSpan={6}>Nothing typed in yet. Open Creator Connections in Seller Central and add a creator&apos;s month with the form.</EmptyRow>
+            ) : (
+              rows.map((row) => (
+                <TableRow key={row.id}>
+                  <TableCell className="whitespace-nowrap">
+                    <div className="font-semibold">{formatPlainMonth(row.month)}</div>
+                    {named ? <div className="text-xs text-muted-foreground">{brandName(row.brandId)}</div> : null}
+                  </TableCell>
+                  <TableCell>
+                    <div className="min-w-0">
+                      {row.influencerId && row.influencer ? (
+                        <CreatorName id={row.influencerId} name={row.influencer.name} className="font-bold text-foreground hover:text-primary-text" />
+                      ) : (
+                        <span className="font-semibold">{row.amazonCreatorName}</span>
+                      )}
+                      <div className="text-xs text-muted-foreground">
+                        {row.influencerId ? `On Amazon: ${row.amazonCreatorName}` : "Not matched to a creator"} · {row.enteredBy.name}
+                      </div>
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{whole(row.clicks)}</TableCell>
+                  <TableCell className="text-right font-bold tabular-nums">{whole(row.orders)}</TableCell>
+                  <TableCell className="text-right font-bold tabular-nums">{money(row.salesUsd)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{money(row.commissionUsd)}</TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </Table>
+      </div>
+    </div>
   );
 }
