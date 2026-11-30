@@ -10,7 +10,7 @@ import { DAY_MS, latestDate } from "@/lib/format";
 import { suggestedTemplate } from "@/lib/next-action";
 import { CLOSED_STATUSES } from "@/lib/pipeline";
 import { describeProduct } from "@/lib/product-list";
-import { type GiftValue, giftsValue, giftValueUsd } from "@/lib/gift-value";
+import { type GiftValue, giftsValue, giftValueUsd, giftWentOut } from "@/lib/gift-value";
 import { giftItems } from "@/lib/gifts";
 import { topFollowers } from "@/lib/profile-url";
 import { DELIVERED_STATUSES, GIFT_IN_PROGRESS_STATUSES, SEND_BLOCKED_STATUSES } from "@/lib/status";
@@ -243,7 +243,8 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
   const posts = campaigns.flatMap((link) => link.posts);
   const handLogged = campaigns.filter((link) => !measured.has(link.id)).flatMap((link) => link.posts);
   const handLoggedIds = new Set(handLogged.map((post) => post.id));
-  const giftValue = giftsValue(row.campaigns.flatMap((link) => link.giftOrders));
+  // Gift value counts the gifts that went out; one still waiting for approval may lose items (gift-value.ts).
+  const giftValue = giftsValue(row.campaigns.flatMap((link) => link.giftOrders).filter(giftWentOut));
 
   const stats: CreatorStats = {
     gifts: gifts.length,

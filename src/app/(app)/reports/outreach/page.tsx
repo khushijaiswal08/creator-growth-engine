@@ -174,7 +174,7 @@ export default async function OutreachReportPage({ searchParams }: { searchParam
                 </Table>
               </div>
             ))}
-            {waiting.capped ? <p className="text-xs text-muted-foreground">Showing the first {waiting.total} creators. Pick a campaign above to see the rest.</p> : null}
+            {waiting.capped ? <p className="text-xs text-muted-foreground">Showing the {waiting.total} creators who have waited longest. Pick a campaign above to see the rest.</p> : null}
           </div>
         )}
       </section>

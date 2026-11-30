@@ -370,17 +370,19 @@ test("ranking: money stays brand by brand, and the most link sales come first un
   ];
   assert.deepEqual(sortRanking([...rows], "links").map((row) => row.id), ["top", "low", "none"]);
   assert.deepEqual(sortRanking([...rows], "perDollar").map((row) => row.id), ["low", "top", "none"], "$3 per $1 beats $2 per $1");
-  assert.deepEqual(sortRanking([...rows], "links", true).map((row) => row.id), ["none", "low", "top"]);
+  // Review fix (30 Nov): "Reverse order" puts the weakest real sellers first; creators with no link stay at the end.
+  assert.deepEqual(sortRanking([...rows], "links", true).map((row) => row.id), ["low", "top", "none"]);
 });
 
-test("ranking: the address bar choices round-trip, and the old sort is labelled as the old sheet", async () => {
+test("ranking: the address bar choices round-trip, and the own-sales sort no longer claims the old sheet", async () => {
   const { rankingParams, rankingQuery, SORTS } = await import("@/lib/ranking");
   const choice = rankingParams({ sort: "perDollar", period: "90-days", dir: "asc", min: "5000", q: " Jane ", page: "2" });
   assert.deepEqual([choice.sort, choice.period, choice.reversed, choice.minFollowers, choice.q, choice.page], ["perDollar", "90-days", true, 5000, "jane", 2]);
   assert.deepEqual(rankingParams(rankingQuery(choice) as Record<string, string | undefined>), choice);
   assert.equal(rankingParams({ sort: "bogus", period: "bogus" }).sort, "posts");
   assert.equal(rankingQuery(rankingParams({})).period, undefined, "all time is the default, left out of the address");
-  assert.equal(SORTS.gmv, "Creator's own Amazon sales (old sheet, Oct 2026)");
+  // Review fix (30 Nov): the figure is editable with an "as of" date since step 9, so the label no longer names the October sheet.
+  assert.equal(SORTS.gmv, "Creator's own Amazon sales per month");
 });
 
 test("by product: a multi-item gift credits each product, a not-approved item counts nothing, posts count after the gift arrived", async () => {
@@ -578,4 +580,82 @@ test("waiting for content: oldest first, delivery or ship date, sent items only,
   ]);
   assert.deepEqual(groups.map((group) => group.name), ["Aditi", "Yahika", "Nobody owns these"]);
   assert.deepEqual(groups[2].rows.map((row) => row.name), ["Shipped"]);
+});
+
+test("review fixes: link sales are unknown (not $0) for a period no Attribution file reaches", async () => {
+  const { amazonCsvCells, linkSalesGap, linkSalesKnown, linkSalesState, partialCoverageNote } = await import("@/lib/report-status");
+  assert.equal(linkSalesState(false, { covered: 7, days: 7 }), "no_file");
+  assert.equal(linkSalesState(true, { covered: 0, days: 30 }), "not_covered", "an October file does not cover November");
+  assert.equal(linkSalesState(true, { covered: 12, days: 30 }), "partly_covered");
+  assert.equal(linkSalesState(true, { covered: 30, days: 30 }), "covered");
+  assert.equal(linkSalesKnown("not_covered"), false);
+  assert.equal(linkSalesKnown("partly_covered"), true);
+  assert.equal(linkSalesGap("not_covered"), "No Attribution report covers this period yet");
+  assert.equal(linkSalesGap("covered"), null);
+  assert.equal(partialCoverageNote({ covered: 12, days: 30 }), "The uploaded Attribution reports cover 12 of the 30 days");
+  assert.equal(partialCoverageNote({ covered: 30, days: 30 }), null);
+  const totals = { purchases: 3, unitsSold: 4, productSales: 99 };
+  assert.deepEqual(amazonCsvCells("covered", totals), [3, 4, "99.00"]);
+  assert.deepEqual(amazonCsvCells("no_file", totals), ["no Attribution report uploaded", "", ""], "never 0 for no file");
+  assert.deepEqual(amazonCsvCells("not_covered", totals), ["no Attribution report covers this period", "", ""]);
+});
+
+test("review fixes: sales per $ gifted is null, not $0.00, when no file covers the period", async () => {
+  const { taggedPerDollar } = await import("@/lib/performance-stats");
+  assert.equal(taggedPerDollar(2, 0, 50, { covered: 0 }), null, "sales unknown");
+  assert.equal(taggedPerDollar(0, 0, 50, { covered: 7 }), null, "no tagged creator");
+  assert.equal(taggedPerDollar(2, 150, 50, { covered: 7 }), 3);
+  assert.equal(taggedPerDollar(2, 0, 50, { covered: 7 }), 0, "a covered period with no sales really is $0");
+});
+
+test("review fixes: only gifts that went out carry value, whatever the period", async () => {
+  const { giftWentOut } = await import("@/lib/gift-value");
+  const day = new Date("2026-11-10T00:00:00Z");
+  assert.equal(giftWentOut({ status: "needs_approval", shippedAt: null, deliveredAt: null }), false, "waiting for approval: items may still be turned down");
+  assert.equal(giftWentOut({ status: "approved", shippedAt: null, deliveredAt: null }), false);
+  assert.equal(giftWentOut({ status: "ordered", shippedAt: null, deliveredAt: null }), false);
+  assert.equal(giftWentOut({ status: "shipped", shippedAt: day, deliveredAt: null }), true);
+  assert.equal(giftWentOut({ status: "delivered", shippedAt: null, deliveredAt: null }), true, "an old delivered gift with no dates on file");
+  assert.equal(giftWentOut({ status: "cancelled", shippedAt: day, deliveredAt: null }), false, "cancelled after it shipped");
+});
+
+test("review fixes: Reverse order keeps creators with no figure at the end for every money sort", async () => {
+  const { moneyByBrand, sortRanking } = await import("@/lib/ranking");
+  const gift = (price: number) => ({ quantity: 1, product: { price }, lines: [] });
+  const base = { content: 1, rate: null as number | null, followers: 1000, engagement: 1, gifts: 1, gmv: null as number | null, tier: null, lastCollaboration: null, added: new Date("2026-10-01T00:00:00Z") };
+  const rows = [
+    { ...base, id: "blank-a", money: [] },
+    { ...base, id: "small", rate: 20, gmv: 100, money: moneyByBrand([{ brandId: "ridhi", gift: gift(10) }], new Map([["ridhi", { purchases: 1, productSales: 5 }]])) },
+    { ...base, id: "blank-b", content: 5, money: [] },
+    { ...base, id: "big", rate: 90, gmv: 900, money: moneyByBrand([{ brandId: "ridhi", gift: gift(10) }], new Map([["ridhi", { purchases: 9, productSales: 90 }]])) },
+  ];
+  for (const sort of ["links", "perDollar", "gmv", "rate"] as const) {
+    const ids = sortRanking([...rows], sort, true).map((row) => row.id);
+    assert.deepEqual(ids.slice(0, 2), ["small", "big"], `${sort}: weakest real figure first`);
+    assert.deepEqual(ids.slice(2).sort(), ["blank-a", "blank-b"], `${sort}: blanks last`);
+  }
+  assert.deepEqual(sortRanking([...rows], "links").map((row) => row.id).slice(0, 2), ["big", "small"], "the normal order is unchanged");
+});
+
+test("review fixes: Business Report months skip the month still running and name the ones missing", async () => {
+  const { businessMonthsFor } = await import("@/lib/product-stats");
+  const month = (key: string) => new Date(`${key}-01T00:00:00Z`);
+  const quarter = [month("2026-10"), month("2026-11"), month("2026-12")];
+  assert.deepEqual(businessMonthsFor(quarter, new Set(["2026-10"]), NOW), { reported: ["2026-10"], missing: [], notOver: ["2026-11", "2026-12"] });
+  assert.deepEqual(businessMonthsFor([month("2026-11")], new Set(), NOW), { reported: [], missing: [], notOver: ["2026-11"] }, "this month cannot have a report yet");
+  assert.deepEqual(businessMonthsFor([month("2026-09"), month("2026-10")], new Set(["2026-10"]), NOW), { reported: ["2026-10"], missing: ["2026-09"], notOver: [] }, "a partly uploaded period names the gap");
+});
+
+test("review fixes: the Waiting for content cap keeps the longest waiting by gift arrival, not by last update", async () => {
+  const { longestWaitingIds, waitingArrival } = await import("@/lib/outreach-stats");
+  const daysAgo = (days: number) => new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000);
+  assert.equal(waitingArrival([{ shippedAt: daysAgo(9), deliveredAt: null }, { shippedAt: daysAgo(20), deliveredAt: daysAgo(15) }])?.getTime(), daysAgo(15).getTime(), "a delivery date wins over ship dates");
+  assert.equal(waitingArrival([{ shippedAt: null, deliveredAt: null }]), null);
+  const creators = [
+    { id: "recent", giftOrders: [{ shippedAt: daysAgo(2), deliveredAt: null }] },
+    { id: "long-ago-touched-yesterday", giftOrders: [{ shippedAt: daysAgo(60), deliveredAt: daysAgo(55) }] },
+    { id: "middle", giftOrders: [{ shippedAt: daysAgo(20), deliveredAt: null }] },
+    { id: "not-sent", giftOrders: [{ shippedAt: null, deliveredAt: null }] },
+  ];
+  assert.deepEqual(longestWaitingIds(creators, 2), ["long-ago-touched-yesterday", "middle"]);
 });

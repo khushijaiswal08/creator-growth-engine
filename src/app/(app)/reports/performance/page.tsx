@@ -6,7 +6,7 @@ import { AutoSubmitSelect } from "@/components/auto-submit-select";
 import { Avatar } from "@/components/avatar";
 import { PageHeader } from "@/components/panel";
 import { PeriodPicker } from "@/components/period-picker";
-import { NoAttributionNote, ReportStatus } from "@/components/report-status";
+import { NoAttributionNote, NotCoveredNote, ReportStatus } from "@/components/report-status";
 import { ReportTabs } from "@/components/report-tabs";
 import { attributionByInfluencer, attributionTotals, conversionRate, monthsTouching } from "@/lib/amazon-stats";
 import { Button } from "@/components/ui/button";
@@ -25,7 +25,7 @@ import { bucketsFor, FIGURE_LABELS, figuresFor, moneyFor, type MoneyFigures, pos
 import { displayHandle } from "@/lib/profile-url";
 import { withQuery } from "@/lib/query-string";
 import { productStatsFor, type ProductStats, variantLabel } from "@/lib/product-stats";
-import { hasAttribution, reportStatusFor } from "@/lib/report-status";
+import { attributionCoverage, hasAttribution, linkSalesGap, linkSalesKnown, linkSalesState, partialCoverageNote, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
 import { trackRecordFor } from "@/lib/track-record";
 
@@ -50,8 +50,8 @@ function show(key: keyof Figures, value: number | null): string {
 }
 
 /** Up in green, down in red, the same in grey. Points for the rate, counts for the rest. */
-function Delta({ now, before, points = false, money = false }: { now: number | null; before: number | null; points?: boolean; money?: boolean }) {
-  if (now === null || before === null) return <span className="chip border-transparent bg-surface-2">no earlier period</span>;
+function Delta({ now, before, points = false, money = false, missing = "no earlier period" }: { now: number | null; before: number | null; points?: boolean; money?: boolean; missing?: string }) {
+  if (now === null || before === null) return <span className="chip border-transparent bg-surface-2">{missing}</span>;
   const delta = now - before;
   if (delta === 0) return <span className="chip border-transparent bg-surface-2">same vs previous</span>;
   const up = delta > 0;
@@ -120,7 +120,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
   const amazonBrands = brandsIn(view).filter((brand) => !chosen || brand.id === chosen.brandId);
   const connectionMonths = monthsTouching(period);
   const amazonFor = (brandId: string) => Promise.all([attributionTotals({ campaign: { ...where, brandId } }, period), attributionTotals({ campaign: { ...where, brandId } }, earlier)]);
-  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonByBrand, amazonByCreator, allStatuses, { top, records }, moneyByBrand, productsByBrand, connectionsByBrand] = await Promise.all([
+  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonByBrand, amazonByCreator, allStatuses, { top, records }, moneyByBrand, productsByBrand, connectionsByBrand, coverageBefore] = await Promise.all([
     checked ?? listCampaigns(),
     figuresFor(period, where),
     figuresFor(earlier, where),
@@ -131,26 +131,48 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     readingFiguresFor(earlier, where),
     // What creator links brought in on Amazon, from the imported Attribution reports.
     Promise.all(amazonBrands.map((brand) => amazonFor(brand.id))),
-    attributionByInfluencer({ campaign: where }, period),
+    // Per brand, so a creator's orders in the two seller accounts are never added together.
+    Promise.all(amazonBrands.map((brand) => attributionByInfluencer({ campaign: { ...where, brandId: brand.id } }, period))),
     reportStatusFor(view),
     topCreators(),
     // Gifts and money, brand by brand (never added together).
     Promise.all(amazonBrands.map((brand) => moneyFor(period, where, brand.id, now))),
     // Which products earn content and sales, brand by brand.
-    Promise.all(amazonBrands.map((brand) => productStatsFor(period, where, brand.id))),
+    Promise.all(amazonBrands.map((brand) => productStatsFor(period, where, brand.id, now))),
     // Creator Connections, typed in by month: every month the period touches, brand by brand, kept apart from Attribution.
     Promise.all(amazonBrands.map((brand) => connectionsFor(brand.id, connectionMonths, chosen ? { id: chosen.id } : null))),
+    // Whether any Attribution file reaches the previous period, so a missing file never reads as a change.
+    Promise.all(amazonBrands.map((brand) => attributionCoverage(brand.id, earlier))),
   ]);
   const statuses = allStatuses.filter((status) => amazonBrands.some((brand) => brand.id === status.brandId));
-  const amazon = amazonBrands.map((brand, index) => ({
-    brand,
-    uploaded: hasAttribution(statuses.find((status) => status.brandId === brand.id)),
-    now: amazonByBrand[index][0],
-    before: amazonByBrand[index][1],
-    money: moneyByBrand[index],
-    products: productsByBrand[index],
-    connections: connectionsByBrand[index],
-  }));
+  const amazon = amazonBrands.map((brand, index) => {
+    const status = statuses.find((entry) => entry.brandId === brand.id);
+    const uploaded = hasAttribution(status);
+    const money = moneyByBrand[index];
+    // Link sales are shown only for a period an Attribution file reaches: otherwise they are unknown, not $0.
+    const state = linkSalesState(uploaded, money.coverage);
+    return {
+      brand,
+      latest: status?.attribution ?? null,
+      uploaded,
+      known: linkSalesKnown(state),
+      gap: linkSalesGap(state),
+      partial: partialCoverageNote(money.coverage),
+      beforeKnown: coverageBefore[index].covered > 0,
+      now: amazonByBrand[index][0],
+      before: amazonByBrand[index][1],
+      money,
+      products: productsByBrand[index],
+      connections: connectionsByBrand[index],
+      byCreator: amazonByCreator[index],
+    };
+  });
+  /** A creator's Amazon orders in this period, brand by brand (never one added figure). */
+  const ordersOf = (influencerId: string) =>
+    amazon.flatMap((row) => {
+      const found = row.known ? row.byCreator.get(influencerId) : undefined;
+      return found ? [{ brand: row.brand.short, orders: found.purchases }] : [];
+    });
   // Reply rate the way the outreach report defines it: replies divided by the creators messaged in the period.
   const replyRateNow = replyRate({ replies: figures.replies, creators: messagedNow.length });
   const replyRateBefore = replyRate({ replies: before.replies, creators: messagedBefore.length });
@@ -170,9 +192,9 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     `${FIGURE_LABELS.giftsOrdered}: ${figures.giftsOrdered}, shipped: ${figures.giftsShipped}, delivered: ${figures.giftsDelivered}`,
     `Creators who posted: ${figures.posted}, no content: ${figures.noContent}${figures.contentRate !== null ? `, content rate ${figures.contentRate}%` : ""}`,
     ...amazon.map((row) =>
-      row.uploaded
-        ? `Amazon from creator links${amazon.length > 1 ? ` (${row.brand.name})` : ""}: ${row.now.purchases} orders, ${formatDollars(row.now.productSales)} in sales, ${row.now.clicks} clicks`
-        : `Amazon from creator links${amazon.length > 1 ? ` (${row.brand.name})` : ""}: no Attribution report uploaded yet`,
+      row.known
+        ? `Amazon from creator links${amazon.length > 1 ? ` (${row.brand.name})` : ""}: ${row.now.purchases} orders, ${formatDollars(row.now.productSales)} in sales, ${row.now.clicks} clicks${row.partial ? ` (${row.partial.toLowerCase()})` : ""}`
+        : `Amazon from creator links${amazon.length > 1 ? ` (${row.brand.name})` : ""}: ${(row.gap ?? "").toLowerCase()}`,
     ),
     "",
     `Full report: ${process.env.APP_URL ?? ""}${href({})}`,
@@ -288,15 +310,17 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       </section>
 
       {amazon.map((row) =>
-        row.uploaded ? (
-          <AmazonTiles key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} now={row.now} before={row.before} />
+        row.known ? (
+          <AmazonTiles key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} now={row.now} before={row.beforeKnown ? row.before : null} partial={row.partial} />
+        ) : row.uploaded ? (
+          <NotCoveredNote key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} latest={row.latest} className="card mb-5 p-4 text-sm text-muted-foreground" />
         ) : (
           <NoAttributionNote key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} className="card mb-5 p-4 text-sm text-muted-foreground" />
         ),
       )}
 
       {amazon.map((row) => (
-        <MoneyRow key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} money={row.money} uploaded={row.uploaded} amazon={row.now} />
+        <MoneyRow key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} money={row.money} gap={row.gap} partial={row.partial} amazon={row.now} />
       ))}
 
       {amazon.map((row) => (
@@ -377,7 +401,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       </div>
 
       {amazon.map((row) => (
-        <ProductTable key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} stats={row.products} uploaded={row.uploaded} />
+        <ProductTable key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} stats={row.products} gap={row.gap} />
       ))}
 
       <section className="card mb-5 overflow-hidden" aria-labelledby="top-title">
@@ -403,7 +427,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
                 <TableHead>Amazon tier</TableHead>
                 <TableHead className="text-right leading-snug whitespace-normal">
                   Monthly sales
-                  <span className="block text-[11px] font-normal text-muted-foreground">creator&apos;s own Amazon sales, old sheet</span>
+                  <span className="block text-[11px] font-normal text-muted-foreground">creator&apos;s own Amazon sales, as typed on the creator page</span>
                 </TableHead>
                 <TableHead className="text-right">Amazon orders</TableHead>
                 <TableHead>Last contacted</TableHead>
@@ -436,7 +460,9 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
                     <TableCell className="text-right tabular-nums">{typeof profile?.engagementRate === "number" ? `${profile.engagementRate}%` : "–"}</TableCell>
                     <TableCell>{row.link.influencer.amazonTier ?? <span className="text-muted-foreground">–</span>}</TableCell>
                     <TableCell className="text-right tabular-nums">{gmv === null ? "–" : formatDollars(gmv)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{amazonByCreator.get(row.link.influencer.id)?.purchases ?? <span className="text-muted-foreground">–</span>}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <CreatorOrders orders={ordersOf(row.link.influencer.id)} named={amazon.length > 1} />
+                    </TableCell>
                     <TableCell className="text-muted-foreground">{formatDay(row.link.lastContactedAt) || "–"}</TableCell>
                   </TableRow>
                 );
@@ -482,9 +508,26 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
 type AmazonFigures = Awaited<ReturnType<typeof attributionTotals>>;
 
 /** What one brand's creator links brought in on Amazon, from its Attribution uploads, against the previous period. */
-function AmazonTiles({ brandName, now, before }: { brandName?: string; now: AmazonFigures; before: AmazonFigures }) {
+/** A creator's Amazon orders, one line per brand when both are in view (never added together). */
+function CreatorOrders({ orders, named }: { orders: { brand: string; orders: number }[]; named: boolean }) {
+  if (orders.length === 0) return <span className="text-muted-foreground">–</span>;
+  if (!named) return <>{orders[0].orders}</>;
+  return (
+    <>
+      {orders.map((entry) => (
+        <span key={entry.brand} className="block whitespace-nowrap">
+          {entry.orders} <span className="text-xs text-muted-foreground">{entry.brand}</span>
+        </span>
+      ))}
+    </>
+  );
+}
+
+function AmazonTiles({ brandName, now, before, partial }: { brandName?: string; now: AmazonFigures; before: AmazonFigures | null; partial: string | null }) {
   const conversionNow = conversionRate(now);
-  const conversionBefore = conversionRate(before);
+  const conversionBefore = before ? conversionRate(before) : null;
+  // No Attribution file reaches the previous period: say so rather than show a change against nothing.
+  const noBefore = "no report for the period before";
   return (
     <section aria-label={brandName ? `Amazon from creator links, ${brandName}` : "Amazon from creator links"} className="mb-5">
       {brandName ? <h2 className="mb-2 text-sm">{brandName}: Amazon from creator links</h2> : null}
@@ -493,7 +536,7 @@ function AmazonTiles({ brandName, now, before }: { brandName?: string; now: Amaz
           <p className="label">Amazon orders</p>
           <p className="stat-number text-[28px]">{now.purchases.toLocaleString("en-US")}</p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Delta now={now.purchases} before={before.purchases} />
+            <Delta now={now.purchases} before={before?.purchases ?? null} missing={noBefore} />
             <span>from creator links</span>
           </div>
         </div>
@@ -501,7 +544,7 @@ function AmazonTiles({ brandName, now, before }: { brandName?: string; now: Amaz
           <p className="label">Amazon sales</p>
           <p className="stat-number text-[28px]">{formatDollars(now.productSales)}</p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Delta now={Math.round(now.productSales)} before={Math.round(before.productSales)} money />
+            <Delta now={Math.round(now.productSales)} before={before ? Math.round(before.productSales) : null} money missing={noBefore} />
             <span>{now.unitsSold.toLocaleString("en-US")} units</span>
           </div>
         </div>
@@ -509,7 +552,7 @@ function AmazonTiles({ brandName, now, before }: { brandName?: string; now: Amaz
           <p className="label">Link clicks</p>
           <p className="stat-number text-[28px]">{now.clicks.toLocaleString("en-US")}</p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Delta now={now.clicks} before={before.clicks} />
+            <Delta now={now.clicks} before={before?.clicks ?? null} missing={noBefore} />
             <span>{now.detailPageViews.toLocaleString("en-US")} page views</span>
           </div>
         </div>
@@ -517,13 +560,14 @@ function AmazonTiles({ brandName, now, before }: { brandName?: string; now: Amaz
           <p className="label">Click to order</p>
           <p className="stat-number text-[28px]">{percent(conversionNow)}</p>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {conversionNow === null ? <span className="chip border-transparent bg-surface-2">under 10 clicks</span> : <Delta now={conversionNow} before={conversionBefore} points />}
+            {conversionNow === null ? <span className="chip border-transparent bg-surface-2">under 10 clicks</span> : <Delta now={conversionNow} before={conversionBefore} points missing={before ? "no earlier period" : noBefore} />}
             <Link href="/reports/amazon" className="link">
               Amazon sales
             </Link>
           </div>
         </div>
       </div>
+      {partial ? <p className="mt-2 text-xs text-muted-foreground">{partial}, so these figures may be low.</p> : null}
     </section>
   );
 }
@@ -547,8 +591,10 @@ function MoneyTile({ label, value, note }: { label: string; value: string; note:
  * what creator links sold, the Brand Referral Bonus, sales per dollar gifted (creators with a tag only),
  * and, for whole calendar months in the period, the brand's own Amazon sales from the Business Report.
  */
-function MoneyRow({ brandName, money, uploaded, amazon }: { brandName?: string; money: MoneyFigures; uploaded: boolean; amazon: AmazonFigures }) {
-  const noFile = "No Attribution report uploaded yet";
+function MoneyRow({ brandName, money, gap, partial, amazon }: { brandName?: string; money: MoneyFigures; gap: string | null; partial: string | null; amazon: AmazonFigures }) {
+  // gap: why link sales cannot be shown for this period (no file at all, or none reaching it); null when they can.
+  const known = gap === null;
+  const fromFile = (text: string) => (partial ? `${text} · ${partial.toLowerCase()}` : text);
   const gift = money.giftValue;
   const business = money.business;
   const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -573,23 +619,25 @@ function MoneyRow({ brandName, money, uploaded, amazon }: { brandName?: string; 
           value={money.paidFeesUsd === null ? "–" : formatDollars(money.paidFeesUsd)}
           note={money.paidFeesUsd === null ? (money.creatorsGifted === 0 ? "No gifts shipped in this period" : "No agreed fee on file for the creators gifted") : "Agreed fees of the creators gifted in this period"}
         />
-        <MoneyTile label="Sales from creator links" value={uploaded ? formatDollars(amazon.productSales) : "–"} note={uploaded ? `${plural(amazon.purchases, "Amazon order", "Amazon orders")}, from the Attribution report` : noFile} />
+        <MoneyTile label="Sales from creator links" value={known ? formatDollars(amazon.productSales) : "–"} note={gap ?? fromFile(`${plural(amazon.purchases, "Amazon order", "Amazon orders")}, from the Attribution report`)} />
         <MoneyTile
           label="Brand Referral Bonus"
-          value={uploaded && amazon.brandReferralBonus !== null ? formatDollars(amazon.brandReferralBonus) : "–"}
-          note={uploaded ? (amazon.brandReferralBonus !== null ? "Amazon's estimate, from the Attribution report" : "Not in the Attribution report for this period") : noFile}
+          value={known && amazon.brandReferralBonus !== null ? formatDollars(amazon.brandReferralBonus) : "–"}
+          note={gap ?? (amazon.brandReferralBonus !== null ? "Amazon's estimate, from the Attribution report" : "Not in the Attribution report for this period")}
         />
         <MoneyTile
           label="Sales per $ gifted"
-          value={money.creatorsGifted === 0 ? "–" : money.tagged.creators === 0 ? "no tag yet" : !uploaded || money.tagged.perDollar === null ? "–" : `$${money.tagged.perDollar.toFixed(2)}`}
+          value={money.creatorsGifted === 0 ? "–" : money.tagged.creators === 0 ? "no tag yet" : !known || money.tagged.perDollar === null ? "–" : `$${money.tagged.perDollar.toFixed(2)}`}
           note={
             money.creatorsGifted === 0
               ? "No gifts shipped in this period"
               : money.tagged.creators === 0
                 ? "None of the creators gifted in this period has an Amazon tracking tag yet"
-                : !uploaded
-                  ? noFile
-                  : `Link sales for every $1 of gifts, over the ${plural(money.tagged.creators, "gifted creator", "gifted creators")} with a tracking tag (${GIFT_VALUE_LABEL})`
+                : gap !== null
+                  ? gap
+                  : money.tagged.perDollar === null
+                    ? "The gifts of the tagged creators have no price on file"
+                    : fromFile(`Link sales for every $1 of gifts, over the ${plural(money.tagged.creators, "gifted creator", "gifted creators")} with a tracking tag (${GIFT_VALUE_LABEL})`)
           }
         />
         <MoneyTile
@@ -608,7 +656,11 @@ function MoneyRow({ brandName, money, uploaded, amazon }: { brandName?: string; 
             ) : (
               <>
                 {monthList(business.months)}, Business Report
-                {uploaded && business.share !== null ? ` · creator links ${business.share}% (${formatDollars(business.linkSalesUsd)})` : uploaded ? "" : " · the creator link share needs an Attribution report"}
+                {business.share !== null
+                  ? ` · creator links ${business.share}% (${formatDollars(business.linkSalesUsd)})`
+                  : !business.linkCovered
+                    ? " · the creator link share needs Attribution reports covering those months in full"
+                    : ""}
                 {business.missing.length > 0 ? ` · not uploaded yet: ${monthList(business.missing)}` : ""}
               </>
             )
@@ -666,9 +718,11 @@ function ConnectionsBlock({ brandName, totals, months, giftUsd, campaignChosen }
  * One brand's "By product" table: what was gifted of each product in the period, how many of those creators
  * posted, how fast, the gift value, and what Amazon says the product sold through creator links and overall.
  */
-function ProductTable({ brandName, stats, uploaded }: { brandName?: string; stats: ProductStats; uploaded: boolean }) {
+function ProductTable({ brandName, stats, gap }: { brandName?: string; stats: ProductStats; gap: string | null }) {
   const title = brandName ? `${brandName}: By product` : "By product";
   const months = monthList(stats.businessMonths);
+  // Nothing to count yet: every month of the period is still running.
+  const allRunning = stats.businessMonths.length === 0 && stats.businessMissing.length === 0;
   return (
     <section className="card mb-5 overflow-hidden" aria-label={title}>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-4 py-3">
@@ -697,7 +751,7 @@ function ProductTable({ brandName, stats, uploaded }: { brandName?: string; stat
               </TableHead>
               <TableHead className="text-right leading-snug whitespace-normal">
                 Amazon units sold
-                <span className="block text-[11px] font-normal text-muted-foreground">Business Report, {months}</span>
+                <span className="block text-[11px] font-normal text-muted-foreground">Business Report{months ? `, ${months}` : ""}</span>
               </TableHead>
             </TableRow>
           </TableHeader>
@@ -727,8 +781,8 @@ function ProductTable({ brandName, stats, uploaded }: { brandName?: string; stat
                   <TableCell className="text-right tabular-nums">
                     {row.linkSales === null ? (
                       <span className="text-muted-foreground">no tagged links</span>
-                    ) : !uploaded ? (
-                      <span className="text-muted-foreground">no report yet</span>
+                    ) : gap !== null ? (
+                      <span className="text-muted-foreground">{gap === linkSalesGap("not_covered") ? "no report for this period" : "no report yet"}</span>
                     ) : (
                       <>
                         {formatDollars(row.linkSales.salesUsd)}
@@ -740,7 +794,7 @@ function ProductTable({ brandName, stats, uploaded }: { brandName?: string; stat
                     {row.product.asin === null ? (
                       <span className="text-muted-foreground">no ASIN</span>
                     ) : row.businessUnits === null ? (
-                      <span className="text-muted-foreground">not uploaded</span>
+                      <span className="text-muted-foreground">{allRunning ? "month not over" : "not uploaded"}</span>
                     ) : (
                       row.businessUnits.toLocaleString("en-US")
                     )}
@@ -755,7 +809,10 @@ function ProductTable({ brandName, stats, uploaded }: { brandName?: string; stat
         <p className="border-t px-4 py-3 text-xs text-muted-foreground">
           A post does not say which product it shows, so each post counts for every product in that creator&apos;s gift. &quot;Posted after receiving&quot; counts posts up to today that went up on or after the day
           the gift was delivered (or shipped, when no delivery date is on file). Content rate here is creators who posted out of creators gifted this product.
-          {stats.businessImported ? "" : ` No Business Report uploaded for ${months} yet.`}{" "}
+          {stats.businessMissing.length > 0
+            ? ` No Business Report uploaded for ${monthList(stats.businessMissing)} yet${stats.businessImported ? `, so Amazon units sold count ${months} only` : ""}.`
+            : ""}
+          {stats.businessNotOver.length > 0 ? ` ${monthList(stats.businessNotOver)} ${stats.businessNotOver.length === 1 ? "is" : "are"} not over yet, so ${stats.businessNotOver.length === 1 ? "it has" : "they have"} no Business Report.` : ""}{" "}
           <Link href="/reports/amazon" className="link">
             Amazon sales
           </Link>

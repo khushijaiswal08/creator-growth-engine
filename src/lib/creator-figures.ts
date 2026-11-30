@@ -3,7 +3,7 @@ import type { BrandScope } from "@/lib/brand-scope";
 import { campaignNumbers, contentCount } from "@/lib/creator-card";
 import { db } from "@/lib/db";
 import { DELIVERED_STATUSES } from "@/lib/status";
-import { GIFT_VALUE_SELECT, giftValueUsd } from "@/lib/gift-value";
+import { GIFT_VALUE_SELECT, giftValueUsd, giftWentOut } from "@/lib/gift-value";
 
 /**
  * The creator card's headline figures for a page of creators at once, for the
@@ -13,7 +13,7 @@ import { GIFT_VALUE_SELECT, giftValueUsd } from "@/lib/gift-value";
  */
 export type CreatorFigures = {
   gifts: number;
-  /** Amazon price of the gifted products (the price saved at approval; see gift-value.ts), summed; null when no gift has a price on file. */
+  /** Amazon price of the gifted products (the price saved at approval; see gift-value.ts), summed over gifts that went out; null when none has a price on file. */
   giftValueUsd: number | null;
   content: number;
   /** Latest views logged on the posts, summed; null when none are logged. */
@@ -34,7 +34,7 @@ export async function creatorFiguresFor(influencerIds: string[], scope: BrandSco
   // nested under them, so Prisma does not wait for one level before asking for the next.
   const [links, giftRows, postRows, amazon] = await Promise.all([
     db.campaignCreator.findMany({ where, select: { id: true, influencerId: true, status: true } }),
-    db.giftOrder.findMany({ where: { status: { not: "cancelled" }, campaignCreator: where }, select: { campaignCreatorId: true, ...GIFT_VALUE_SELECT } }),
+    db.giftOrder.findMany({ where: { status: { not: "cancelled" }, campaignCreator: where }, select: { campaignCreatorId: true, shippedAt: true, deliveredAt: true, ...GIFT_VALUE_SELECT } }),
     db.post.findMany({ where: { campaignCreator: where }, select: { campaignCreatorId: true, metrics: { orderBy: { capturedAt: "desc" }, take: 1, select: { views: true, clicks: true, salesUsd: true } } } }),
     attributionByCampaignCreator(where),
   ]);
@@ -48,7 +48,8 @@ export async function creatorFiguresFor(influencerIds: string[], scope: BrandSco
     const tally = tallies.get(link.influencerId) ?? { gifts: 0, giftValue: null, posts: 0, delivered: 0, views: null, clicks: null, orders: null, sales: null };
     tally.gifts += link.giftOrders.length;
     // Every product of the gift counts (several products per gift from 19 Nov 2026).
-    for (const gift of link.giftOrders) tally.giftValue = add(tally.giftValue, giftValueUsd(gift));
+    // Only gifts that went out: one still waiting for approval may lose items (the card's rule too).
+    for (const gift of link.giftOrders) if (giftWentOut(gift)) tally.giftValue = add(tally.giftValue, giftValueUsd(gift));
     tally.posts += link.posts.length;
     if (DELIVERED_STATUSES.has(link.status)) tally.delivered += 1;
     const latest = link.posts.map((post) => post.metrics[0]).filter((metric) => metric !== undefined);

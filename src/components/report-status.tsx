@@ -24,6 +24,23 @@ export function NoAttributionNote({ brandName, className }: { brandName?: string
 }
 
 /**
+ * The empty state for one brand's Amazon figures when files were uploaded but none covers the chosen period:
+ * the sales are unknown, not $0. `latest` is the newest upload, to say which days it does cover.
+ */
+export function NotCoveredNote({ brandName, latest, className }: { brandName?: string; latest: BrandDataStatus["attribution"]; className?: string }) {
+  return (
+    <div className={className ?? "card p-4 text-sm text-muted-foreground"}>
+      {brandName ? <span className="font-bold text-foreground">{brandName}: </span> : null}
+      No Amazon Attribution report covers this period yet, so its sales from creator links are not known (they are not $0).
+      {latest ? ` The latest one uploaded covers ${formatCalendarDay(latest.periodStart)} to ${formatCalendarDay(latest.periodEnd)}.` : ""}{" "}
+      <Link href="/reports/amazon" className="link">
+        Upload on Amazon sales
+      </Link>
+    </div>
+  );
+}
+
+/**
  * A short strip under the report tabs: per brand, which Amazon files the
  * figures come from, how many gifted creators have a tracking tag, ad groups
  * the last upload could not match, and creators who posted with no tag yet.

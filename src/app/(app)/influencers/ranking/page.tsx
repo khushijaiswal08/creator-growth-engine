@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { viewed } from "@/lib/brand-scope";
 import { brandName, brandShortName } from "@/lib/brands";
 import { GRADES } from "@/lib/creator-card";
+import { formatPlainDay } from "@/lib/creator-connections";
 import { formatCount, formatDay, formatDollars, formatShortDay } from "@/lib/format";
 import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
 import { withQuery } from "@/lib/query-string";
@@ -28,8 +29,8 @@ const PAGE_SIZE = 100;
 /**
  * Every creator in view, ranked. The figures come from what the portal has
  * recorded (gifts, posts, follow-ups), from the imported Amazon Attribution
- * reports (what the creator's tracking links sold), and from the old sheet's
- * Amazon tier and sales. The work is done in src/lib/ranking.ts, which the
+ * reports (what the creator's tracking links sold), and the creator's own
+ * Amazon tier and monthly sales (with their "as of" date). The work is done in src/lib/ranking.ts, which the
  * CSV (./export) uses too.
  */
 export default async function RankingPage({
@@ -181,9 +182,9 @@ export default async function RankingPage({
                       <ProfileLinks profiles={row.profiles} inline />
                       {row.location ? <div className="text-xs font-medium text-muted-foreground">{row.location}</div> : null}
                       {row.tier ? (
-                        <div className="text-xs font-semibold text-foreground" title="From the old sheet, October 2026">
+                        <div className="text-xs font-semibold text-foreground" title={row.gmvAsOf ? `Checked as of ${formatPlainDay(row.gmvAsOf)}` : "No “as of” date on file: from the old sheet, or typed in without one"}>
                           Amazon <span className="capitalize">{row.tier}</span>
-                          {row.gmv !== null ? <span className="font-medium text-muted-foreground"> · own sales ${row.gmv.toLocaleString("en-US", { maximumFractionDigits: 0 })}/mo</span> : null}
+                          {row.gmv !== null ? <span className="font-medium text-muted-foreground"> · own sales ${row.gmv.toLocaleString("en-US", { maximumFractionDigits: 0 })}/mo{row.gmvAsOf ? ` (as of ${formatPlainDay(row.gmvAsOf)})` : ""}</span> : null}
                         </div>
                       ) : null}
                     </div>

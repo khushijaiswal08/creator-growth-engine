@@ -203,13 +203,32 @@ type WaitingSource = {
  * The rows of the Waiting for content list from what the database returned, oldest arrival first.
  * Gifts passed in are already the non-cancelled ones that shipped or arrived.
  */
+/** The day a creator's gift arrived, for the list: the latest delivery, or the latest ship date when none was delivered. */
+export function waitingArrival(gifts: { shippedAt: Date | null; deliveredAt: Date | null }[]): Date | null {
+  const latest = (dates: Date[]) => dates.reduce<Date | null>((best, date) => (!best || date > best ? date : best), null);
+  return latest(gifts.flatMap((gift) => (gift.deliveredAt ? [gift.deliveredAt] : []))) ?? latest(gifts.flatMap((gift) => (gift.shippedAt ? [gift.shippedAt] : [])));
+}
+
+/**
+ * The ids of the `limit` creators who have waited longest, by the arrival rule of the list (waitingArrival), so a
+ * cap never drops a long-waiting creator whose record was touched recently.
+ */
+export function longestWaitingIds(creators: { id: string; giftOrders: { shippedAt: Date | null; deliveredAt: Date | null }[] }[], limit: number): string[] {
+  return creators
+    .flatMap((creator) => {
+      const arrived = waitingArrival(creator.giftOrders);
+      return arrived ? [{ id: creator.id, arrived }] : [];
+    })
+    .sort((a, b) => a.arrived.getTime() - b.arrived.getTime() || a.id.localeCompare(b.id))
+    .slice(0, limit)
+    .map((entry) => entry.id);
+}
+
 export function waitingRows(creators: WaitingSource[], now = new Date()): WaitingRow[] {
   const rows: WaitingRow[] = [];
   for (const creator of creators) {
     const delivered = creator.giftOrders.flatMap((gift) => (gift.deliveredAt ? [gift.deliveredAt] : []));
-    const shipped = creator.giftOrders.flatMap((gift) => (gift.shippedAt ? [gift.shippedAt] : []));
-    const latest = (dates: Date[]) => dates.reduce<Date | null>((best, date) => (!best || date > best ? date : best), null);
-    const arrivedAt = latest(delivered) ?? latest(shipped);
+    const arrivedAt = waitingArrival(creator.giftOrders);
     if (!arrivedAt) continue;
     const products: string[] = [];
     for (const gift of creator.giftOrders) {
@@ -261,10 +280,15 @@ export const WAITING_LIMIT = 300;
  */
 export async function waitingForContent(campaign: Prisma.CampaignWhereInput, now = new Date()) {
   const sentGift: Prisma.GiftOrderWhereInput = { status: { not: "cancelled" }, OR: [{ deliveredAt: { not: null } }, { shippedAt: { not: null } }] };
-  const creators = await db.campaignCreator.findMany({
+  // First every waiting creator's gift dates only (a few fields each), so the cap keeps the longest waiting by
+  // gift arrival, the order the list is shown in; then the details of those creators.
+  const everyone = await db.campaignCreator.findMany({
     where: { campaign, influencer: { archived: false }, posts: { none: {} }, giftOrders: { some: sentGift } },
-    take: WAITING_LIMIT,
-    orderBy: { updatedAt: "asc" },
+    select: { id: true, giftOrders: { where: sentGift, select: { shippedAt: true, deliveredAt: true } } },
+  });
+  const kept = longestWaitingIds(everyone, WAITING_LIMIT);
+  const creators = await db.campaignCreator.findMany({
+    where: { id: { in: kept } },
     select: {
       id: true,
       status: true,
@@ -290,5 +314,5 @@ export async function waitingForContent(campaign: Prisma.CampaignWhereInput, now
   const rows = waitingRows(creators, now);
   const ownerIds = [...new Set(rows.flatMap((row) => (row.ownerId ? [row.ownerId] : [])))];
   const people = ownerIds.length > 0 ? await db.user.findMany({ where: { id: { in: ownerIds } }, select: { id: true, name: true } }) : [];
-  return { groups: waitingByPerson(rows, people), total: rows.length, capped: creators.length >= WAITING_LIMIT };
+  return { groups: waitingByPerson(rows, people), total: rows.length, capped: everyone.length > WAITING_LIMIT };
 }

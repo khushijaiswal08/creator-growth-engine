@@ -275,7 +275,12 @@ for (const [mine, theirs] of [
     const askedOther = await (await get(cookie, `/reports/performance?period=this-month&brand=${theirs}`)).text();
     assert.match(askedOther, new RegExp(mine === "ridhi" ? "\$7,771" : "\$8,882"), "a link naming the other brand still shows only the own brand");
     assert.doesNotMatch(askedOther, new RegExp(theirs === "ridhi" ? "\$7,771" : "\$8,882"), "and never the other brand's figures");
-    assert.equal((await get(cookie, `/reports/performance/export?period=this-month&brand=${theirs}`)).status, 200);
+    const performanceCsv = await get(cookie, `/reports/performance/export?period=this-month&brand=${theirs}`);
+    assert.equal(performanceCsv.status, 200);
+    // The Amazon columns are per brand: a one-brand person gets only their own brand's set, never the other brand's.
+    const performanceCsvText = await performanceCsv.text();
+    assert.match(performanceCsvText, /Sales from creator links \(\$\)/, "the CSV has the creator link sales columns");
+    assert.doesNotMatch(performanceCsvText, theirs === "ridhi" ? /Ridhi Block Print/ : /Cotton Print Club/, "never a column or row of the other brand");
     // Waiting for content: with both brands' gifts shipped, the own creator is listed and the other brand's never is.
     await db.giftOrder.updateMany({ where: { id: { in: [me.giftId, other.giftId] } }, data: { shippedAt: new Date(Date.now() - 2 * 86_400_000) } });
     try {

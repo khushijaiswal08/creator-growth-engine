@@ -13,7 +13,8 @@ import type { GiftOrderStatus } from "@prisma/client";
  *
  * Counted: the items that went out (approved, or undecided lines of gifts from
  * before items were approved one by one; the same rule as SENT_LINES in
- * gift-flow.ts). An item a person did not approve is left out. A gift from
+ * gift-flow.ts). An item a person did not approve is left out. Screens that add up
+ * gift value count only gifts that went out (giftWentOut below). A gift from
  * before 19 Nov 2026 has no item lines: its one product and quantity count,
  * once. A cancelled gift counts nothing.
  */
@@ -93,6 +94,17 @@ export function giftsValue(gifts: Iterable<ValuedGift>): GiftValue {
     unpriced += value.unpriced;
   }
   return { usd: total === null ? null : total / 100, currentPrice, unpriced };
+}
+
+/**
+ * Whether a gift went out to the creator: not cancelled, and shipped or delivered (a ship or delivery date on
+ * file, or a status that says so). A gift still waiting for approval, approved or ordered has not gone out, so
+ * its value is not counted yet: its items may still be turned down. The same rule as giftsSentWhere on
+ * Performance, without the period.
+ */
+export function giftWentOut(gift: { status: GiftOrderStatus; shippedAt: Date | null; deliveredAt: Date | null }): boolean {
+  if (gift.status === "cancelled") return false;
+  return gift.shippedAt !== null || gift.deliveredAt !== null || gift.status === "shipped" || gift.status === "delivered" || gift.status === "exception";
 }
 
 /** Sales over gift value, one decimal ("3.1"), or null when either side is missing or the gifts have no value. */

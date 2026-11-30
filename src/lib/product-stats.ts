@@ -25,8 +25,11 @@ import { giftsSentWhere, postDay } from "@/lib/performance-stats";
  *                       (the gift-value.ts rule), never our cost.
  *   Sales from links    Attribution sales in the period on this brand's creator links whose ASIN is this
  *                       product's ASIN. No such link at all: "no tagged links", never $0.
- *   Business Report     The brand's units ordered for this ASIN in the calendar months the period touches
- *                       (the report is monthly). Null when no month has a report.
+ *   Business Report     The brand's units ordered for this ASIN in the finished calendar months the period
+ *                       touches that have a report (the report is monthly). A month still running cannot have
+ *                       a report yet and is never asked for; a finished month without one is listed as missing,
+ *                       so a partly uploaded period says which months its figure covers. Null when no month
+ *                       of the period has a report.
  */
 
 type PriceLike = { toNumber(): number } | number | null | undefined;
@@ -64,16 +67,36 @@ export type ProductRow = {
 export type ProductStatsRow = ProductRow & {
   /** null: no creator link points at this product (or it has no ASIN). */
   linkSales: { salesUsd: number; orders: number; units: number } | null;
-  /** null: no Business Report for the months of the period, or the product has no ASIN. */
+  /** null: no Business Report for any finished month of the period, or the product has no ASIN. */
   businessUnits: number | null;
 };
 
 export type ProductStats = {
   rows: ProductStatsRow[];
-  /** The calendar months the Business Report column covers ("2026-10"), and whether any of them has a report. */
+  /** The months the Business Report column adds up ("2026-10"): finished months of the period with a report. */
   businessMonths: string[];
+  /** Finished months of the period with no Business Report uploaded yet. */
+  businessMissing: string[];
+  /** Months of the period not over yet: they cannot have a Business Report. */
+  businessNotOver: string[];
   businessImported: boolean;
 };
+
+/**
+ * Sorts the calendar months a period touches (plain dates, the first day at midnight UTC) into the ones with a
+ * Business Report, the finished ones still missing one, and the ones not over yet (this month and later), on the
+ * team's clock.
+ */
+export function businessMonthsFor(touched: Date[], reportedKeys: ReadonlySet<string>, now: Date): { reported: string[]; missing: string[]; notOver: string[] } {
+  const current = dayValueInZone(now).slice(0, 7);
+  const keys = touched.map((month) => month.toISOString().slice(0, 7));
+  const finished = keys.filter((key) => key < current);
+  return {
+    reported: finished.filter((key) => reportedKeys.has(key)),
+    missing: finished.filter((key) => !reportedKeys.has(key)),
+    notOver: keys.filter((key) => key >= current),
+  };
+}
 
 const cents = (price: PriceLike): number | null => {
   if (price === null || price === undefined) return null;
@@ -165,7 +188,7 @@ const PRODUCT_SELECT = { id: true, brandId: true, sku: true, title: true, color:
  * One brand's "By product" table for a period. `campaign` is the report's campaign filter (already inside the
  * viewer's scope, viewed(user).campaigns or one checked campaign); brandId must be a brand in that scope.
  */
-export async function productStatsFor(range: { from: Date; to: Date }, campaign: Prisma.CampaignWhereInput, brandId: string): Promise<ProductStats> {
+export async function productStatsFor(range: { from: Date; to: Date }, campaign: Prisma.CampaignWhereInput, brandId: string, now = new Date()): Promise<ProductStats> {
   const scoped: Prisma.CampaignWhereInput = { AND: [campaign, { brandId }] };
   const gifts = await db.giftOrder.findMany({
     where: { ...giftsSentWhere(range), campaignCreator: { campaign: scoped } },
@@ -195,16 +218,19 @@ export async function productStatsFor(range: { from: Date; to: Date }, campaign:
 
   const asins = [...new Set(base.map((row) => row.product.asin).filter((asin): asin is string => Boolean(asin)))];
   const months = monthsTouching(range);
-  const lastMonth = months[months.length - 1];
-  const after = new Date(Date.UTC(lastMonth.getUTCFullYear(), lastMonth.getUTCMonth() + 1, 1));
+  const current = dayValueInZone(now).slice(0, 7);
+  // Only months that are over can have a Business Report.
+  const finished = months.filter((month) => month.toISOString().slice(0, 7) < current);
   const spellings = [...new Set(asins.flatMap((asin) => [asin, asin.toUpperCase()]))];
-  const [links, reportRows, imported] = await Promise.all([
+  const [links, reportRows, uploadedMonths] = await Promise.all([
     attributionByAsin({ campaign: scoped }, asins, range),
-    spellings.length
-      ? db.productMonthlySales.groupBy({ by: ["childAsin"], where: { brandId, month: { gte: months[0], lt: after }, childAsin: { in: spellings } }, _sum: { unitsOrdered: true } })
+    spellings.length && finished.length
+      ? db.productMonthlySales.groupBy({ by: ["childAsin"], where: { brandId, month: { in: finished }, childAsin: { in: spellings } }, _sum: { unitsOrdered: true } })
       : Promise.resolve([]),
-    db.productMonthlySales.count({ where: { brandId, month: { gte: months[0], lt: after } } }),
+    finished.length ? db.productMonthlySales.groupBy({ by: ["month"], where: { brandId, month: { in: finished } } }) : Promise.resolve([]),
   ]);
+  const business = businessMonthsFor(months, new Set(uploadedMonths.map((row) => row.month.toISOString().slice(0, 7))), now);
+  const imported = business.reported.length;
   const unitsByAsin = new Map<string, number>();
   for (const row of reportRows) unitsByAsin.set(row.childAsin.toUpperCase(), (unitsByAsin.get(row.childAsin.toUpperCase()) ?? 0) + (row._sum.unitsOrdered ?? 0));
 
@@ -218,7 +244,9 @@ export async function productStatsFor(range: { from: Date; to: Date }, campaign:
         businessUnits: asin && imported > 0 ? (unitsByAsin.get(asin) ?? 0) : null,
       };
     }),
-    businessMonths: months.map((month) => month.toISOString().slice(0, 7)),
+    businessMonths: business.reported,
+    businessMissing: business.missing,
+    businessNotOver: business.notOver,
     businessImported: imported > 0,
   };
 }

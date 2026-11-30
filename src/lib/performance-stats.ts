@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { DAY_MS, wholePercent } from "@/lib/format";
 import { GIFT_VALUE_SELECT, type GiftValue, giftsValue, salesPerGiftDollar } from "@/lib/gift-value";
 import { bucketRanges, type BucketRange, fullMonthsInside } from "@/lib/report-period";
+import { attributionCoverage } from "@/lib/report-status";
 import { TIDY_NOTE } from "@/lib/tidy-up-rules";
 
 /**
@@ -118,9 +119,10 @@ export async function figuresFor(range: Range, campaign: Prisma.CampaignWhereInp
     movedTo("Agreed", at, campaign),
     db.giftOrder.count({ where: giftPicked }),
     db.giftOrder.groupBy({ by: ["campaignCreatorId"], where: giftPicked }),
-    db.giftOrder.count({ where: { shippedAt: at, ...inCampaign } }),
-    db.giftOrder.count({ where: { deliveredAt: at, ...inCampaign } }),
-    db.giftOrder.groupBy({ by: ["campaignCreatorId"], where: { deliveredAt: at, ...inCampaign } }),
+    // A gift cancelled after it shipped keeps its ship date; it is left out here, as in the Gifts and money row.
+    db.giftOrder.count({ where: { shippedAt: at, status: { not: "cancelled" }, ...inCampaign } }),
+    db.giftOrder.count({ where: { deliveredAt: at, status: { not: "cancelled" }, ...inCampaign } }),
+    db.giftOrder.groupBy({ by: ["campaignCreatorId"], where: { deliveredAt: at, status: { not: "cancelled" }, ...inCampaign } }),
     postersIn(range, campaign),
     movedTo("Completed", at, campaign),
     movedTo("No content delivered", at, campaign),
@@ -199,14 +201,31 @@ export type MoneyFigures = {
   creatorsGifted: number;
   /** Agreed fees (approvedFee) of those creators, in whole dollars; null when none has a fee on file. */
   paidFeesUsd: number | null;
-  /** Sales per dollar gifted, over only the gifted creators who have an Amazon tracking tag. */
+  /**
+   * Sales per dollar gifted, over only the gifted creators who have an Amazon tracking tag (a live link, or a
+   * removed one that has figures). perDollar is null when no Attribution file covers the period: unknown, not $0.
+   */
   tagged: { creators: number; giftUsd: number | null; salesUsd: number; perDollar: number | null };
+  /** How many days of the period this brand's Attribution files cover ({ covered: 0 }: none). */
+  coverage: { covered: number; days: number };
   /**
    * The Business Report for the finished calendar months wholly inside the period: the brand's total Amazon sales
    * in the months that have a report, and what creator links sold in those same months.
    */
-  business: { months: string[]; missing: string[]; brandSalesUsd: number | null; linkSalesUsd: number; share: number | null };
+  business: { months: string[]; missing: string[]; brandSalesUsd: number | null; linkSalesUsd: number; share: number | null; linkCovered: boolean };
 };
+
+/**
+ * Sales per dollar gifted for the tagged creators: null without a tagged creator, or when no Attribution file
+ * covers the period (the sales are unknown, not zero).
+ */
+export function taggedPerDollar(taggedCreators: number, salesUsd: number, giftUsd: number | null, coverage: { covered: number }): number | null {
+  if (taggedCreators <= 0 || coverage.covered <= 0) return null;
+  return salesPerGiftDollar(salesUsd, giftUsd);
+}
+
+/** A link counts as a tag when it is live, or was removed but has figures (the rule of amazon-stats.ts). */
+export const COUNTING_LINK: Prisma.AttributionLinkWhereInput = { OR: [{ archived: false }, { stats: { some: {} } }] };
 
 /** A gift counts in the period it was sent: its ship date, or its delivery date when it has no ship date. */
 export function giftsSentWhere(range: Range): Prisma.GiftOrderWhereInput {
@@ -228,14 +247,15 @@ export async function moneyFor(range: Range, campaign: Prisma.CampaignWhereInput
   const scoped: Prisma.CampaignWhereInput = { AND: [campaign, { brandId }] };
   // Only months that are over: a month still running has no Business Report yet, and is not "missing".
   const months = fullMonthsInside(range).filter((month) => month.to <= now);
-  const [gifts, sales] = await Promise.all([
+  const [gifts, sales, coverage] = await Promise.all([
     db.giftOrder.findMany({
       where: { ...giftsSentWhere(range), campaignCreator: { campaign: scoped } },
-      select: { campaignCreatorId: true, ...GIFT_VALUE_SELECT, campaignCreator: { select: { approvedFee: true, attributionLinks: { select: { id: true }, take: 1 } } } },
+      select: { campaignCreatorId: true, ...GIFT_VALUE_SELECT, campaignCreator: { select: { approvedFee: true, attributionLinks: { where: COUNTING_LINK, select: { id: true }, take: 1 } } } },
     }),
     months.length > 0
       ? db.productMonthlySales.groupBy({ by: ["month"], where: { brandId, month: { in: months.map((month) => new Date(`${month.key}-01T00:00:00Z`)) } }, _sum: { orderedProductSales: true } })
       : Promise.resolve([]),
+    attributionCoverage(brandId, range),
   ]);
 
   const creators = new Map<string, { fee: number | null; tagged: boolean }>();
@@ -246,10 +266,13 @@ export async function moneyFor(range: Range, campaign: Prisma.CampaignWhereInput
 
   const reported = new Map(sales.map((row) => [plainMonthKey(row.month), Number(row._sum.orderedProductSales ?? 0)]));
   const withReport = months.filter((month) => reported.has(month.key));
-  const [taggedSales, ...linkByMonth] = await Promise.all([
-    taggedIds.length > 0 ? attributionTotals({ id: { in: taggedIds } }, range) : Promise.resolve(null),
+  const [taggedSales, monthCoverage, ...linkByMonth] = await Promise.all([
+    taggedIds.length > 0 && coverage.covered > 0 ? attributionTotals({ id: { in: taggedIds } }, range) : Promise.resolve(null),
+    // The creator link share only means something for months the Attribution files cover in full.
+    Promise.all(withReport.map((month) => attributionCoverage(brandId, month))),
     ...withReport.map((month) => attributionTotals({ campaign: scoped }, month)),
   ]);
+  const linkCovered = monthCoverage.every((month) => month.days > 0 && month.covered >= month.days);
   const cents = (value: number) => Math.round(value * 100) / 100;
   const brandSalesUsd = withReport.length > 0 ? cents(withReport.reduce((sum, month) => sum + (reported.get(month.key) ?? 0), 0)) : null;
   const linkSalesUsd = cents(linkByMonth.reduce((sum, totals) => sum + (totals?.productSales ?? 0), 0));
@@ -260,7 +283,15 @@ export async function moneyFor(range: Range, campaign: Prisma.CampaignWhereInput
     giftValue: giftsValue(gifts),
     creatorsGifted: creators.size,
     paidFeesUsd: fees.length > 0 ? fees.reduce((sum, fee) => sum + fee, 0) : null,
-    tagged: { creators: taggedIds.length, giftUsd: taggedGifts.usd, salesUsd: taggedSalesUsd, perDollar: taggedIds.length > 0 ? salesPerGiftDollar(taggedSalesUsd, taggedGifts.usd) : null },
-    business: { months: withReport.map((month) => month.key), missing: months.filter((month) => !reported.has(month.key)).map((month) => month.key), brandSalesUsd, linkSalesUsd, share: linkShareOfBrand(linkSalesUsd, brandSalesUsd) },
+    tagged: { creators: taggedIds.length, giftUsd: taggedGifts.usd, salesUsd: taggedSalesUsd, perDollar: taggedPerDollar(taggedIds.length, taggedSalesUsd, taggedGifts.usd, coverage) },
+    coverage,
+    business: {
+      months: withReport.map((month) => month.key),
+      missing: months.filter((month) => !reported.has(month.key)).map((month) => month.key),
+      brandSalesUsd,
+      linkSalesUsd,
+      share: linkCovered ? linkShareOfBrand(linkSalesUsd, brandSalesUsd) : null,
+      linkCovered,
+    },
   };
 }

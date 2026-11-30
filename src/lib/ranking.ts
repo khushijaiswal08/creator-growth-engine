@@ -5,7 +5,7 @@ import { BRANDS } from "@/lib/brands";
 import { contentCount, contentRate, type Grade, gradeFromRecord } from "@/lib/creator-card";
 import { db } from "@/lib/db";
 import { DAY_MS, dayValueInZone, latestDate, parseDayInZone } from "@/lib/format";
-import { GIFT_VALUE_SELECT, giftsValue, salesPerGiftDollar, type ValuedGift } from "@/lib/gift-value";
+import { GIFT_VALUE_SELECT, giftsValue, giftWentOut, salesPerGiftDollar, type ValuedGift } from "@/lib/gift-value";
 import { topFollowers } from "@/lib/profile-url";
 import { resolvePeriod } from "@/lib/report-period";
 import { describeTrackRecord, lastPostDay, trackRecordWhere } from "@/lib/track-record";
@@ -13,7 +13,8 @@ import { describeTrackRecord, lastPostDay, trackRecordWhere } from "@/lib/track-
 /**
  * The Creator ranking: every creator in view with what the portal recorded
  * (gifts, posts, follow-ups), what their Amazon tracking links sold (imported
- * Amazon Attribution files), and the old sheet's Amazon tier and sales.
+ * Amazon Attribution files), and the creator's own Amazon tier and monthly sales
+ * (typed in on the creator page with an "as of" date, or from the old sheet).
  *
  * The page and its CSV both come from loadRanking, so the file always matches
  * the screen. Sorting and filtering happen in memory, which is fine for the
@@ -29,7 +30,7 @@ export const SORTS = {
   rate: "Best content rate",
   links: "Most sales from our links",
   perDollar: "Most sales per $ gifted",
-  gmv: "Creator's own Amazon sales (old sheet, Oct 2026)",
+  gmv: "Creator's own Amazon sales per month",
   followers: "Most followers",
   engagement: "Highest engagement",
   recent: "Most recent collaboration",
@@ -143,7 +144,7 @@ export type RankingRow = {
   profiles: RankingProfile[];
   followers: number;
   engagement: number;
-  /** Gifts counted in the period (all live gifts for all time). */
+  /** Gifts that went out (shipped or delivered) counted in the period; for all time, every one that went out. */
   gifts: number;
   /** Live gifts ever, inside the scope: what "Worked with before" goes by. */
   giftsEver: number;
@@ -156,6 +157,8 @@ export type RankingRow = {
   grade: Grade;
   tier: string | null;
   gmv: number | null;
+  /** The day the tier and monthly sales were checked, when one is on file. */
+  gmvAsOf: Date | null;
   money: BrandMoney[];
   lastCollaboration: Date | null;
   added: Date;
@@ -164,12 +167,30 @@ export type RankingRow = {
 
 const tierRank = (value: string | null) => (value ? TIER_ORDER.indexOf(value.toLowerCase()) : TIER_ORDER.length);
 
-/** Sorts rows biggest or newest first by the chosen sort (in place), then reverses for "Reverse order". */
+/**
+ * Sorts rows biggest or newest first by the chosen sort (in place). "Reverse order" reverses only the creators
+ * who have the sorted figure: creators with no figure (no tracking link, no per-$ figure, no content rate, no
+ * own Amazon sales on file) always stay at the end, so the weakest real sellers come first, not blank rows.
+ */
 export function sortRanking<T extends Pick<RankingRow, "content" | "rate" | "followers" | "engagement" | "gifts" | "gmv" | "tier" | "money" | "lastCollaboration" | "added">>(rows: T[], sort: SortKey, reversed = false): T[] {
   const sales = (row: T) => topOf(row.money, (entry) => (entry.tracked ? entry.salesUsd : null)) ?? -1;
   const orders = (row: T) => topOf(row.money, (entry) => (entry.tracked ? entry.orders : null)) ?? -1;
   const perDollar = (row: T) => topOf(row.money, (entry) => entry.perDollar) ?? -1;
-  rows.sort((a, b) => {
+  const missing = (row: T): boolean => {
+    switch (sort) {
+      case "rate":
+        return row.rate === null;
+      case "gmv":
+        return row.gmv === null;
+      case "links":
+        return topOf(row.money, (entry) => (entry.tracked ? entry.salesUsd : null)) === null;
+      case "perDollar":
+        return topOf(row.money, (entry) => entry.perDollar) === null;
+      default:
+        return false;
+    }
+  };
+  const compare = (a: T, b: T): number => {
     switch (sort) {
       case "rate":
         return (b.rate ?? -1) - (a.rate ?? -1) || b.content - a.content;
@@ -192,8 +213,11 @@ export function sortRanking<T extends Pick<RankingRow, "content" | "rate" | "fol
       default:
         return b.content - a.content || (b.rate ?? -1) - (a.rate ?? -1) || b.followers - a.followers;
     }
-  });
-  if (reversed) rows.reverse();
+  };
+  const withFigure = rows.filter((row) => !missing(row)).sort(compare);
+  const without = rows.filter(missing).sort(compare);
+  if (reversed) withFigure.reverse();
+  rows.splice(0, rows.length, ...withFigure, ...without);
   return rows;
 }
 
@@ -258,6 +282,7 @@ export async function loadRanking(view: BrandScope, params: RankingParams, now =
         usSignal: true,
         amazonTier: true,
         amazonMonthlyGmvUsd: true,
+        amazonGmvAsOf: true,
         // bio is read for the search box only.
         profiles: { select: { id: true, platform: true, handle: true, followers: true, engagementRate: true, country: true, bio: true }, orderBy: { platform: "asc" } },
       },
@@ -294,7 +319,8 @@ export async function loadRanking(view: BrandScope, params: RankingParams, now =
       const ownGifts = giftsOf.get(row.id) ?? [];
       const lastPost = lastPostDay(ownPosts);
       const lastGift = latestDate(ownGifts.map((gift) => gift.shippedAt ?? gift.createdAt));
-      const counted = ownGifts.filter((gift) => giftInPeriod(gift, period.range));
+      // Only gifts that went out count, for every period: a gift waiting for approval may still lose items.
+      const counted = ownGifts.filter((gift) => giftWentOut(gift) && giftInPeriod(gift, period.range));
       const links = new Map<string, AttributionTotals>();
       for (const [brandId, totals] of linksByBrand) {
         const found = totals.get(row.id);
@@ -317,6 +343,7 @@ export async function loadRanking(view: BrandScope, params: RankingParams, now =
         grade: gradeFromRecord(record, { followers, lastGiftAt: lastGift, amazonTier: row.amazonTier }),
         tier: row.amazonTier,
         gmv: row.amazonMonthlyGmvUsd === null ? null : Number(row.amazonMonthlyGmvUsd),
+        gmvAsOf: row.amazonGmvAsOf,
         money: moneyByBrand(
           counted.map((gift) => ({ brandId: gift.campaignCreator.campaign.brandId, gift })),
           links,

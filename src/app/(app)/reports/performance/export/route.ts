@@ -7,13 +7,23 @@ import { formatMonth, formatShortDay } from "@/lib/format";
 import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
 import { bucketsFor, FIGURE_LABELS, figuresFor, resolvePeriod, type Figures } from "@/lib/performance-stats";
 import { productStatsFor } from "@/lib/product-stats";
-import { hasAttribution, reportStatusFor } from "@/lib/report-status";
+import { amazonCsvCells, attributionCoverage, hasAttribution, linkSalesGap, linkSalesKnown, linkSalesState, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
 
 const KEYS = Object.keys(FIGURE_LABELS) as (keyof Figures)[];
 
-/** The headers read like the report page: its labels, then the Amazon figures from the imported Attribution reports. */
-const EXPORT_HEADERS = ["Period", ...KEYS.map((key) => FIGURE_LABELS[key]), "Amazon orders", "Amazon units sold", "Amazon sales ($)"];
+/**
+ * The headers read like the report page: its labels, then what creator links brought in on Amazon (the imported
+ * Attribution reports), one set of three columns per brand: the two seller accounts are never added together.
+ */
+function exportHeaders(brands: { name: string }[]): string[] {
+  const named = brands.length > 1;
+  const amazon = brands.flatMap((brand) => {
+    const prefix = named ? `${brand.name}: ` : "";
+    return [`${prefix}Orders from creator links`, `${prefix}Units sold from creator links`, `${prefix}Sales from creator links ($)`];
+  });
+  return ["Period", ...KEYS.map((key) => FIGURE_LABELS[key]), ...amazon];
+}
 
 /** The second section: the "By product" table, one row per product, brand by brand (money never added across brands). */
 const PRODUCT_HEADERS = [
@@ -49,10 +59,18 @@ export async function GET(request: Request) {
   const brands = brandsIn(view).filter((brand) => !campaign || brand.id === campaign.brandId);
 
   const [buckets, total, statuses] = await Promise.all([bucketsFor(period, where), figuresFor(period, where), reportStatusFor(view)]);
-  const amazon = await inBatches([...buckets, period], 4, (range) => attributionTotals({ campaign: where }, range));
+  // Each brand on its own (its own campaigns, its own files), for every week or month and for the whole period.
+  const ranges = [...buckets, period];
+  const pairs = ranges.flatMap((range) => brands.map((brand) => ({ range, brand })));
+  const amazon = await inBatches(pairs, 4, async ({ range, brand }) => {
+    const [totals, coverage] = await Promise.all([attributionTotals({ campaign: { ...where, brandId: brand.id } }, range), attributionCoverage(brand.id, range)]);
+    const uploaded = hasAttribution(statuses.find((status) => status.brandId === brand.id));
+    return amazonCsvCells(linkSalesState(uploaded, coverage), totals);
+  });
   const products = await inBatches(brands, 1, (brand) => productStatsFor(period, where, brand.id));
-  const amazonCells = (index: number) => [amazon[index].purchases, amazon[index].unitsSold, amazon[index].productSales.toFixed(2)];
-  const lines = [csvLine(EXPORT_HEADERS)];
+  const periodState = await inBatches(brands, 2, async (brand) => linkSalesState(hasAttribution(statuses.find((status) => status.brandId === brand.id)), await attributionCoverage(brand.id, period)));
+  const amazonCells = (index: number) => amazon.slice(index * brands.length, (index + 1) * brands.length).flat();
+  const lines = [csvLine(exportHeaders(brands))];
   buckets.forEach((bucket, index) => {
     const label = bucket.unit === "week" ? `Week of ${formatShortDay(bucket.from)}` : formatMonth(bucket.from);
     lines.push(csvLine([label, ...KEYS.map((key) => bucket.figures[key] ?? ""), ...amazonCells(index)]));
@@ -62,10 +80,17 @@ export async function GET(request: Request) {
   lines.push("", csvLine(["By product: products in gifts shipped in this period. A post counts for every product in that creator's gift."]), csvLine(PRODUCT_HEADERS));
   brands.forEach((brand, index) => {
     const stats = products[index];
-    const uploaded = hasAttribution(statuses.find((status) => status.brandId === brand.id));
+    const state = periodState[index];
     if (stats.rows.length === 0) lines.push(csvLine([brand.name, "No gifts shipped in this period"]));
+    else if (stats.businessMissing.length > 0 || stats.businessNotOver.length > 0)
+      lines.push(
+        csvLine([
+          brand.name,
+          `Amazon units sold count ${stats.businessMonths.length > 0 ? stats.businessMonths.join(", ") : "no month"}${stats.businessMissing.length > 0 ? `; Business Report not uploaded for ${stats.businessMissing.join(", ")}` : ""}${stats.businessNotOver.length > 0 ? `; not over yet: ${stats.businessNotOver.join(", ")}` : ""}`,
+        ]),
+      );
     for (const row of stats.rows) {
-      const linkCells = row.linkSales === null ? ["no tagged links", ""] : !uploaded ? ["no Attribution report uploaded yet", ""] : [row.linkSales.salesUsd.toFixed(2), row.linkSales.orders];
+      const linkCells = row.linkSales === null ? ["no tagged links", ""] : !linkSalesKnown(state) ? [linkSalesGap(state) ?? "", ""] : [row.linkSales.salesUsd.toFixed(2), row.linkSales.orders];
       lines.push(
         csvLine([
           brand.name,
@@ -81,7 +106,7 @@ export async function GET(request: Request) {
           row.medianDaysToPost,
           row.giftValueUsd === null ? "no price" : row.giftValueUsd.toFixed(2),
           ...linkCells,
-          row.product.asin === null ? "no ASIN" : row.businessUnits === null ? "Business Report not uploaded" : row.businessUnits,
+          row.product.asin === null ? "no ASIN" : row.businessUnits === null ? (stats.businessMonths.length === 0 && stats.businessMissing.length === 0 ? "month not over yet" : "Business Report not uploaded") : row.businessUnits,
         ]),
       );
     }

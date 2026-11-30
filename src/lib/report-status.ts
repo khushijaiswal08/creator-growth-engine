@@ -51,6 +51,47 @@ export function hasAttribution(status: Pick<BrandDataStatus, "attribution"> | un
   return Boolean(status?.attribution);
 }
 
+/**
+ * Whether a brand's link sales can be shown for a period:
+ *   no_file        no Attribution file was ever uploaded for the brand
+ *   not_covered    files exist, but none reaches this period: the sales are unknown, not zero
+ *   partly_covered the files cover some of the period's days (the figure is a floor)
+ *   covered        every day of the period is covered
+ */
+export type LinkSalesState = "no_file" | "not_covered" | "partly_covered" | "covered";
+
+export function linkSalesState(uploaded: boolean, coverage: { covered: number; days: number } | null): LinkSalesState {
+  if (!uploaded) return "no_file";
+  if (!coverage || coverage.covered <= 0) return "not_covered";
+  return coverage.covered < coverage.days ? "partly_covered" : "covered";
+}
+
+/** Whether link sales may be shown as a figure (a dash and a sentence otherwise). */
+export const linkSalesKnown = (state: LinkSalesState) => state === "covered" || state === "partly_covered";
+
+/** The sentence shown instead of a link sales figure, or null when the figure can be shown. */
+export function linkSalesGap(state: LinkSalesState): string | null {
+  if (state === "no_file") return "No Attribution report uploaded yet";
+  if (state === "not_covered") return "No Attribution report covers this period yet";
+  return null;
+}
+
+/** A short note when the uploaded files cover only part of the period, else null. */
+export function partialCoverageNote(coverage: { covered: number; days: number } | null): string | null {
+  if (!coverage || coverage.covered <= 0 || coverage.covered >= coverage.days) return null;
+  return `The uploaded Attribution reports cover ${coverage.covered} of the ${coverage.days} days`;
+}
+
+/**
+ * One brand's three Amazon cells in a CSV row (orders, units, sales): the figures when a file reaches the period,
+ * else the reason in words, never 0 for an unknown. A partly covered period keeps its figures (the page notes it).
+ */
+export function amazonCsvCells(state: LinkSalesState, totals: { purchases: number; unitsSold: number; productSales: number }): (string | number)[] {
+  if (state === "no_file") return ["no Attribution report uploaded", "", ""];
+  if (state === "not_covered") return ["no Attribution report covers this period", "", ""];
+  return [totals.purchases, totals.unitsSold, totals.productSales.toFixed(2)];
+}
+
 /** "5 of 12", or null when no gift was delivered yet (nothing to cover). */
 export function tagCoverage(status: Pick<BrandDataStatus, "deliveredCreators" | "taggedDelivered">): { tagged: number; of: number; percent: number } | null {
   if (status.deliveredCreators <= 0) return null;

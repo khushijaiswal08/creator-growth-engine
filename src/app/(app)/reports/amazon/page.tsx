@@ -7,7 +7,7 @@ import { CreatorName } from "@/components/creator-card";
 import { ConnectionsMonthForm } from "@/components/creator-connections-form";
 import { EmptyRow, PageHeader } from "@/components/panel";
 import { PeriodPicker } from "@/components/period-picker";
-import { NO_ATTRIBUTION_TEXT, ReportStatus } from "@/components/report-status";
+import { NO_ATTRIBUTION_TEXT, NotCoveredNote, ReportStatus } from "@/components/report-status";
 import { ReportTabs } from "@/components/report-tabs";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -20,7 +20,7 @@ import { db } from "@/lib/db";
 import { formatDateTime, formatDay, formatDollars, formatMonth, formatShortDay, isoDay } from "@/lib/format";
 import { withQuery } from "@/lib/query-string";
 import { bucketRanges, previousPeriod, resolvePeriod } from "@/lib/report-period";
-import { hasAttribution, reportStatusFor } from "@/lib/report-status";
+import { attributionCoverage, type BrandDataStatus, hasAttribution, linkSalesState, partialCoverageNote, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Amazon sales" };
@@ -35,8 +35,10 @@ const count = (value: number) => value.toLocaleString("en-US");
 const plural = (value: number, one: string, many: string) => `${count(value)} ${value === 1 ? one : many}`;
 
 /** Up in green, down in red, the same in grey: this period against the one just before it. */
-function Delta({ now, before, money = false, nothingBefore = false }: { now: number; before: number; money?: boolean; nothingBefore?: boolean }) {
-  // No clicks or orders at all the period before usually means no file covered it: say so rather than "up by everything".
+function Delta({ now, before, money = false, nothingBefore = false, noReportBefore = false }: { now: number; before: number; money?: boolean; nothingBefore?: boolean; noReportBefore?: boolean }) {
+  // No file reaches the period before: its sales are unknown, so there is no change to show.
+  if (noReportBefore) return <span className="chip border-transparent bg-surface-2">no report for the period before</span>;
+  // No clicks or orders at all the period before: say so rather than "up by everything".
   if (nothingBefore) return <span className="chip border-transparent bg-surface-2">nothing counted the period before</span>;
   const delta = Math.round(now) - Math.round(before);
   if (delta === 0) return <span className="chip border-transparent bg-surface-2">same vs previous</span>;
@@ -76,8 +78,15 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
     Promise.all(
       brands.map(async (brand) => {
         const creators = withinBrand(view, brand.id)?.creators ?? { id: { in: [] } };
-        const [report, before, units] = await Promise.all([amazonBrandReport(brand.id, creators, period, buckets), attributionTotals(creators, earlier), unitsByAsin(brand.id, creators, period)]);
-        return { brand, report, before, units };
+        const [report, before, units, coverage, coverageBefore] = await Promise.all([
+          amazonBrandReport(brand.id, creators, period, buckets),
+          attributionTotals(creators, earlier),
+          unitsByAsin(brand.id, creators, period),
+          // How much of this period, and of the one before, this brand's Attribution files reach.
+          attributionCoverage(brand.id, period),
+          attributionCoverage(brand.id, earlier),
+        ]);
+        return { brand, report, before, units, coverage, coverageBefore };
       }),
     ),
     // Creator Connections months typed in by hand, newest first.
@@ -131,8 +140,17 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
 
       <PeriodPicker path="/reports/amazon" period={period} from={params.from} to={params.to} />
 
-      {perBrand.map(({ brand, report, before, units }) => (
-        <BrandSection key={brand.id} brandName={named ? brand.name : undefined} report={report} before={before} units={units} uploaded={hasAttribution(statuses.find((status) => status.brandId === brand.id))} />
+      {perBrand.map(({ brand, report, before, units, coverage, coverageBefore }) => (
+        <BrandSection
+          key={brand.id}
+          brandName={named ? brand.name : undefined}
+          report={report}
+          before={before}
+          units={units}
+          status={statuses.find((status) => status.brandId === brand.id)}
+          coverage={coverage}
+          beforeCovered={coverageBefore.covered > 0}
+        />
       ))}
 
       <section className="card overflow-hidden" aria-labelledby="imports-title">
@@ -162,10 +180,31 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
 }
 
 /** One brand's figures: the headline with the change against the previous period, then the four tables. */
-function BrandSection({ brandName: name, report, before, units, uploaded }: { brandName?: string; report: AmazonBrandReport; before: AttributionTotals; units: AsinUnitsTable; uploaded: boolean }) {
+function BrandSection({
+  brandName: name,
+  report,
+  before,
+  units,
+  status,
+  coverage,
+  beforeCovered,
+}: {
+  brandName?: string;
+  report: AmazonBrandReport;
+  before: AttributionTotals;
+  units: AsinUnitsTable;
+  status: BrandDataStatus | undefined;
+  coverage: { covered: number; days: number };
+  beforeCovered: boolean;
+}) {
   const title = (text: string) => (name ? `${name}: ${text}` : text);
   const { totals } = report;
   const conversion = conversionRate(totals);
+  const uploaded = hasAttribution(status);
+  // Files exist but none reaches this period: its sales are unknown, not $0.
+  const state = linkSalesState(uploaded, coverage);
+  const partial = partialCoverageNote(coverage);
+  const noReportBefore = !beforeCovered;
   const nothingBefore = isAllZero(before);
   return (
     <div className="mb-8">
@@ -175,21 +214,24 @@ function BrandSection({ brandName: name, report, before, units, uploaded }: { br
           {NO_ATTRIBUTION_TEXT}.{" "}
           {report.creators.length > 0 ? `${plural(report.creators.length, "creator already has", "creators already have")} a tracking link.` : "No creator has a tracking link yet: open a creator and add their Amazon tracking link first."}
         </div>
+      ) : state === "not_covered" ? (
+        <NotCoveredNote latest={status?.attribution ?? null} className="card mb-6 p-5 text-sm text-muted-foreground" />
       ) : (
         <>
+          {partial ? <p className="mb-2 text-xs text-muted-foreground">{partial}, so the figures below may be low.</p> : null}
           <section aria-label={title("Headline figures")} className="mb-5 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
             <div className="card grid content-start gap-1.5 p-4">
               <p className="label">Sales from creator links</p>
               <p className="stat-number text-[28px]">{formatDollars(totals.productSales)}</p>
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <Delta now={totals.productSales} before={before.productSales} money nothingBefore={nothingBefore} />
+                <Delta now={totals.productSales} before={before.productSales} money nothingBefore={nothingBefore} noReportBefore={noReportBefore} />
               </div>
             </div>
             <div className="card grid content-start gap-1.5 p-4">
               <p className="label">Orders</p>
               <p className="stat-number text-[28px]">{count(totals.purchases)}</p>
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <Delta now={totals.purchases} before={before.purchases} nothingBefore={nothingBefore} />
+                <Delta now={totals.purchases} before={before.purchases} nothingBefore={nothingBefore} noReportBefore={noReportBefore} />
                 <span>{plural(totals.unitsSold, "unit", "units")}</span>
               </div>
             </div>
@@ -197,7 +239,7 @@ function BrandSection({ brandName: name, report, before, units, uploaded }: { br
               <p className="label">Link clicks</p>
               <p className="stat-number text-[28px]">{count(totals.clicks)}</p>
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <Delta now={totals.clicks} before={before.clicks} nothingBefore={nothingBefore} />
+                <Delta now={totals.clicks} before={before.clicks} nothingBefore={nothingBefore} noReportBefore={noReportBefore} />
                 <span>{conversion === null ? "click to order: under 10 clicks" : `${conversion}% click to order`}</span>
               </div>
             </div>
