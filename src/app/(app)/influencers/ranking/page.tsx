@@ -1,168 +1,64 @@
-import { UserPlus, Users } from "lucide-react";
+import { Download, UserPlus, Users } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Avatar } from "@/components/avatar";
 import { CreatorName } from "@/components/creator-card";
 import { EmptyRow, PageHeader } from "@/components/panel";
 import { ProfileLinks } from "@/components/profile-links";
-import { ReportStatus } from "@/components/report-status";
+import { ReportTabs } from "@/components/report-tabs";
+import { NoAttributionNote, ReportStatus } from "@/components/report-status";
 import { Pill } from "@/components/status-pill";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { attributionByInfluencer } from "@/lib/amazon-stats";
 import { viewed } from "@/lib/brand-scope";
-import { db } from "@/lib/db";
-import { formatCount, formatDay, formatDollars, latestDate } from "@/lib/format";
-import { topFollowers } from "@/lib/profile-url";
+import { brandName, brandShortName } from "@/lib/brands";
+import { GRADES } from "@/lib/creator-card";
+import { formatCount, formatDay, formatDollars, formatShortDay } from "@/lib/format";
+import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
 import { withQuery } from "@/lib/query-string";
-import { reportStatusFor } from "@/lib/report-status";
+import { type BrandMoney, loadRanking, RANKING_PERIOD_KEYS, RANKING_PERIODS, rankingParams, rankingQuery, SORT_KEYS, SORTS, WORKED, WORKED_KEYS } from "@/lib/ranking";
+import { hasAttribution, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
-import { contentCount, contentRate, GRADES, gradeFromRecord } from "@/lib/creator-card";
-import { describeTrackRecord, LATEST_POST_AND_GIFT, trackRecordWhere } from "@/lib/track-record";
 
 export const metadata: Metadata = { title: "Creator ranking" };
 
 const PAGE_SIZE = 100;
 
-const SORTS = {
-  posts: "Most content delivered",
-  gifts: "Most gifts given",
-  rate: "Best content rate",
-  gmv: "Highest Amazon sales",
-  links: "Most sales from our links",
-  followers: "Most followers",
-  engagement: "Highest engagement",
-  recent: "Most recent collaboration",
-  added: "Newest added",
-} as const;
-type SortKey = keyof typeof SORTS;
-
-const WORKED = { any: "Everyone", yes: "Worked with before", no: "Never gifted" } as const;
-type WorkedKey = keyof typeof WORKED;
-
-const SORT_KEYS = Object.keys(SORTS) as SortKey[];
-const WORKED_KEYS = Object.keys(WORKED) as WorkedKey[];
-
-const TIER_ORDER = ["platinum", "gold", "silver", "bronze", "entry"];
-
 /**
  * Every creator in view, ranked. The figures come from what the portal has
- * recorded (gifts, posts, follow-ups), from Amazon Creator Connections
- * where the creator is in that programme, and from the imported Amazon
- * Attribution reports: what the creator's tracking links sold, all time.
+ * recorded (gifts, posts, follow-ups), from the imported Amazon Attribution
+ * reports (what the creator's tracking links sold), and from the old sheet's
+ * Amazon tier and sales. The work is done in src/lib/ranking.ts, which the
+ * CSV (./export) uses too.
  */
 export default async function RankingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ sort?: string; dir?: string; worked?: string; us?: string; tier?: string; min?: string; q?: string; page?: string }>;
+  searchParams: Promise<{ sort?: string; dir?: string; worked?: string; us?: string; tier?: string; min?: string; q?: string; page?: string; period?: string }>;
 }) {
   const view = viewed(await requireUser());
-  const params = await searchParams;
-  const sort: SortKey = SORT_KEYS.includes(params.sort as SortKey) ? (params.sort as SortKey) : "posts";
-  // Every sort runs biggest or newest first; "Reverse order" turns it round (oldest first, fewest gifts first).
-  const reversed = params.dir === "asc";
-  const worked: WorkedKey = WORKED_KEYS.includes(params.worked as WorkedKey) ? (params.worked as WorkedKey) : "any";
-  const usOnly = params.us === "1";
-  const tier = (params.tier ?? "").toLowerCase();
-  const minFollowers = Math.max(0, Number.parseInt(params.min ?? "0", 10) || 0);
-  const q = (params.q ?? "").trim().toLowerCase();
-  const page = Math.max(1, Number.parseInt(params.page ?? "1", 10) || 1);
-
-  // The track records are asked for by the same filter as the roster, so all three queries run at once.
-  const [influencers, records, fromLinks, statuses] = await Promise.all([
-    db.influencer.findMany({
-      where: { ...view.influencers, archived: false },
-      select: {
-        id: true,
-        name: true,
-        location: true,
-        createdAt: true,
-        usSignal: true,
-        amazonTier: true,
-        amazonMonthlyGmvUsd: true,
-        profiles: { select: { id: true, platform: true, handle: true, followers: true, engagementRate: true, country: true, bio: true }, orderBy: { platform: "asc" } },
-        campaigns: {
-          where: view.creators,
-          select: LATEST_POST_AND_GIFT,
-        },
-      },
-    }),
-    trackRecordWhere({ influencer: { ...view.influencers, archived: false } }, view),
-    attributionByInfluencer(view.creators),
-    reportStatusFor(view),
-  ]);
-
-  const rows = influencers
-    .map((row) => {
-      const record = records.get(row.id);
-      const followers = topFollowers(row.profiles);
-      const engagement = Math.max(0, ...row.profiles.map((profile) => profile.engagementRate ?? 0));
-      const lastPost = latestDate(row.campaigns.flatMap((link) => link.posts.map((post) => post.createdAt)));
-      const lastGift = latestDate(row.campaigns.flatMap((link) => link.giftOrders.map((gift) => gift.shippedAt ?? gift.createdAt)));
-      const us = row.usSignal !== null ? row.usSignal >= 60 : row.profiles.some((profile) => profile.country === "US") || /united states|\bUS\b|USA/i.test(row.location ?? "");
-      return {
-        id: row.id,
-        name: row.name,
-        location: row.location,
-        profiles: row.profiles,
-        followers,
-        engagement,
-        gifts: record?.gifts ?? 0,
-        posts: record?.posts ?? 0,
-        content: contentCount({ posts: record?.posts ?? 0, delivered: record?.delivered ?? 0 }),
-        rate: contentRate({ delivered: record?.delivered ?? 0, noContent: record?.noContent ?? 0 }),
-        record: describeTrackRecord(record),
-        tier: row.amazonTier,
-        gmv: row.amazonMonthlyGmvUsd === null ? null : Number(row.amazonMonthlyGmvUsd),
-        linkOrders: fromLinks.get(row.id)?.purchases ?? 0,
-        linkSales: fromLinks.get(row.id)?.productSales ?? 0,
-        lastCollaboration: latestDate([lastPost, lastGift]),
-        added: row.createdAt,
-        us,
-        grade: gradeFromRecord(record, { followers, lastGiftAt: lastGift, amazonTier: row.amazonTier }),
-      };
-    })
-    .filter((row) => worked === "any" || (worked === "yes" ? row.gifts > 0 : row.gifts === 0))
-    .filter((row) => !usOnly || row.us)
-    .filter((row) => !tier || (row.tier ?? "").toLowerCase() === tier)
-    .filter((row) => row.followers >= minFollowers)
-    .filter((row) => !q || row.name.toLowerCase().includes(q) || row.profiles.some((profile) => profile.handle.includes(q) || (profile.bio ?? "").toLowerCase().includes(q)));
-
-  const tierRank = (value: string | null) => (value ? TIER_ORDER.indexOf(value.toLowerCase()) : TIER_ORDER.length);
-  rows.sort((a, b) => {
-    switch (sort) {
-      case "rate":
-        return (b.rate ?? -1) - (a.rate ?? -1) || b.posts - a.posts;
-      case "gmv":
-        return (b.gmv ?? -1) - (a.gmv ?? -1) || tierRank(a.tier) - tierRank(b.tier);
-      case "links":
-        return b.linkSales - a.linkSales || b.linkOrders - a.linkOrders || b.content - a.content;
-      case "followers":
-        return b.followers - a.followers;
-      case "engagement":
-        return b.engagement - a.engagement;
-      case "recent":
-        return (b.lastCollaboration?.getTime() ?? 0) - (a.lastCollaboration?.getTime() ?? 0);
-      case "gifts":
-        return b.gifts - a.gifts || b.posts - a.posts || b.followers - a.followers;
-      case "added":
-        return b.added.getTime() - a.added.getTime();
-      default:
-        return b.content - a.content || (b.rate ?? -1) - (a.rate ?? -1) || b.followers - a.followers;
-    }
-  });
-  if (reversed) rows.reverse();
+  const choice = rankingParams(await searchParams);
+  const [{ rows, tiers, period }, statuses] = await Promise.all([loadRanking(view, choice), reportStatusFor(view)]);
+  const { sort, reversed, worked, usOnly, tier, minFollowers, q, page } = choice;
 
   const lastPage = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const shown = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  const href = (overrides: Record<string, string | undefined>) =>
-    withQuery("/influencers/ranking", { sort, dir: reversed ? "asc" : undefined, worked, us: usOnly ? "1" : undefined, tier: tier || undefined, min: minFollowers ? String(minFollowers) : undefined, q: q || undefined, ...overrides });
-  const tiers = [...new Set(influencers.map((row) => row.amazonTier?.toLowerCase()).filter((value): value is string => Boolean(value)))].sort((a, b) => tierRank(a) - tierRank(b));
+  const href = (overrides: Record<string, string | undefined>) => withQuery("/influencers/ranking", { ...rankingQuery(choice), page: undefined, ...overrides });
+  const exportHref = withQuery("/influencers/ranking/export", { ...rankingQuery(choice), page: undefined });
+  const named = statuses.length > 1;
+  const noFile = statuses.filter((status) => !hasAttribution(status));
+  const periodWords = period.range ? `${period.label.toLowerCase()} (${formatShortDay(period.range.from)} to ${formatDay(new Date(period.range.to.getTime() - 1))})` : "all time";
 
   return (
     <>
-      <PageHeader title="Creator ranking" meta={`${rows.length} creators · ${SORTS[sort].toLowerCase()}${reversed ? ", reversed" : ""}`}>
+      <PageHeader title="Creator ranking" meta={`${rows.length} creators · ${SORTS[sort].toLowerCase()}${reversed ? ", reversed" : ""} · ${periodWords}`}>
+        <Button asChild variant="outline">
+          <a href={exportHref}>
+            <Download strokeWidth={2.4} />
+            Export CSV
+          </a>
+        </Button>
         <Button asChild variant="outline">
           <Link href="/influencers/invite-back">
             <UserPlus strokeWidth={2.4} />
@@ -176,33 +72,42 @@ export default async function RankingPage({
           </Link>
         </Button>
       </PageHeader>
+      <ReportTabs current="ranking" />
       <ReportStatus statuses={statuses} />
 
       <div className="mb-6 grid gap-3">
+        <nav aria-label="Period" className="flex flex-wrap items-center gap-1.5">
+          {RANKING_PERIOD_KEYS.map((key) => (
+            <Link key={key} href={href({ period: key === "all" ? undefined : key })} className="chip" aria-current={period.key === key ? "true" : undefined}>
+              {RANKING_PERIODS[key]}
+            </Link>
+          ))}
+          <span className="text-xs text-muted-foreground">Counts gifts, content and link sales in this period. Content rate and Rachna&apos;s verdict are always all time.</span>
+        </nav>
         <nav aria-label="Sort" className="flex flex-wrap items-center gap-1.5">
           {SORT_KEYS.map((key) => (
-            <Link key={key} href={href({ sort: key, page: undefined })} className="chip" aria-current={sort === key ? "true" : undefined}>
+            <Link key={key} href={href({ sort: key })} className="chip" aria-current={sort === key ? "true" : undefined}>
               {SORTS[key]}
             </Link>
           ))}
           <span className="mx-1 text-muted-foreground">·</span>
-          <Link href={href({ dir: reversed ? undefined : "asc", page: undefined })} className="chip" aria-current={reversed ? "true" : undefined} title="Oldest or smallest first">
+          <Link href={href({ dir: reversed ? undefined : "asc" })} className="chip" aria-current={reversed ? "true" : undefined} title="Oldest or smallest first">
             {reversed ? "↑ Reverse order" : "↓ Reverse order"}
           </Link>
         </nav>
         <div className="flex flex-wrap items-center gap-1.5">
           {WORKED_KEYS.map((key) => (
-            <Link key={key} href={href({ worked: key, page: undefined })} className="chip" aria-current={worked === key ? "true" : undefined}>
+            <Link key={key} href={href({ worked: key })} className="chip" aria-current={worked === key ? "true" : undefined}>
               {WORKED[key]}
             </Link>
           ))}
           <span className="mx-1 text-muted-foreground">·</span>
-          <Link href={href({ us: usOnly ? undefined : "1", page: undefined })} className="chip" aria-current={usOnly ? "true" : undefined}>
+          <Link href={href({ us: usOnly ? undefined : "1" })} className="chip" aria-current={usOnly ? "true" : undefined}>
             US based
           </Link>
           {tiers.length > 0 ? <span className="mx-1 text-muted-foreground">·</span> : null}
           {tiers.map((value) => (
-            <Link key={value} href={href({ tier: tier === value ? undefined : value, page: undefined })} className="chip capitalize" aria-current={tier === value ? "true" : undefined}>
+            <Link key={value} href={href({ tier: tier === value ? undefined : value })} className="chip capitalize" aria-current={tier === value ? "true" : undefined}>
               Amazon {value}
             </Link>
           ))}
@@ -213,9 +118,10 @@ export default async function RankingPage({
           <input type="hidden" name="worked" value={worked} />
           {usOnly ? <input type="hidden" name="us" value="1" /> : null}
           {tier ? <input type="hidden" name="tier" value={tier} /> : null}
+          {period.key !== "all" ? <input type="hidden" name="period" value={period.key} /> : null}
           <label className="grid gap-1 text-xs text-muted-foreground">
             Search name, handle or bio
-            <Input name="q" type="search" defaultValue={q} className="h-9 w-64 max-md:h-11" />
+            <Input name="q" type="search" defaultValue={q} className="h-9 w-64 max-w-full max-md:h-11" />
           </label>
           <label className="grid gap-1 text-xs text-muted-foreground">
             Followers at least
@@ -227,23 +133,42 @@ export default async function RankingPage({
         </form>
       </div>
 
+      {noFile.length > 0 ? (
+        <div className="mb-4 grid gap-2">
+          {noFile.map((status) => (
+            <NoAttributionNote key={status.brandId} brandName={named ? brandName(status.brandId) : undefined} />
+          ))}
+        </div>
+      ) : null}
+
       <Table className="[&_th]:leading-snug [&_th]:tracking-[0.03em] [&_th]:whitespace-normal">
         <TableHeader>
           <TableRow>
             <TableHead>#</TableHead>
             <TableHead>Creator</TableHead>
             <TableHead className="text-right">Followers</TableHead>
-            <TableHead className="text-right">Engagement</TableHead>
             <TableHead className="text-right">Gifts</TableHead>
+            <TableHead className="text-right" title={GIFT_VALUE_LABEL}>
+              Gift value
+            </TableHead>
             <TableHead className="text-right">Content</TableHead>
             <TableHead className="text-right">Content rate</TableHead>
+            <TableHead className="text-right" title="Orders Amazon counted for this creator's tracking links">
+              Orders from our links
+            </TableHead>
+            <TableHead className="text-right" title="Sales Amazon counted for this creator's tracking links">
+              Sales from our links
+            </TableHead>
+            <TableHead className="text-right" title={`Sales from our links for every $1 of gifts (${GIFT_VALUE_LABEL})`}>
+              Sales per $ gifted
+            </TableHead>
             <TableHead>Last worked with</TableHead>
             <TableHead>Rachna says</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {shown.length === 0 ? (
-            <EmptyRow colSpan={9}>No creators match these filters.</EmptyRow>
+            <EmptyRow colSpan={12}>No creators match these filters.</EmptyRow>
           ) : (
             shown.map((row, index) => (
               <TableRow key={row.id}>
@@ -255,27 +180,36 @@ export default async function RankingPage({
                       <CreatorName id={row.id} name={row.name} className="font-bold text-foreground hover:text-primary-text" />
                       <ProfileLinks profiles={row.profiles} inline />
                       {row.location ? <div className="text-xs font-medium text-muted-foreground">{row.location}</div> : null}
-                      {row.linkOrders > 0 || row.linkSales > 0 ? (
-                        <div className="text-xs font-semibold text-primary-text">
-                          Our links: {row.linkOrders} {row.linkOrders === 1 ? "order" : "orders"} · {formatDollars(row.linkSales)}
-                        </div>
-                      ) : null}
                       {row.tier ? (
-                        <div className="text-xs font-semibold text-foreground">
+                        <div className="text-xs font-semibold text-foreground" title="From the old sheet, October 2026">
                           Amazon <span className="capitalize">{row.tier}</span>
-                          {row.gmv !== null ? <span className="font-medium text-muted-foreground"> · ${row.gmv.toLocaleString("en-US", { maximumFractionDigits: 0 })}/mo</span> : null}
+                          {row.gmv !== null ? <span className="font-medium text-muted-foreground"> · own sales ${row.gmv.toLocaleString("en-US", { maximumFractionDigits: 0 })}/mo</span> : null}
                         </div>
                       ) : null}
                     </div>
                   </div>
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{row.followers ? formatCount(row.followers) : ""}</TableCell>
-                <TableCell className="text-right tabular-nums">{row.engagement ? `${row.engagement.toFixed(1)}%` : ""}</TableCell>
+                <TableCell className="text-right tabular-nums">
+                  <div>{row.followers ? formatCount(row.followers) : ""}</div>
+                  {row.engagement ? <div className="text-xs text-muted-foreground">{row.engagement.toFixed(1)}% eng.</div> : null}
+                </TableCell>
                 <TableCell className="text-right tabular-nums">{row.gifts || ""}</TableCell>
-                <TableCell className="text-right tabular-nums" title={row.content > row.posts ? `${row.content} delivered, ${row.posts} post links on file` : undefined}>
+                <TableCell className="text-right tabular-nums">
+                  <MoneyLines money={row.money} show={(entry) => (entry.giftUsd === null ? null : `${formatDollars(entry.giftUsd)}${entry.currentPrice ? "*" : ""}`)} />
+                </TableCell>
+                <TableCell className="text-right tabular-nums" title={!period.range && row.content > row.postsEver ? `${row.content} delivered, ${row.postsEver} post links on file` : undefined}>
                   {row.content || ""}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{row.rate === null ? "" : `${row.rate}%`}</TableCell>
+                <TableCell className="text-right tabular-nums">
+                  <MoneyLines money={row.money} show={(entry) => (entry.tracked ? String(entry.orders) : null)} />
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  <MoneyLines money={row.money} show={(entry) => (entry.tracked ? formatDollars(entry.salesUsd) : null)} />
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  <MoneyLines money={row.money} show={(entry) => (entry.perDollar === null ? null : `$${entry.perDollar.toFixed(1)}`)} />
+                </TableCell>
                 <TableCell className="text-muted-foreground">
                   <div>{formatDay(row.lastCollaboration) || "Not yet"}</div>
                   <div className="text-xs">Added {formatDay(row.added)}</div>
@@ -293,6 +227,9 @@ export default async function RankingPage({
           )}
         </TableBody>
       </Table>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Gift value is the {GIFT_VALUE_LABEL.charAt(0).toLowerCase() + GIFT_VALUE_LABEL.slice(1)}; * means an older gift valued at today&apos;s price. Orders and sales come from the Amazon Attribution files; an empty cell means the creator has no tracking link with figures yet. Sales per $ gifted is also empty when no gift was sent in the period chosen. A creator who worked with both brands gets one line per brand.
+      </p>
 
       {lastPage > 1 ? (
         <div className="mt-4 flex items-center justify-between">
@@ -313,6 +250,22 @@ export default async function RankingPage({
           </div>
         </div>
       ) : null}
+    </>
+  );
+}
+
+/** One brand's figure, or one line per brand (with its short name) when the creator has money in both. Never added. */
+function MoneyLines({ money, show }: { money: BrandMoney[]; show: (entry: BrandMoney) => string | null }) {
+  const lines = money.map((entry) => ({ brandId: entry.brandId, text: show(entry) })).filter((line): line is { brandId: string; text: string } => line.text !== null);
+  if (lines.length === 0) return null;
+  if (money.length === 1) return <>{lines[0].text}</>;
+  return (
+    <>
+      {lines.map((line) => (
+        <div key={line.brandId} className="whitespace-nowrap">
+          <span className="text-xs text-muted-foreground">{brandShortName(line.brandId)}</span> {line.text}
+        </div>
+      ))}
     </>
   );
 }

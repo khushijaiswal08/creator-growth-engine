@@ -10,7 +10,7 @@ import { REPEAT_GIFT_DAYS } from "@/lib/gifts";
 import { topFollowers } from "@/lib/profile-url";
 import { CREATOR_STATUS_LABELS, SEND_BLOCKED_STATUSES } from "@/lib/status";
 import { loadSuppressions } from "@/lib/suppression";
-import { LATEST_POST_AND_GIFT, trackRecordWhere } from "@/lib/track-record";
+import { LATEST_POST_AND_GIFT, lastPostDay, trackRecordWhere } from "@/lib/track-record";
 
 /**
  * The Invite back list: creators who already delivered content for us and
@@ -137,7 +137,7 @@ export async function inviteBackList(viewer: BrandScope, campaign: { id: string;
   for (const row of influencers) {
     const record = records.get(row.id);
     const followers = topFollowers(row.profiles);
-    const lastPost = latestDate(row.campaigns.flatMap((link) => link.posts.map((post) => post.createdAt)));
+    const lastPost = lastPostDay(row.campaigns.flatMap((link) => link.posts));
     const lastGift = latestDate(row.campaigns.flatMap((link) => link.giftOrders.map((gift) => gift.shippedAt ?? gift.createdAt)));
     const stats = { posts: record?.posts ?? 0, delivered: record?.delivered ?? 0, noContent: record?.noContent ?? 0 };
     const grade = gradeFromRecord(record, { followers, lastGiftAt: lastGift, amazonTier: row.amazonTier });

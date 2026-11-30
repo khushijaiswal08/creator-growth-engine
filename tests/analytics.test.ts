@@ -302,3 +302,83 @@ test("report periods: the trend and Amazon buckets come from the shared helper",
   const stats = await import("@/lib/performance-stats");
   assert.equal(stats.bucketRanges, shared.bucketRanges);
 });
+
+test("ranking: the periods are whole days on the app clock, and all time has no edges", async () => {
+  const { rankingRange, RANKING_PERIOD_KEYS } = await import("@/lib/ranking");
+  assert.deepEqual(RANKING_PERIOD_KEYS, ["all", "90-days", "this-quarter"]);
+  assert.equal(rankingRange(undefined, NOW).range, null);
+  assert.equal(rankingRange("nonsense", NOW).key, "all");
+  const ninety = rankingRange("90-days", NOW).range!;
+  assert.equal(dayValueInZone(ninety.from), "2026-09-02", "today and the 89 days before it");
+  assert.equal(dayValueInZone(new Date(ninety.to.getTime() - 1)), dayValueInZone(NOW), "up to the end of today");
+  assert.equal(rankingRange("this-quarter", NOW).range!.from.getTime(), startOfQuarterInZone(NOW).getTime());
+});
+
+test("ranking: gifts count by the day they were sent and posts by the day they went up", async () => {
+  const { giftInPeriod, giftSentDay, postInPeriod } = await import("@/lib/ranking");
+  const range = { from: new Date("2026-10-01T00:00:00Z"), to: new Date("2026-11-01T00:00:00Z") };
+  const october = new Date("2026-10-10T00:00:00Z");
+  const august = new Date("2026-08-10T00:00:00Z");
+  assert.equal(giftSentDay({ shippedAt: null, deliveredAt: october }), october, "delivered with no ship date counts on delivery");
+  assert.equal(giftInPeriod({ shippedAt: october, deliveredAt: null }, range), true);
+  assert.equal(giftInPeriod({ shippedAt: null, deliveredAt: null }, range), false, "not sent yet: not in a period");
+  assert.equal(giftInPeriod({ shippedAt: null, deliveredAt: null }, null), true, "but counts for all time");
+  assert.equal(postInPeriod({ postedAt: august, createdAt: october }, range), false, "went up in August, added in October: August");
+  assert.equal(postInPeriod({ postedAt: null, createdAt: october }, range), true, "no posted day: the day it was added");
+});
+
+test("ranking: the last post uses the day it went up, falling back to the day it was added", async () => {
+  const { lastPostDay } = await import("@/lib/track-record");
+  const posts = [
+    { postedAt: new Date("2026-08-01T00:00:00Z"), createdAt: new Date("2026-11-20T00:00:00Z") },
+    { postedAt: null, createdAt: new Date("2026-10-05T00:00:00Z") },
+  ];
+  assert.equal(lastPostDay(posts)?.toISOString().slice(0, 10), "2026-10-05");
+  assert.equal(lastPostDay([]), null);
+});
+
+test("ranking: money stays brand by brand, and the most link sales come first under the new sort", async () => {
+  const { moneyByBrand, sortRanking, topOf } = await import("@/lib/ranking");
+  const gift = (price: number) => ({ quantity: 1, product: { price }, lines: [] });
+  const both = moneyByBrand(
+    [
+      { brandId: "ridhi", gift: gift(40) },
+      { brandId: "cotton-print-club", gift: gift(20) },
+    ],
+    new Map([
+      ["ridhi", { purchases: 3, productSales: 120 }],
+      ["cotton-print-club", { purchases: 1, productSales: 10 }],
+    ]),
+  );
+  assert.deepEqual(
+    both.map((entry) => [entry.brandId, entry.giftUsd, entry.orders, entry.salesUsd, entry.perDollar]),
+    [
+      ["ridhi", 40, 3, 120, 3],
+      ["cotton-print-club", 20, 1, 10, 0.5],
+    ],
+    "one line per brand, never added",
+  );
+  assert.equal(topOf(both, (entry) => entry.salesUsd), 120, "sorting uses the biggest single brand, not the sum");
+  const untagged = moneyByBrand([{ brandId: "ridhi", gift: gift(40) }], new Map());
+  assert.deepEqual([untagged[0].tracked, untagged[0].perDollar], [false, null], "no tracking link: no sales per $ (not $0)");
+
+  const base = { content: 1, rate: 50, followers: 1000, engagement: 1, gifts: 1, gmv: null, tier: null, lastCollaboration: null, added: new Date("2026-10-01T00:00:00Z") };
+  const rows = [
+    { ...base, id: "low", money: moneyByBrand([{ brandId: "ridhi", gift: gift(10) }], new Map([["ridhi", { purchases: 1, productSales: 30 }]])) },
+    { ...base, id: "none", content: 9, money: [] },
+    { ...base, id: "top", money: moneyByBrand([{ brandId: "ridhi", gift: gift(100) }], new Map([["ridhi", { purchases: 5, productSales: 200 }]])) },
+  ];
+  assert.deepEqual(sortRanking([...rows], "links").map((row) => row.id), ["top", "low", "none"]);
+  assert.deepEqual(sortRanking([...rows], "perDollar").map((row) => row.id), ["low", "top", "none"], "$3 per $1 beats $2 per $1");
+  assert.deepEqual(sortRanking([...rows], "links", true).map((row) => row.id), ["none", "low", "top"]);
+});
+
+test("ranking: the address bar choices round-trip, and the old sort is labelled as the old sheet", async () => {
+  const { rankingParams, rankingQuery, SORTS } = await import("@/lib/ranking");
+  const choice = rankingParams({ sort: "perDollar", period: "90-days", dir: "asc", min: "5000", q: " Jane ", page: "2" });
+  assert.deepEqual([choice.sort, choice.period, choice.reversed, choice.minFollowers, choice.q, choice.page], ["perDollar", "90-days", true, 5000, "jane", 2]);
+  assert.deepEqual(rankingParams(rankingQuery(choice) as Record<string, string | undefined>), choice);
+  assert.equal(rankingParams({ sort: "bogus", period: "bogus" }).sort, "posts");
+  assert.equal(rankingQuery(rankingParams({})).period, undefined, "all time is the default, left out of the address");
+  assert.equal(SORTS.gmv, "Creator's own Amazon sales (old sheet, Oct 2026)");
+});

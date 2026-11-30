@@ -1,0 +1,81 @@
+import { brandsIn, viewed } from "@/lib/brand-scope";
+import { brandShortName, brandsLabel } from "@/lib/brands";
+import { GRADES } from "@/lib/creator-card";
+import { csvLine, csvResponse } from "@/lib/csv-out";
+import { dayValueInZone } from "@/lib/format";
+import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
+import { type BrandMoney, loadRanking, rankingParams, SORTS } from "@/lib/ranking";
+import { requireUser } from "@/lib/session";
+
+const money = (value: number | null) => (value === null ? "" : value.toFixed(2));
+
+/**
+ * The Creator ranking as CSV: the same creators, filters, period and order as the page (every page of it).
+ * It reads only what this person's view shows (viewed), like the page. Money columns come once per
+ * brand in view, so the two seller accounts are never added together. No street addresses.
+ */
+export async function GET(request: Request) {
+  const view = viewed(await requireUser());
+  const search = new URL(request.url).searchParams;
+  const choice = rankingParams(Object.fromEntries(search.entries()));
+  const { rows, period } = await loadRanking(view, choice);
+  const brands = brandsIn(view);
+  const named = brands.length > 1;
+  const head = (text: string, brandId: string) => (named ? `${brandShortName(brandId)}: ${text}` : text);
+
+  const span = period.range ? `${period.label}, ${dayValueInZone(period.range.from)} to ${dayValueInZone(new Date(period.range.to.getTime() - 1))}` : period.label;
+  const lines = [csvLine([`Creator ranking, ${brandsLabel(view.brandId, "both brands")}, ${SORTS[choice.sort]}${choice.reversed ? " (reversed)" : ""}, ${span}`])];
+  lines.push(csvLine([`Gifts, gift value, content and link figures count this period; content rate and Rachna's verdict are all time. Gift value: ${GIFT_VALUE_LABEL}.`]), "");
+  lines.push(
+    csvLine([
+      "Rank",
+      "Creator",
+      "Handles",
+      "Location",
+      "Followers",
+      "Engagement (%)",
+      "Gifts",
+      ...brands.flatMap((brand) => [
+        head("Gift value ($)", brand.id),
+        head("Orders from our links", brand.id),
+        head("Sales from our links ($)", brand.id),
+        head("Sales per $ gifted", brand.id),
+      ]),
+      "Content",
+      "Content rate (%)",
+      "Amazon tier (old sheet)",
+      "Creator's own Amazon sales per month ($, old sheet, Oct 2026)",
+      "Last worked with",
+      "Added",
+      "Rachna says",
+    ]),
+  );
+  rows.forEach((row, index) => {
+    const byBrand = new Map<string, BrandMoney>(row.money.map((entry) => [entry.brandId, entry]));
+    lines.push(
+      csvLine([
+        index + 1,
+        row.name,
+        row.profiles.map((profile) => `${profile.platform}: ${profile.handle}`).join("; "),
+        row.location ?? "",
+        row.followers || "",
+        row.engagement ? row.engagement.toFixed(1) : "",
+        row.gifts,
+        ...brands.flatMap((brand) => {
+          const entry = byBrand.get(brand.id);
+          if (!entry) return ["", "", "", ""];
+          return [money(entry.giftUsd), entry.tracked ? entry.orders : "", entry.tracked ? money(entry.salesUsd) : "", entry.perDollar ?? ""];
+        }),
+        row.content,
+        row.rate ?? "",
+        row.tier ?? "",
+        row.gmv === null ? "" : row.gmv.toFixed(0),
+        row.lastCollaboration ? dayValueInZone(row.lastCollaboration) : "",
+        dayValueInZone(row.added),
+        GRADES[row.grade].label,
+      ]),
+    );
+  });
+
+  return csvResponse(lines, `creator-ranking-${view.brandId ?? "both-brands"}-${period.key}.csv`);
+}

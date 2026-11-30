@@ -1,12 +1,16 @@
 import type { Prisma } from "@prisma/client";
 import type { BrandScope } from "@/lib/brand-scope";
 import { db } from "@/lib/db";
-import { plural } from "@/lib/format";
+import { latestDate, plural } from "@/lib/format";
 import { DELIVERED_STATUSES, GIFT_IN_PROGRESS_STATUSES, type StatusTone } from "@/lib/status";
 
-/** The newest post and newest live gift of each collaboration: what a list needs for "last post", "last gift" and "last collaboration". */
+/**
+ * The posts and newest live gift of each collaboration: what a list needs for "last post", "last gift" and
+ * "last collaboration". A post's day is when it went up, or when the team added it if that is not known
+ * (lastPostDay), so every post is read (two dates each; a collaboration has only a few) rather than the newest added.
+ */
 export const LATEST_POST_AND_GIFT = {
-  posts: { select: { createdAt: true }, orderBy: { createdAt: "desc" }, take: 1 },
+  posts: { select: { postedAt: true, createdAt: true } },
   giftOrders: { where: { status: { not: "cancelled" } }, select: { shippedAt: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: 1 },
 } as const satisfies Prisma.CampaignCreatorSelect;
 
@@ -26,6 +30,11 @@ type TrackRecord = {
   pending: number;
   posts: number;
 };
+
+/** The newest post day: when a post went up, or when it was added when that is not known (the rule Performance uses). */
+export function lastPostDay(posts: readonly { postedAt: Date | null; createdAt: Date }[]): Date | null {
+  return latestDate(posts.map((post) => post.postedAt ?? post.createdAt));
+}
 
 const EMPTY: TrackRecord = { gifts: 0, delivered: 0, noContent: 0, pending: 0, posts: 0 };
 

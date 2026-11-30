@@ -4,7 +4,7 @@ const TABS = [
   { key: "performance", href: "/reports/performance", label: "Performance" },
   { key: "outreach", href: "/reports/outreach", label: "Outreach by person" },
   { key: "amazon", href: "/reports/amazon", label: "Amazon sales" },
-  { key: "ranking", href: "/influencers/ranking", label: "Creator leaderboard" },
+  { key: "ranking", href: "/influencers/ranking", label: "Creator ranking" },
 ] as const;
 
 /** The reports, as underlined tabs under the page title. */

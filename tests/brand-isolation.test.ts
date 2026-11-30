@@ -252,6 +252,18 @@ for (const [mine, theirs] of [
     assert.doesNotMatch(amazonText, new RegExp(theirs === "ridhi" ? ",111," : ",222,"), "nor the other brand's clicks");
     // With no brand named, a one-brand user gets their own brand's file.
     assert.match(await (await get(cookie, "/reports/amazon/export")).text(), new RegExp(`${mine} creator`));
+    // The ranking file follows what the person sees: the own brand's creator, never the other brand's,
+    // whatever brand or period is put in the address.
+    for (const pathname of ["/influencers/ranking/export", `/influencers/ranking/export?brand=${theirs}&period=90-days&sort=links`]) {
+      const ranking = await get(cookie, pathname);
+      assert.equal(ranking.status, 200, `${pathname} should answer 200`);
+      const rankingText = await ranking.text();
+      assert.match(rankingText, new RegExp(`${mine} creator`), "the ranking file lists the own brand's creator");
+      assert.doesNotMatch(rankingText, new RegExp(`${theirs} creator`), "the ranking file never lists the other brand's creator");
+      assert.doesNotMatch(rankingText, /1 Street/, "the ranking file never carries a street address");
+    }
+    const rankingPage = await (await get(cookie, "/influencers/ranking?period=this-quarter&sort=perDollar")).text();
+    assert.doesNotMatch(rankingPage, new RegExp(`${theirs} creator`), "the ranking page never lists the other brand's creator");
     // The scheduler endpoint needs its secret, cookie or not.
     assert.equal((await get(cookie, "/api/cron/automations")).status, 401);
     assert.equal((await get(cookie, "/api/cron/weekly-summary")).status, 401);
