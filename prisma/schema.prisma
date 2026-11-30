@@ -457,6 +457,8 @@ model Post {
 
   @@index([campaignCreatorId])
   @@index([socialProfileId])
+  @@index([campaignCreatorId, postedAt])
+  @@index([createdAt])
 }
 
 model Metric {
@@ -518,6 +520,7 @@ model Message {
   template        Template?       @relation(fields: [templateId], references: [id])
 
   @@index([campaignCreatorId, sentAt])
+  @@index([direction, sentAt])
 }
 
 model Template {
@@ -850,6 +853,9 @@ model GiftOrder {
   @@index([status])
   @@index([campaignCreatorId])
   @@index([orderNumber])
+  @@index([deliveredAt])
+  @@index([shippedAt])
+  @@index([createdAt])
 }
 
 // One product of a gift and how many units (like the rows under "Add items" on Amazon's MCF page).
@@ -865,6 +871,8 @@ model GiftOrderLine {
   approved    Boolean?
   decidedById String?
   decidedAt   DateTime?
+  // The price of one unit in US dollars when the gift was made (Amazon price then), for the cost of gifts sent. null for older lines.
+  unitPriceUsd Decimal? @db.Decimal(10, 2)
 
   giftOrder GiftOrder @relation(fields: [giftOrderId], references: [id], onDelete: Restrict)
   product   Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
