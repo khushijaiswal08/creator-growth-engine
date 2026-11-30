@@ -3,7 +3,7 @@ import type { BrandScope } from "@/lib/brand-scope";
 import { campaignNumbers, contentCount } from "@/lib/creator-card";
 import { db } from "@/lib/db";
 import { DELIVERED_STATUSES } from "@/lib/status";
-import { giftValueUsd } from "@/lib/gifts";
+import { GIFT_VALUE_SELECT, giftValueUsd } from "@/lib/gift-value";
 
 /**
  * The creator card's headline figures for a page of creators at once, for the
@@ -13,7 +13,7 @@ import { giftValueUsd } from "@/lib/gifts";
  */
 export type CreatorFigures = {
   gifts: number;
-  /** Amazon price of the gifted products, summed; null when no gift has a price on file. */
+  /** Amazon price of the gifted products (the price saved at approval; see gift-value.ts), summed; null when no gift has a price on file. */
   giftValueUsd: number | null;
   content: number;
   /** Latest views logged on the posts, summed; null when none are logged. */
@@ -34,7 +34,7 @@ export async function creatorFiguresFor(influencerIds: string[], scope: BrandSco
   // nested under them, so Prisma does not wait for one level before asking for the next.
   const [links, giftRows, postRows, amazon] = await Promise.all([
     db.campaignCreator.findMany({ where, select: { id: true, influencerId: true, status: true } }),
-    db.giftOrder.findMany({ where: { status: { not: "cancelled" }, campaignCreator: where }, select: { campaignCreatorId: true, quantity: true, product: { select: { price: true } }, lines: { select: { quantity: true, approved: true, product: { select: { price: true } } } } } }),
+    db.giftOrder.findMany({ where: { status: { not: "cancelled" }, campaignCreator: where }, select: { campaignCreatorId: true, ...GIFT_VALUE_SELECT } }),
     db.post.findMany({ where: { campaignCreator: where }, select: { campaignCreatorId: true, metrics: { orderBy: { capturedAt: "desc" }, take: 1, select: { views: true, clicks: true, salesUsd: true } } } }),
     attributionByCampaignCreator(where),
   ]);

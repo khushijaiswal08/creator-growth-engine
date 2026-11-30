@@ -17,8 +17,9 @@ import { contentRate } from "@/lib/creator-card";
 import { db } from "@/lib/db";
 import { openCampaignIn } from "@/lib/due";
 import { dayValueInZone, formatCount, formatDay, formatDollars, formatMonth, formatShortDay } from "@/lib/format";
+import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
 import { replyRate } from "@/lib/outreach-stats";
-import { bucketsFor, FIGURE_LABELS, figuresFor, PERIOD_KEYS, PERIOD_LABELS, postsInRangeWhere, previousPeriod, readingFiguresFor, resolvePeriod, type Figures } from "@/lib/performance-stats";
+import { bucketsFor, FIGURE_LABELS, figuresFor, moneyFor, type MoneyFigures, PERIOD_KEYS, PERIOD_LABELS, postsInRangeWhere, previousPeriod, readingFiguresFor, resolvePeriod, type Figures } from "@/lib/performance-stats";
 import { displayHandle } from "@/lib/profile-url";
 import { withQuery } from "@/lib/query-string";
 import { hasAttribution, reportStatusFor } from "@/lib/report-status";
@@ -109,7 +110,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
   // Amazon figures are per brand: each brand is its own seller account, so the two are never added together.
   const amazonBrands = brandsIn(view).filter((brand) => !chosen || brand.id === chosen.brandId);
   const amazonFor = (brandId: string) => Promise.all([attributionTotals({ campaign: { ...where, brandId } }, period), attributionTotals({ campaign: { ...where, brandId } }, earlier)]);
-  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonByBrand, amazonByCreator, allStatuses, { top, records }] = await Promise.all([
+  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonByBrand, amazonByCreator, allStatuses, { top, records }, moneyByBrand] = await Promise.all([
     checked ?? listCampaigns(),
     figuresFor(period, where),
     figuresFor(earlier, where),
@@ -123,6 +124,8 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     attributionByInfluencer({ campaign: where }, period),
     reportStatusFor(view),
     topCreators(),
+    // Gifts and money, brand by brand (never added together).
+    Promise.all(amazonBrands.map((brand) => moneyFor(period, where, brand.id, now))),
   ]);
   const statuses = allStatuses.filter((status) => amazonBrands.some((brand) => brand.id === status.brandId));
   const amazon = amazonBrands.map((brand, index) => ({
@@ -130,6 +133,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     uploaded: hasAttribution(statuses.find((status) => status.brandId === brand.id)),
     now: amazonByBrand[index][0],
     before: amazonByBrand[index][1],
+    money: moneyByBrand[index],
   }));
   // Reply rate the way the outreach report defines it: replies divided by the creators messaged in the period.
   const replyRateNow = replyRate({ replies: figures.replies, creators: messagedNow.length });
@@ -286,6 +290,10 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           <NoAttributionNote key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} className="card mb-5 p-4 text-sm text-muted-foreground" />
         ),
       )}
+
+      {amazon.map((row) => (
+        <MoneyRow key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} money={row.money} uploaded={row.uploaded} amazon={row.now} />
+      ))}
 
       <section aria-label="Rachna's reading of replies" className="mb-5 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-3">
         <div className="card grid gap-1.5 p-4">
@@ -503,6 +511,97 @@ function AmazonTiles({ brandName, now, before }: { brandName?: string; now: Amaz
             </Link>
           </div>
         </div>
+      </div>
+    </section>
+  );
+}
+
+/** "2026-10" -> "Oct 2026". */
+const monthName = (key: string) => new Date(`${key}-15T00:00:00Z`).toLocaleString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+const monthList = (keys: string[]) => keys.map(monthName).join(", ");
+
+function MoneyTile({ label, value, note }: { label: string; value: string; note: React.ReactNode }) {
+  return (
+    <div className="card grid content-start gap-1.5 p-4">
+      <p className="label">{label}</p>
+      <p className="stat-number text-[28px]">{value}</p>
+      <p className="text-xs text-muted-foreground">{note}</p>
+    </div>
+  );
+}
+
+/**
+ * One brand's "Gifts and money" row: what we gave (at Amazon price, not our cost), the fees we agreed,
+ * what creator links sold, the Brand Referral Bonus, sales per dollar gifted (creators with a tag only),
+ * and, for whole calendar months in the period, the brand's own Amazon sales from the Business Report.
+ */
+function MoneyRow({ brandName, money, uploaded, amazon }: { brandName?: string; money: MoneyFigures; uploaded: boolean; amazon: AmazonFigures }) {
+  const noFile = "No Attribution report uploaded yet";
+  const gift = money.giftValue;
+  const business = money.business;
+  const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  return (
+    <section aria-label={brandName ? `Gifts and money, ${brandName}` : "Gifts and money"} className="mb-5">
+      <div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className="text-sm">{brandName ? `${brandName}: Gifts and money` : "Gifts and money"}</h2>
+        <span className="text-xs text-muted-foreground">Gifts count in the period they were shipped. Gift value is the Amazon selling price, not what the products cost us.</span>
+      </div>
+      <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-3">
+        <MoneyTile
+          label="Gift value"
+          value={gift.usd === null ? "–" : formatDollars(gift.usd)}
+          note={
+            money.gifts === 0
+              ? "No gifts shipped in this period"
+              : `${plural(money.gifts, "gift", "gifts")} to ${plural(money.creatorsGifted, "creator", "creators")} · ${GIFT_VALUE_LABEL}${gift.currentPrice ? " · older gifts at today's price" : ""}${gift.unpriced > 0 ? ` · ${plural(gift.unpriced, "item has", "items have")} no price` : ""}`
+          }
+        />
+        <MoneyTile
+          label="Paid fees"
+          value={money.paidFeesUsd === null ? "–" : formatDollars(money.paidFeesUsd)}
+          note={money.paidFeesUsd === null ? (money.creatorsGifted === 0 ? "No gifts shipped in this period" : "No agreed fee on file for the creators gifted") : "Agreed fees of the creators gifted in this period"}
+        />
+        <MoneyTile label="Sales from creator links" value={uploaded ? formatDollars(amazon.productSales) : "–"} note={uploaded ? `${plural(amazon.purchases, "Amazon order", "Amazon orders")}, from the Attribution report` : noFile} />
+        <MoneyTile
+          label="Brand Referral Bonus"
+          value={uploaded && amazon.brandReferralBonus !== null ? formatDollars(amazon.brandReferralBonus) : "–"}
+          note={uploaded ? (amazon.brandReferralBonus !== null ? "Amazon's estimate, from the Attribution report" : "Not in the Attribution report for this period") : noFile}
+        />
+        <MoneyTile
+          label="Sales per $ gifted"
+          value={money.creatorsGifted === 0 ? "–" : money.tagged.creators === 0 ? "no tag yet" : !uploaded || money.tagged.perDollar === null ? "–" : `$${money.tagged.perDollar.toFixed(2)}`}
+          note={
+            money.creatorsGifted === 0
+              ? "No gifts shipped in this period"
+              : money.tagged.creators === 0
+                ? "None of the creators gifted in this period has an Amazon tracking tag yet"
+                : !uploaded
+                  ? noFile
+                  : `Link sales for every $1 of gifts, over the ${plural(money.tagged.creators, "gifted creator", "gifted creators")} with a tracking tag (${GIFT_VALUE_LABEL})`
+          }
+        />
+        <MoneyTile
+          label="Brand sales on Amazon"
+          value={business.brandSalesUsd === null ? "–" : formatDollars(business.brandSalesUsd)}
+          note={
+            business.months.length === 0 && business.missing.length === 0 ? (
+              "Needs a whole, finished calendar month in the period (the Business Report is monthly)"
+            ) : business.brandSalesUsd === null ? (
+              <>
+                No Business Report uploaded for {monthList(business.missing)}.{" "}
+                <Link href="/reports/amazon" className="link">
+                  Upload on Amazon sales
+                </Link>
+              </>
+            ) : (
+              <>
+                {monthList(business.months)}, Business Report
+                {uploaded && business.share !== null ? ` · creator links ${business.share}% (${formatDollars(business.linkSalesUsd)})` : uploaded ? "" : " · the creator link share needs an Attribution report"}
+                {business.missing.length > 0 ? ` · not uploaded yet: ${monthList(business.missing)}` : ""}
+              </>
+            )
+          }
+        />
       </div>
     </section>
   );

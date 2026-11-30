@@ -3,7 +3,7 @@
  * in the period picker and their exact boundaries in the app time zone (APP_TIME_ZONE).
  * Moved here from performance-stats.ts unchanged, so the figures stay the same.
  */
-import { DAY_MS, parseDayInZone, startOfMonthInZone, startOfQuarterInZone, startOfWeekInZone } from "@/lib/format";
+import { DAY_MS, dayValueInZone, parseDayInZone, startOfMonthInZone, startOfQuarterInZone, startOfWeekInZone } from "@/lib/format";
 
 export type Period = { from: Date; to: Date; label: string; key: string };
 
@@ -63,4 +63,21 @@ export function resolvePeriod(key: string | undefined, from: string | undefined,
 export function previousPeriod(period: Period): { from: Date; to: Date } {
   const length = period.to.getTime() - period.from.getTime();
   return { from: new Date(period.from.getTime() - length), to: period.from };
+}
+
+/**
+ * The calendar months (app zone) that lie wholly inside a period, oldest first, as "2026-10" with their
+ * boundaries. Monthly Amazon files (the Business Report) can only be compared over these.
+ */
+export function fullMonthsInside(range: { from: Date; to: Date }): { key: string; from: Date; to: Date }[] {
+  const months: { key: string; from: Date; to: Date }[] = [];
+  let cursor = startOfMonthInZone(range.from);
+  if (cursor < range.from) cursor = monthsLater(cursor, 1);
+  for (let guard = 0; guard < 120; guard += 1) {
+    const next = monthsLater(cursor, 1);
+    if (next > range.to) break;
+    months.push({ key: dayValueInZone(cursor).slice(0, 7), from: cursor, to: next });
+    cursor = next;
+  }
+  return months;
 }

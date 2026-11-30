@@ -130,6 +130,15 @@ export async function attributionByCampaignCreator(creators: Prisma.CampaignCrea
   return new Map([...sums].map(([key, totals]) => [key, rounded(totals)]));
 }
 
+/**
+ * The raw Attribution rows (report days and sales) of these creators' links that end on or after a
+ * calendar day, for charts that spread them over months themselves (the creator card's six months).
+ */
+export async function attributionSalesRows(creators: Prisma.CampaignCreatorWhereInput, fromDay: Date): Promise<{ periodStart: Date; periodEnd: Date; productSales: number }[]> {
+  const rows = await db.attributionStat.findMany({ where: { link: { campaignCreator: creators }, periodEnd: { gte: fromDay } }, select: { periodStart: true, periodEnd: true, productSales: true } });
+  return rows.map((row) => ({ periodStart: row.periodStart, periodEnd: row.periodEnd, productSales: Number(row.productSales) }));
+}
+
 type UnitsTable = {
   months: Date[];
   /** Months that have a Business Report imported; the others show "–" rather than zero. */

@@ -131,3 +131,99 @@ test("report status: tag coverage is tagged over delivered, and nothing when no 
   assert.equal(hasAttribution({ attribution: null }), false);
   assert.equal(hasAttribution({ attribution: { periodStart: new Date(), periodEnd: new Date(), uploadedAt: new Date() } }), true);
 });
+
+test("gift value: the price saved at approval counts, not today's price", async () => {
+  const { giftValue, giftValueUsd } = await import("@/lib/gift-value");
+  const gift = { status: "approved" as const, quantity: 2, product: { price: 99 }, lines: [{ quantity: 2, approved: true, unitPriceUsd: 20, product: { price: 99 } }] };
+  assert.deepEqual(giftValue(gift), { usd: 40, currentPrice: false, unpriced: 0 }, "2 x the saved $20, never the new $99");
+  // A Prisma Decimal works like a number.
+  assert.equal(giftValueUsd({ ...gift, lines: [{ ...gift.lines[0], unitPriceUsd: { toNumber: () => 12.5 } }] }), 25);
+});
+
+test("gift value: an item not approved is left out; an undecided or older line counts at today's price, flagged", async () => {
+  const { giftValue } = await import("@/lib/gift-value");
+  const value = giftValue({
+    quantity: 1,
+    product: { price: 50 },
+    lines: [
+      { quantity: 1, approved: false, unitPriceUsd: 50, product: { price: 50 } },
+      { quantity: 2, approved: true, unitPriceUsd: 20, product: { price: 25 } },
+      { quantity: 1, approved: null, unitPriceUsd: null, product: { price: 10 } },
+    ],
+  });
+  assert.deepEqual(value, { usd: 50, currentPrice: true, unpriced: 0 }, "2 x 20 saved + 1 x 10 today, never the $50 runner");
+});
+
+test("gift value: an old-style gift with no item rows counts its one product once; cancelled counts nothing", async () => {
+  const { giftValue, giftsValue } = await import("@/lib/gift-value");
+  assert.deepEqual(giftValue({ quantity: 3, product: { price: 10 } }), { usd: 30, currentPrice: true, unpriced: 0 });
+  assert.deepEqual(giftValue({ quantity: 3, product: { price: 10 }, lines: [] }), { usd: 30, currentPrice: true, unpriced: 0 });
+  assert.deepEqual(giftValue({ status: "cancelled", quantity: 3, product: { price: 10 } }), { usd: null, currentPrice: false, unpriced: 0 });
+  assert.deepEqual(giftValue({ quantity: 1, product: { price: null } }), { usd: null, currentPrice: false, unpriced: 1 });
+  const total = giftsValue([
+    { quantity: 1, product: { price: 0.1 }, lines: [{ quantity: 3, approved: true, unitPriceUsd: 0.1, product: { price: 0.1 } }] },
+    { quantity: 1, product: { price: 0.2 }, lines: [{ quantity: 1, approved: true, unitPriceUsd: 0.2, product: { price: 0.2 } }] },
+    { status: "cancelled", quantity: 5, product: { price: 100 } },
+  ]);
+  assert.deepEqual(total, { usd: 0.5, currentPrice: false, unpriced: 0 }, "added in cents, so no 0.30000000000000004");
+  assert.deepEqual(giftsValue([]), { usd: null, currentPrice: false, unpriced: 0 });
+});
+
+test("gift value: the old gifts.ts helper is the same rule", async () => {
+  const gifts = await import("@/lib/gifts");
+  const value = await import("@/lib/gift-value");
+  assert.equal(gifts.giftValueUsd, value.giftValueUsd);
+});
+
+test("sales per $ gifted: one decimal, and nothing without gifts or sales", async () => {
+  const { salesPerGiftDollar, GIFT_VALUE_LABEL } = await import("@/lib/gift-value");
+  assert.equal(salesPerGiftDollar(310, 100), 3.1);
+  assert.equal(salesPerGiftDollar(0, 100), 0);
+  assert.equal(salesPerGiftDollar(310, 0), null);
+  assert.equal(salesPerGiftDollar(null, 100), null);
+  assert.equal(salesPerGiftDollar(310, null), null);
+  assert.equal(GIFT_VALUE_LABEL, "Amazon price, not our cost");
+});
+
+test("full months inside a period: only whole calendar months of the app zone", async () => {
+  const { fullMonthsInside } = await import("@/lib/report-period");
+  const quarter = resolvePeriod("last-quarter", undefined, undefined, NOW);
+  assert.deepEqual(fullMonthsInside(quarter).map((month) => month.key), ["2026-07", "2026-08", "2026-09"]);
+  const lastMonth = resolvePeriod("last-month", undefined, undefined, NOW);
+  assert.deepEqual(fullMonthsInside(lastMonth).map((month) => month.key), ["2026-10"]);
+  assert.deepEqual(fullMonthsInside(resolvePeriod("this-week", undefined, undefined, NOW)), []);
+  // 15 Sep to 31 Oct holds only October whole.
+  assert.deepEqual(fullMonthsInside(resolvePeriod("custom", "2026-09-15", "2026-10-31", NOW)).map((month) => month.key), ["2026-10"]);
+});
+
+test("money row: creator link share of brand sales, and gifts counted by the day they were shipped", async () => {
+  const { giftsSentWhere, linkShareOfBrand } = await import("@/lib/performance-stats");
+  assert.equal(linkShareOfBrand(250, 10_000), 2.5);
+  assert.equal(linkShareOfBrand(250, null), null);
+  assert.equal(linkShareOfBrand(250, 0), null);
+  const range = { from: new Date("2026-10-01T00:00:00Z"), to: new Date("2026-11-01T00:00:00Z") };
+  const where = giftsSentWhere(range);
+  assert.deepEqual(where.status, { not: "cancelled" });
+  assert.deepEqual(where.OR, [{ shippedAt: { gte: range.from, lt: range.to } }, { shippedAt: null, deliveredAt: { gte: range.from, lt: range.to } }]);
+});
+
+test("creator card chart: Attribution sales spread over calendar months, months on the app clock", async () => {
+  const { linkSalesByMonth, monthlySeries, seriesMonthKeys } = await import("@/lib/creator-card");
+  const day = (text: string) => new Date(`${text}T00:00:00Z`);
+  const sales = linkSalesByMonth(
+    [
+      { periodStart: day("2026-10-10"), periodEnd: day("2026-10-10"), productSales: 40 },
+      // 30 Oct to 2 Nov: two days in each month.
+      { periodStart: day("2026-10-30"), periodEnd: day("2026-11-02"), productSales: 100 },
+      { periodStart: day("2026-01-01"), periodEnd: day("2026-01-31"), productSales: 999 },
+    ],
+    ["2026-10", "2026-11"],
+  );
+  assert.deepEqual([...sales], [["2026-10", 90], ["2026-11", 50]]);
+  const keys = seriesMonthKeys(6, NOW);
+  assert.equal(keys.length, 6);
+  assert.equal(keys[5], dayValueInZone(NOW).slice(0, 7));
+  const months = monthlySeries([{ at: NOW, kind: "post", salesUsd: 7 }], 6, NOW, new Map([[keys[5], 12]]));
+  assert.deepEqual(months.map((point) => point.month), keys);
+  assert.deepEqual([months[5].salesUsd, months[5].linkSalesUsd, months[4].linkSalesUsd], [7, 12, 0], "typed-in and link sales sit side by side");
+});

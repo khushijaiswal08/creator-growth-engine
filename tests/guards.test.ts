@@ -4454,6 +4454,12 @@ test("Gift approval item by item: every item needs a choice, at least one approv
   const priced = await db.giftOrder.findUniqueOrThrow({ where: { id: waiting.id }, include: { product: true, lines: { orderBy: { position: "asc" }, include: { product: true } } } });
   assert.deepEqual(giftItems(priced).map((item) => [item.product.sku, item.quantity]), [["CHK-2", 2], ["CHK-3", 1]]);
   assert.equal(giftValueUsd(priced), 50, "2 x 20 + 10, never the 50 runner that was not approved");
+  // Each approved item keeps its Amazon price of the day it was approved: a later price change does not move the gift's value.
+  assert.deepEqual(priced.lines.map((line) => (line.unitPriceUsd === null ? null : Number(line.unitPriceUsd))), [null, 20, 10]);
+  await db.product.update({ where: { id: cloth.id }, data: { price: 99 } });
+  const repriced = await db.giftOrder.findUniqueOrThrow({ where: { id: waiting.id }, include: { product: true, lines: { orderBy: { position: "asc" }, include: { product: true } } } });
+  assert.equal(giftValueUsd(repriced), 50, "still 2 x 20 + 10 after the tablecloth went up to 99");
+  await db.product.update({ where: { id: cloth.id }, data: { price: 20 } });
 
   // The ERP receives only the two approved items.
   const received: { lines: { sku: string; quantity: number }[] }[] = [];

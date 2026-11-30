@@ -27,9 +27,9 @@ export async function decideGiftItems(
       status: true,
       productId: true,
       quantity: true,
-      product: { select: { title: true, sku: true } },
+      product: { select: { title: true, sku: true, price: true } },
       campaignCreator: { select: { id: true, influencerId: true } },
-      lines: { orderBy: { position: "asc" }, select: { id: true, productId: true, quantity: true, product: { select: { title: true, sku: true } } } },
+      lines: { orderBy: { position: "asc" }, select: { id: true, productId: true, quantity: true, product: { select: { title: true, sku: true, price: true } } } },
     },
   });
   if (!gift || gift.status !== "needs_approval") return { ok: false, error: "This gift is no longer waiting for approval. Refresh the page." };
@@ -49,9 +49,10 @@ export async function decideGiftItems(
     });
     if (written.count === 0) return false;
     if (legacy) {
-      await tx.giftOrderLine.create({ data: { giftOrderId: gift.id, productId: gift.productId, quantity: gift.quantity, position: 0, approved: true, decidedById: userId, decidedAt: now } });
+      await tx.giftOrderLine.create({ data: { giftOrderId: gift.id, productId: gift.productId, quantity: gift.quantity, position: 0, approved: true, decidedById: userId, decidedAt: now, unitPriceUsd: gift.product.price } });
     } else {
-      await tx.giftOrderLine.updateMany({ where: { id: { in: yes.map((item) => item.id) } }, data: { approved: true, decidedById: userId, decidedAt: now } });
+      // Each approved item keeps its Amazon price of today, so a later price change never alters a gift already given (src/lib/gift-value.ts).
+      for (const item of yes) await tx.giftOrderLine.update({ where: { id: item.id }, data: { approved: true, decidedById: userId, decidedAt: now, unitPriceUsd: item.product.price } });
       if (no.length > 0) await tx.giftOrderLine.updateMany({ where: { id: { in: no.map((item) => item.id) } }, data: { approved: false, decidedById: userId, decidedAt: now } });
     }
     await logActivity(tx, {

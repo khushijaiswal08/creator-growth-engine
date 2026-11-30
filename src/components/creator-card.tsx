@@ -15,6 +15,7 @@ import { WarmthChip } from "@/components/warmth-chip";
 import type { Grade } from "@/lib/creator-card";
 import type { CardPost, CreatorCard } from "@/lib/creator-card-data";
 import { capitalize, formatCount, formatDay, formatDollars, plural } from "@/lib/format";
+import { GIFT_VALUE_LABEL, salesPerGiftDollar } from "@/lib/gift-value";
 import { profileUrl } from "@/lib/profile-url";
 import { isWarmth } from "@/lib/reply-reader";
 import { TONE_CLASSES, type StatusTone } from "@/lib/status";
@@ -115,6 +116,9 @@ type CardTab = (typeof CARD_TABS)[number];
 
 function CardBody({ card }: { card: CreatorCard }) {
   const { influencer, stats, verdict, figures, campaigns, months, message } = card;
+  // Sales over gift value, by the one rule in gift-value.ts, with the same words wherever it shows.
+  const timesGift = salesPerGiftDollar(stats.salesUsd > 0 ? stats.salesUsd : null, stats.giftValueUsd > 0 ? stats.giftValueUsd : null);
+  const timesGiftText = timesGift === null ? "" : `${timesGift.toFixed(1)}× the gift (${GIFT_VALUE_LABEL})`;
   const [tab, setTab] = useState<CardTab>("overview");
   // Pages without the message composer (Creators, Ranking) get no Message button rather than a dead one.
   const canMessage = useOpenComposer() !== null;
@@ -191,7 +195,7 @@ function CardBody({ card }: { card: CreatorCard }) {
         {tab === "overview" ? (
           <>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <StatTile icon={<Gift className="size-3.5" strokeWidth={2.3} />} label="Gifts given" value={String(stats.gifts)} note={stats.giftValueUsd > 0 ? `${formatDollars(stats.giftValueUsd)} in products` : stats.gifts > 0 ? "value not on file" : "none yet"} />
+              <StatTile icon={<Gift className="size-3.5" strokeWidth={2.3} />} label="Gifts given" value={String(stats.gifts)} note={stats.giftValueUsd > 0 ? `${formatDollars(stats.giftValueUsd)} in products (${GIFT_VALUE_LABEL}${card.giftValue.currentPrice ? "; older gifts at today's price" : ""})` : stats.gifts > 0 ? "value not on file" : "none yet"} />
               <StatTile
                 icon={<Clapperboard className="size-3.5" strokeWidth={2.3} />}
                 label="Content"
@@ -212,9 +216,9 @@ function CardBody({ card }: { card: CreatorCard }) {
                 value={stats.salesUsd > 0 ? formatDollars(stats.salesUsd) : "–"}
                 note={
                   card.fromLinks
-                    ? `${card.fromLinks.purchases} Amazon ${card.fromLinks.purchases === 1 ? "order" : "orders"} from our link${stats.giftValueUsd > 0 && stats.salesUsd > 0 ? `, ${(stats.salesUsd / stats.giftValueUsd).toFixed(1)}× the gift` : ""}`
-                    : stats.salesUsd > 0 && stats.giftValueUsd > 0
-                      ? `${(stats.salesUsd / stats.giftValueUsd).toFixed(1)}× the gift value`
+                    ? `${card.fromLinks.purchases} Amazon ${card.fromLinks.purchases === 1 ? "order" : "orders"} from our link${timesGiftText ? `, ${timesGiftText}` : ""}`
+                    : timesGiftText
+                      ? timesGiftText
                       : stats.salesUsd > 0
                         ? "from their content"
                         : "none logged yet"
@@ -282,7 +286,7 @@ function CardBody({ card }: { card: CreatorCard }) {
                           <span>
                             {gift.quantity > 1 ? `${gift.quantity} × ` : ""}
                             {gift.product}
-                            {gift.priceUsd !== null ? ` (${formatDollars(gift.priceUsd * gift.quantity)})` : ""}
+                            {gift.valueUsd !== null ? ` (${formatDollars(gift.valueUsd)})` : ""}
                           </span>
                           <span>· {gift.delivered ? "delivered" : gift.status.replace(/_/g, " ")}</span>
                           <span>· {formatDay(gift.at)}</span>
@@ -422,10 +426,11 @@ function MonthBars({ months }: { months: CreatorCard["months"] }) {
   const height = 120;
   const pad = 4;
   const max = Math.max(1, ...months.map((point) => Math.max(point.gifts, point.posts)));
-  const maxSales = Math.max(0, ...months.map((point) => point.salesUsd));
+  const salesOf = (point: (typeof months)[number]) => point.salesUsd + point.linkSalesUsd;
+  const maxSales = Math.max(0, ...months.map(salesOf));
   const slot = (width - pad * 2) / months.length;
   const bar = Math.min(18, slot * 0.3);
-  const nothing = months.every((point) => point.gifts === 0 && point.posts === 0);
+  const nothing = months.every((point) => point.gifts === 0 && point.posts === 0 && salesOf(point) === 0);
   if (nothing) return <p className="py-6 text-center text-sm text-muted-foreground">Nothing in the last six months.</p>;
   return (
     <div>
@@ -436,10 +441,10 @@ function MonthBars({ months }: { months: CreatorCard["months"] }) {
           const postH = Math.round((point.posts / max) * height);
           return (
             <g key={point.month}>
-              <title>{`${point.label}: ${point.gifts} gifts, ${point.posts} posts${point.reach ? `, ${point.reach.toLocaleString("en-US")} views` : ""}${point.salesUsd ? `, ${formatDollars(point.salesUsd)} sales` : ""}`}</title>
+              <title>{`${point.label}: ${point.gifts} gifts, ${point.posts} posts${point.reach ? `, ${point.reach.toLocaleString("en-US")} views` : ""}${point.linkSalesUsd ? `, ${formatDollars(point.linkSalesUsd)} sales from our Amazon link` : ""}${point.salesUsd ? `, ${formatDollars(point.salesUsd)} sales typed in` : ""}`}</title>
               <rect x={x - bar - 1} y={height - giftH} width={bar} height={giftH} rx={3} fill="#d97706" opacity={0.85} />
               <rect x={x + 1} y={height - postH} width={bar} height={postH} rx={3} fill="#16a34a" opacity={0.85} />
-              {maxSales > 0 && point.salesUsd > 0 ? <circle cx={x} cy={height - Math.round((point.salesUsd / maxSales) * (height - 10)) - 5} r={4} fill="var(--primary)" /> : null}
+              {maxSales > 0 && salesOf(point) > 0 ? <circle cx={x} cy={height - Math.round((salesOf(point) / maxSales) * (height - 10)) - 5} r={4} fill="var(--primary)" /> : null}
               <text x={x} y={height + 13} textAnchor="middle" fontSize="9" fill="#6b7280" className="dark:fill-muted-foreground">
                 {point.label}
               </text>

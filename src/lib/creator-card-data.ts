@@ -1,14 +1,15 @@
 import type { CollaborationType, CreatorStatus, GiftOrderStatus, Platform, Prisma } from "@prisma/client";
-import { attributionByCampaignCreator } from "@/lib/amazon-stats";
+import { attributionByCampaignCreator, attributionSalesRows } from "@/lib/amazon-stats";
 import type { BrandScope } from "@/lib/brand-scope";
 import type { MessageTarget } from "@/lib/channels";
-import { campaignNumbers, contentCount, contentRate, engagementRate, monthlySeries, rachnaVerdict, reachMultiple, reachPerPost, type CampaignNumbers, type CreatorStats, type MonthPoint, type Verdict } from "@/lib/creator-card";
+import { campaignNumbers, contentCount, contentRate, engagementRate, linkSalesByMonth, monthlySeries, rachnaVerdict, reachMultiple, reachPerPost, seriesMonthKeys, type CampaignNumbers, type CreatorStats, type MonthPoint, type Verdict } from "@/lib/creator-card";
 import { db } from "@/lib/db";
 import { DAY_MS, latestDate } from "@/lib/format";
 import { suggestedTemplate } from "@/lib/next-action";
 import { CLOSED_STATUSES } from "@/lib/pipeline";
 import { describeProduct } from "@/lib/product-list";
-import { giftItems, giftValueUsd } from "@/lib/gifts";
+import { type GiftValue, giftsValue, giftValueUsd } from "@/lib/gift-value";
+import { giftItems } from "@/lib/gifts";
 import { topFollowers } from "@/lib/profile-url";
 import { DELIVERED_STATUSES, GIFT_IN_PROGRESS_STATUSES, SEND_BLOCKED_STATUSES } from "@/lib/status";
 
@@ -35,7 +36,8 @@ export type CardPost = {
 type CardGift = {
   id: string;
   product: string;
-  priceUsd: number | null;
+  /** The whole gift at Amazon price (saved at approval; see gift-value.ts), or null when no item has a price. */
+  valueUsd: number | null;
   quantity: number;
   status: GiftOrderStatus;
   at: Date;
@@ -81,6 +83,8 @@ export type CreatorCard = {
   campaigns: CardCampaign[];
   months: MonthPoint[];
   message: CardMessageTarget | null;
+  /** Every gift added up by the one rule in gift-value.ts (Amazon price, not our cost). */
+  giftValue: GiftValue;
   /** What the creator's Amazon tracking links brought in, from imported Attribution reports; null when nothing is imported. */
   fromLinks: { clicks: number; detailPageViews: number; addToCarts: number; purchases: number; unitsSold: number; productSales: number } | null;
 };
@@ -135,7 +139,7 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
               shippedAt: true,
               deliveredAt: true,
               product: { select: { title: true, color: true, size: true, price: true } },
-              lines: { orderBy: { position: "asc" }, select: { quantity: true, approved: true, product: { select: { title: true, color: true, size: true, price: true } } } },
+              lines: { orderBy: { position: "asc" }, select: { quantity: true, approved: true, unitPriceUsd: true, product: { select: { title: true, color: true, size: true, price: true } } } },
             },
           },
           posts: {
@@ -173,8 +177,8 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
       return {
       id: gift.id,
       product: several ? items.map((item) => `${describeProduct(item.product)}${item.quantity > 1 ? ` × ${item.quantity}` : ""}`).join(", ") : describeProduct(gift.product),
-      priceUsd: several ? giftValueUsd(gift) : num(gift.product.price),
-      quantity: several ? 1 : gift.quantity,
+      valueUsd: giftValueUsd(gift),
+      quantity: several ? 1 : (items[0]?.quantity ?? gift.quantity),
       status: gift.status,
       at: gift.deliveredAt ?? gift.shippedAt ?? gift.createdAt,
       delivered: gift.deliveredAt !== null,
@@ -204,7 +208,11 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
   const open = row.campaigns.find((link) => !CLOSED_STATUSES.includes(link.status)) ?? null;
   // Campaign by campaign, Amazon Attribution's own count takes over from numbers logged by hand on that
   // campaign's posts, so nothing is counted twice and other campaigns keep their hand-logged numbers.
-  const byCampaign = await attributionByCampaignCreator({ ...scope.creators, influencerId: row.id });
+  const monthKeys = seriesMonthKeys(6, now);
+  const [byCampaign, linkRows] = await Promise.all([
+    attributionByCampaignCreator({ ...scope.creators, influencerId: row.id }),
+    attributionSalesRows({ ...scope.creators, influencerId: row.id }, new Date(`${monthKeys[0]}-01T00:00:00Z`)),
+  ]);
   const measuredTotals = [...byCampaign].filter(([, totals]) => totals.clicks > 0 || totals.purchases > 0 || totals.productSales > 0);
   const measured = new Map(measuredTotals);
   const fromLinks =
@@ -225,10 +233,12 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
   const gifts = campaigns.flatMap((link) => link.gifts);
   const posts = campaigns.flatMap((link) => link.posts);
   const handLogged = campaigns.filter((link) => !measured.has(link.id)).flatMap((link) => link.posts);
+  const handLoggedIds = new Set(handLogged.map((post) => post.id));
+  const giftValue = giftsValue(row.campaigns.flatMap((link) => link.giftOrders));
 
   const stats: CreatorStats = {
     gifts: gifts.length,
-    giftValueUsd: sum(gifts.map((gift) => (gift.priceUsd === null ? null : gift.priceUsd * gift.quantity))),
+    giftValueUsd: giftValue.usd ?? 0,
     posts: posts.length,
     delivered: campaigns.filter((link) => DELIVERED_STATUSES.has(link.status)).length,
     noContent: campaigns.filter((link) => link.status === "no_content").length,
@@ -277,11 +287,14 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
     figures: { content: contentCount(stats), contentRate: contentRate(stats), reachPerPost: reachPerPost(stats), reachMultiple: reachMultiple(stats), engagementRate: engagementRate(stats) },
     campaigns,
     months: monthlySeries(
-      [...gifts.map((gift) => ({ at: gift.at, kind: "gift" as const })), ...posts.map((post) => ({ at: post.at, kind: "post" as const, reach: post.views ?? 0, salesUsd: post.salesUsd ?? 0 }))],
+      // Sales typed on posts count only where Attribution does not measure the campaign; Attribution's own sales sit beside them.
+      [...gifts.map((gift) => ({ at: gift.at, kind: "gift" as const })), ...posts.map((post) => ({ at: post.at, kind: "post" as const, reach: post.views ?? 0, salesUsd: handLoggedIds.has(post.id) ? (post.salesUsd ?? 0) : 0 }))],
       6,
       now,
+      linkSalesByMonth(linkRows, monthKeys),
     ),
     message,
+    giftValue,
     fromLinks,
   };
 }

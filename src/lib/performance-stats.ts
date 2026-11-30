@@ -1,8 +1,10 @@
 import type { Prisma } from "@prisma/client";
+import { attributionTotals } from "@/lib/amazon-stats";
 import { inBatches } from "@/lib/batches";
 import { db } from "@/lib/db";
 import { DAY_MS, dayValueInZone, startOfMonthInZone, startOfWeekInZone, wholePercent } from "@/lib/format";
-import { monthsLater } from "@/lib/report-period";
+import { GIFT_VALUE_SELECT, type GiftValue, giftsValue, salesPerGiftDollar } from "@/lib/gift-value";
+import { fullMonthsInside, monthsLater } from "@/lib/report-period";
 import { TIDY_NOTE } from "@/lib/tidy-up-rules";
 
 /**
@@ -201,4 +203,83 @@ export async function bucketsFor(period: Range, campaign: Prisma.CampaignWhereIn
   // Two buckets of fourteen counts each at a time: the report page runs other figures alongside, so this keeps
   // the number of queries in flight well inside the connection pool (see src/lib/batches.ts).
   return inBatches(bucketRanges(period), 2, async (range) => ({ ...range, figures: await figuresFor(range, campaign) }));
+}
+
+/** A Business Report month (a plain date at midnight UTC) as "2026-10". */
+const plainMonthKey = (month: Date) => month.toISOString().slice(0, 7);
+
+/** The "Gifts and money" row of one brand for a period. Never mix two brands: call it once per brand. */
+export type MoneyFigures = {
+  /** Gifts sent in the period: shipped in it (or delivered in it when no ship date is on file). Cancelled ones left out. */
+  gifts: number;
+  /** Those gifts at Amazon price (gift-value.ts): not what they cost us. */
+  giftValue: GiftValue;
+  /** Campaign records (a creator in a campaign) with a gift sent in the period. */
+  creatorsGifted: number;
+  /** Agreed fees (approvedFee) of those creators, in whole dollars; null when none has a fee on file. */
+  paidFeesUsd: number | null;
+  /** Sales per dollar gifted, over only the gifted creators who have an Amazon tracking tag. */
+  tagged: { creators: number; giftUsd: number | null; salesUsd: number; perDollar: number | null };
+  /**
+   * The Business Report for the finished calendar months wholly inside the period: the brand's total Amazon sales
+   * in the months that have a report, and what creator links sold in those same months.
+   */
+  business: { months: string[]; missing: string[]; brandSalesUsd: number | null; linkSalesUsd: number; share: number | null };
+};
+
+/** A gift counts in the period it was sent: its ship date, or its delivery date when it has no ship date. */
+export function giftsSentWhere(range: Range): Prisma.GiftOrderWhereInput {
+  const at = { gte: range.from, lt: range.to };
+  return { status: { not: "cancelled" }, OR: [{ shippedAt: at }, { shippedAt: null, deliveredAt: at }] };
+}
+
+/** Link sales over brand sales, as a whole percent with one decimal; null without brand sales. */
+export function linkShareOfBrand(linkSalesUsd: number, brandSalesUsd: number | null): number | null {
+  if (brandSalesUsd === null || brandSalesUsd <= 0) return null;
+  return Math.round((linkSalesUsd / brandSalesUsd) * 1000) / 10;
+}
+
+/**
+ * One brand's money for a period. `campaign` must already hold the brand (and the viewer's scope);
+ * brandId picks that brand's Business Report rows, which are brand-wide.
+ */
+export async function moneyFor(range: Range, campaign: Prisma.CampaignWhereInput, brandId: string, now = new Date()): Promise<MoneyFigures> {
+  const scoped: Prisma.CampaignWhereInput = { AND: [campaign, { brandId }] };
+  // Only months that are over: a month still running has no Business Report yet, and is not "missing".
+  const months = fullMonthsInside(range).filter((month) => month.to <= now);
+  const [gifts, sales] = await Promise.all([
+    db.giftOrder.findMany({
+      where: { ...giftsSentWhere(range), campaignCreator: { campaign: scoped } },
+      select: { campaignCreatorId: true, ...GIFT_VALUE_SELECT, campaignCreator: { select: { approvedFee: true, attributionLinks: { select: { id: true }, take: 1 } } } },
+    }),
+    months.length > 0
+      ? db.productMonthlySales.groupBy({ by: ["month"], where: { brandId, month: { in: months.map((month) => new Date(`${month.key}-01T00:00:00Z`)) } }, _sum: { orderedProductSales: true } })
+      : Promise.resolve([]),
+  ]);
+
+  const creators = new Map<string, { fee: number | null; tagged: boolean }>();
+  for (const gift of gifts) creators.set(gift.campaignCreatorId, { fee: gift.campaignCreator.approvedFee, tagged: gift.campaignCreator.attributionLinks.length > 0 });
+  const fees = [...creators.values()].map((creator) => creator.fee).filter((fee): fee is number => fee !== null);
+  const taggedIds = [...creators].filter(([, creator]) => creator.tagged).map(([id]) => id);
+  const taggedGifts = giftsValue(gifts.filter((gift) => creators.get(gift.campaignCreatorId)?.tagged));
+
+  const reported = new Map(sales.map((row) => [plainMonthKey(row.month), Number(row._sum.orderedProductSales ?? 0)]));
+  const withReport = months.filter((month) => reported.has(month.key));
+  const [taggedSales, ...linkByMonth] = await Promise.all([
+    taggedIds.length > 0 ? attributionTotals({ id: { in: taggedIds } }, range) : Promise.resolve(null),
+    ...withReport.map((month) => attributionTotals({ campaign: scoped }, month)),
+  ]);
+  const cents = (value: number) => Math.round(value * 100) / 100;
+  const brandSalesUsd = withReport.length > 0 ? cents(withReport.reduce((sum, month) => sum + (reported.get(month.key) ?? 0), 0)) : null;
+  const linkSalesUsd = cents(linkByMonth.reduce((sum, totals) => sum + (totals?.productSales ?? 0), 0));
+  const taggedSalesUsd = taggedSales?.productSales ?? 0;
+
+  return {
+    gifts: gifts.length,
+    giftValue: giftsValue(gifts),
+    creatorsGifted: creators.size,
+    paidFeesUsd: fees.length > 0 ? fees.reduce((sum, fee) => sum + fee, 0) : null,
+    tagged: { creators: taggedIds.length, giftUsd: taggedGifts.usd, salesUsd: taggedSalesUsd, perDollar: taggedIds.length > 0 ? salesPerGiftDollar(taggedSalesUsd, taggedGifts.usd) : null },
+    business: { months: withReport.map((month) => month.key), missing: months.filter((month) => !reported.has(month.key)).map((month) => month.key), brandSalesUsd, linkSalesUsd, share: linkShareOfBrand(linkSalesUsd, brandSalesUsd) },
+  };
 }

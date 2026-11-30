@@ -1,5 +1,5 @@
 import type { CreatorStatus } from "@prisma/client";
-import { DAY_MS, formatDollars, plural, wholePercent } from "@/lib/format";
+import { DAY_MS, dayValueInZone, formatDollars, plural, wholePercent } from "@/lib/format";
 import type { StatusTone } from "@/lib/status";
 
 /**
@@ -212,18 +212,59 @@ export function campaignNumbers(amazon: { clicks: number; purchases: number; pro
   return { clicks, orders: null, salesUsd, source: logged ? "logged" : null };
 }
 
-export type MonthPoint ={ month: string; label: string; gifts: number; posts: number; reach: number; salesUsd: number };
+/**
+ * One month of the creator card's chart. salesUsd is what was logged by hand on posts (only for
+ * campaigns Amazon Attribution does not measure); linkSalesUsd is what Attribution counted for the
+ * creator's tracking links, by the month of Amazon's own report days. The two never overlap.
+ */
+export type MonthPoint = { month: string; label: string; gifts: number; posts: number; reach: number; salesUsd: number; linkSalesUsd: number };
 
-/** The last `months` months, oldest first, with each event counted in its month. */
-export function monthlySeries(events: { at: Date; kind: "gift" | "post"; reach?: number; salesUsd?: number }[], months = 6, now = new Date()): MonthPoint[] {
-  const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+/** "2026-11" -> "2026-08" for back = 3. Pure calendar arithmetic, no time zone involved. */
+function monthKeyBack(key: string, back: number): string {
+  const [year, month] = key.split("-").map(Number);
+  const index = year * 12 + (month - 1) - back;
+  return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
+}
+
+/** The calendar month an instant falls in on the team's clock (APP_TIME_ZONE), as "2026-11". */
+export const monthKeyInZone = (date: Date) => dayValueInZone(date).slice(0, 7);
+
+/**
+ * Amazon Attribution sales spread over calendar months. Report rows carry plain calendar days
+ * (midnight UTC); a row covering several days is shared out by the days that fall in each month.
+ */
+export function linkSalesByMonth(rows: readonly { periodStart: Date; periodEnd: Date; productSales: number }[], monthKeys: readonly string[]): Map<string, number> {
+  const sums = new Map<string, number>(monthKeys.map((key) => [key, 0]));
+  for (const row of rows) {
+    const days = Math.round((row.periodEnd.getTime() - row.periodStart.getTime()) / DAY_MS) + 1;
+    if (days <= 0) continue;
+    for (const key of monthKeys) {
+      const [year, month] = key.split("-").map(Number);
+      const first = Math.max(row.periodStart.getTime(), Date.UTC(year, month - 1, 1));
+      const last = Math.min(row.periodEnd.getTime(), Date.UTC(year, month, 1) - DAY_MS);
+      if (last < first) continue;
+      const inside = Math.round((last - first) / DAY_MS) + 1;
+      sums.set(key, (sums.get(key) ?? 0) + (row.productSales * inside) / days);
+    }
+  }
+  return new Map([...sums].map(([key, value]) => [key, Math.round(value * 100) / 100]));
+}
+
+/**
+ * The last `months` calendar months on the team's clock, oldest first, with each event counted in its
+ * month, and Attribution sales (from linkSalesByMonth) beside the sales logged by hand.
+ */
+export function monthlySeries(events: { at: Date; kind: "gift" | "post"; reach?: number; salesUsd?: number }[], months = 6, now = new Date(), linkSales?: ReadonlyMap<string, number>): MonthPoint[] {
+  const current = monthKeyInZone(now);
   const points: MonthPoint[] = [];
   for (let back = months - 1; back >= 0; back--) {
-    const date = new Date(now.getFullYear(), now.getMonth() - back, 1);
-    points.push({ month: monthKey(date), label: date.toLocaleString("en-US", { month: "short" }), gifts: 0, posts: 0, reach: 0, salesUsd: 0 });
+    const key = monthKeyBack(current, back);
+    const [year, month] = key.split("-").map(Number);
+    const label = new Date(Date.UTC(year, month - 1, 15)).toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+    points.push({ month: key, label, gifts: 0, posts: 0, reach: 0, salesUsd: 0, linkSalesUsd: linkSales?.get(key) ?? 0 });
   }
   for (const event of events) {
-    const key = monthKey(event.at);
+    const key = monthKeyInZone(event.at);
     const point = points.find((item) => item.month === key);
     if (!point) continue;
     if (event.kind === "gift") point.gifts += 1;
@@ -234,4 +275,10 @@ export function monthlySeries(events: { at: Date; kind: "gift" | "post"; reach?:
     }
   }
   return points;
+}
+
+/** The month keys monthlySeries shows, oldest first, for loading the Attribution rows they need. */
+export function seriesMonthKeys(months = 6, now = new Date()): string[] {
+  const current = monthKeyInZone(now);
+  return Array.from({ length: months }, (_, index) => monthKeyBack(current, months - 1 - index));
 }
