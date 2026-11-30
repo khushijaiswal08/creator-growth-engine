@@ -276,6 +276,17 @@ for (const [mine, theirs] of [
     assert.match(askedOther, new RegExp(mine === "ridhi" ? "\$7,771" : "\$8,882"), "a link naming the other brand still shows only the own brand");
     assert.doesNotMatch(askedOther, new RegExp(theirs === "ridhi" ? "\$7,771" : "\$8,882"), "and never the other brand's figures");
     assert.equal((await get(cookie, `/reports/performance/export?period=this-month&brand=${theirs}`)).status, 200);
+    // Waiting for content: with both brands' gifts shipped, the own creator is listed and the other brand's never is.
+    await db.giftOrder.updateMany({ where: { id: { in: [me.giftId, other.giftId] } }, data: { shippedAt: new Date(Date.now() - 2 * 86_400_000) } });
+    try {
+      const outreachPage = await (await get(cookie, "/reports/outreach")).text();
+      assert.match(outreachPage, /Waiting for content/);
+      assert.match(outreachPage, new RegExp(`${mine} creator`), "the waiting list shows the own brand's creator");
+      assert.doesNotMatch(outreachPage, new RegExp(`${theirs} creator`), "the waiting list never shows the other brand's creator");
+      assert.doesNotMatch(outreachPage, /1 Street|78701/, "the waiting list never shows an address");
+    } finally {
+      await db.giftOrder.updateMany({ where: { id: { in: [me.giftId, other.giftId] } }, data: { shippedAt: null } });
+    }
     const rankingPage = await (await get(cookie, "/influencers/ranking?period=this-quarter&sort=perDollar")).text();
     assert.doesNotMatch(rankingPage, new RegExp(`${theirs} creator`), "the ranking page never lists the other brand's creator");
     // The scheduler endpoint needs its secret, cookie or not.

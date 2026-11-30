@@ -147,3 +147,148 @@ export async function weeklyStats(campaign: Prisma.CampaignWhereInput, weeks = O
   const people = await inBatches(pairs, 2, ({ weekStart, weekEnd }) => personStats({ from: weekStart, to: weekEnd }, campaign));
   return pairs.map((pair, index) => ({ ...pair, people: people[index] }));
 }
+
+/** Where a creator's content-upload link stands, for the Waiting for content list. */
+export type UploadLinkState = "not sent" | "sent, not opened" | "opened, nothing sent" | "files received, no post link";
+
+export function uploadLinkState(creator: { uploadSentAt: Date | null; uploadOpenedAt: Date | null; files: number }): UploadLinkState {
+  if (creator.files > 0) return "files received, no post link";
+  if (creator.uploadOpenedAt) return "opened, nothing sent";
+  return creator.uploadSentAt ? "sent, not opened" : "not sent";
+}
+
+/** One creator who has the gift and has not posted yet. No address is ever read for this list. */
+export type WaitingRow = {
+  campaignCreatorId: string;
+  influencerId: string;
+  name: string;
+  campaignName: string;
+  ownerId: string | null;
+  /** True when the team already closed this creator as No content: still listed, since the gift went out and nothing came back. */
+  closedNoContent: boolean;
+  /** When the gift arrived (the latest delivered gift), or, when no delivery is confirmed, when it shipped. */
+  arrivedAt: Date;
+  deliveryConfirmed: boolean;
+  daysSince: number;
+  contentDueAt: Date | null;
+  overdue: boolean;
+  followUpsSent: number;
+  linkState: UploadLinkState;
+  /** The gifted product titles: approved or undecided items, or the one product of a gift with no item rows. */
+  products: string[];
+};
+
+type WaitingGift = {
+  shippedAt: Date | null;
+  deliveredAt: Date | null;
+  product: { title: string };
+  lines: { approved: boolean | null; product: { title: string } }[];
+};
+
+type WaitingSource = {
+  id: string;
+  status: string;
+  ownerId: string | null;
+  followUpsSent: number;
+  contentDueAt: Date | null;
+  uploadSentAt: Date | null;
+  uploadOpenedAt: Date | null;
+  influencer: { id: string; name: string };
+  campaign: { name: string };
+  giftOrders: WaitingGift[];
+  _count: { contentAssets: number };
+};
+
+/**
+ * The rows of the Waiting for content list from what the database returned, oldest arrival first.
+ * Gifts passed in are already the non-cancelled ones that shipped or arrived.
+ */
+export function waitingRows(creators: WaitingSource[], now = new Date()): WaitingRow[] {
+  const rows: WaitingRow[] = [];
+  for (const creator of creators) {
+    const delivered = creator.giftOrders.flatMap((gift) => (gift.deliveredAt ? [gift.deliveredAt] : []));
+    const shipped = creator.giftOrders.flatMap((gift) => (gift.shippedAt ? [gift.shippedAt] : []));
+    const latest = (dates: Date[]) => dates.reduce<Date | null>((best, date) => (!best || date > best ? date : best), null);
+    const arrivedAt = latest(delivered) ?? latest(shipped);
+    if (!arrivedAt) continue;
+    const products: string[] = [];
+    for (const gift of creator.giftOrders) {
+      const titles = gift.lines.length > 0 ? gift.lines.filter((line) => line.approved !== false).map((line) => line.product.title) : [gift.product.title];
+      for (const title of titles) if (!products.includes(title)) products.push(title);
+    }
+    rows.push({
+      campaignCreatorId: creator.id,
+      influencerId: creator.influencer.id,
+      name: creator.influencer.name,
+      campaignName: creator.campaign.name,
+      ownerId: creator.ownerId,
+      closedNoContent: creator.status === "no_content",
+      arrivedAt,
+      deliveryConfirmed: delivered.length > 0,
+      daysSince: Math.max(0, Math.floor((now.getTime() - arrivedAt.getTime()) / DAY_MS)),
+      contentDueAt: creator.contentDueAt,
+      overdue: creator.contentDueAt !== null && creator.contentDueAt < now,
+      followUpsSent: creator.followUpsSent,
+      linkState: uploadLinkState({ uploadSentAt: creator.uploadSentAt, uploadOpenedAt: creator.uploadOpenedAt, files: creator._count.contentAssets }),
+      products,
+    });
+  }
+  return rows.sort((a, b) => a.arrivedAt.getTime() - b.arrivedAt.getTime() || a.name.localeCompare(b.name));
+}
+
+/** Rows grouped by the person who owns them, people by name, and the unowned ones last. */
+export function waitingByPerson(rows: WaitingRow[], people: { id: string; name: string }[]): { ownerId: string | null; name: string; rows: WaitingRow[] }[] {
+  const groups = new Map<string | null, WaitingRow[]>();
+  for (const row of rows) {
+    const key = row.ownerId && people.some((person) => person.id === row.ownerId) ? row.ownerId : null;
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  const named = people
+    .filter((person) => groups.has(person.id))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((person) => ({ ownerId: person.id as string | null, name: person.name, rows: groups.get(person.id) ?? [] }));
+  const nobody = groups.get(null);
+  return nobody ? [...named, { ownerId: null, name: "Nobody owns these", rows: nobody }] : named;
+}
+
+/** How many creators the Waiting for content list shows at most. */
+export const WAITING_LIMIT = 300;
+
+/**
+ * Creators in these campaigns who were sent a gift (delivered, or shipped with no delivery confirmed yet)
+ * and have no post: the list each person chases. Reads names, dates and product titles only, never an address.
+ * Nothing here sends anything.
+ */
+export async function waitingForContent(campaign: Prisma.CampaignWhereInput, now = new Date()) {
+  const sentGift: Prisma.GiftOrderWhereInput = { status: { not: "cancelled" }, OR: [{ deliveredAt: { not: null } }, { shippedAt: { not: null } }] };
+  const creators = await db.campaignCreator.findMany({
+    where: { campaign, influencer: { archived: false }, posts: { none: {} }, giftOrders: { some: sentGift } },
+    take: WAITING_LIMIT,
+    orderBy: { updatedAt: "asc" },
+    select: {
+      id: true,
+      status: true,
+      ownerId: true,
+      followUpsSent: true,
+      contentDueAt: true,
+      uploadSentAt: true,
+      uploadOpenedAt: true,
+      influencer: { select: { id: true, name: true } },
+      campaign: { select: { name: true } },
+      giftOrders: {
+        where: sentGift,
+        select: {
+          shippedAt: true,
+          deliveredAt: true,
+          product: { select: { title: true } },
+          lines: { orderBy: { position: "asc" }, select: { approved: true, product: { select: { title: true } } } },
+        },
+      },
+      _count: { select: { contentAssets: true } },
+    },
+  });
+  const rows = waitingRows(creators, now);
+  const ownerIds = [...new Set(rows.flatMap((row) => (row.ownerId ? [row.ownerId] : [])))];
+  const people = ownerIds.length > 0 ? await db.user.findMany({ where: { id: { in: ownerIds } }, select: { id: true, name: true } }) : [];
+  return { groups: waitingByPerson(rows, people), total: rows.length, capped: creators.length >= WAITING_LIMIT };
+}

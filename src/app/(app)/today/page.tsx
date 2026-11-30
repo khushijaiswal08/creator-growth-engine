@@ -301,7 +301,9 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
         </Kpi>
         <Kpi icon={<Clapperboard className="size-[19px]" strokeWidth={2} />} tint="bg-success-soft text-success-text" label="Content rate" value={month.contentRate === null ? "–" : `${month.contentRate}%`}>
           {contentOverdue > 0 ? (
-            <span className="inline-flex h-6 items-center rounded-full bg-danger-soft px-2.5 text-xs font-extrabold text-danger-text">{contentOverdue} overdue</span>
+            <Link href="/reports/outreach#waiting" title="Who is waiting for content, by person" className="inline-flex h-6 items-center rounded-full bg-danger-soft px-2.5 text-xs font-extrabold text-danger-text hover:underline">
+              {contentOverdue} overdue
+            </Link>
           ) : month.contentRate !== null && monthBefore.contentRate !== null ? (
             <>
               <Delta value={month.contentRate - monthBefore.contentRate} unit=" pts" />

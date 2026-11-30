@@ -534,3 +534,48 @@ test("weekly email: changes against the week before, the Amazon line, and the re
   assert.equal(opened.from.getTime(), week.from.getTime());
   assert.equal(opened.to.getTime(), week.to.getTime());
 });
+
+test("waiting for content: oldest first, delivery or ship date, sent items only, grouped by person", async () => {
+  const { uploadLinkState, waitingByPerson, waitingRows } = await import("@/lib/outreach-stats");
+  assert.equal(uploadLinkState({ uploadSentAt: null, uploadOpenedAt: null, files: 0 }), "not sent");
+  assert.equal(uploadLinkState({ uploadSentAt: NOW, uploadOpenedAt: null, files: 0 }), "sent, not opened");
+  assert.equal(uploadLinkState({ uploadSentAt: NOW, uploadOpenedAt: NOW, files: 0 }), "opened, nothing sent");
+  assert.equal(uploadLinkState({ uploadSentAt: NOW, uploadOpenedAt: NOW, files: 2 }), "files received, no post link");
+
+  const daysAgo = (days: number) => new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000);
+  const base = { followUpsSent: 0, contentDueAt: null, uploadSentAt: null, uploadOpenedAt: null, campaign: { name: "Demo" }, _count: { contentAssets: 0 } };
+  const rows = waitingRows(
+    [
+      {
+        ...base,
+        id: "cc-new",
+        status: "content_expected",
+        ownerId: "u-yahika",
+        influencer: { id: "i-new", name: "Newer" },
+        contentDueAt: daysAgo(1),
+        giftOrders: [{ shippedAt: daysAgo(6), deliveredAt: daysAgo(3), product: { title: "Mirror line" }, lines: [{ approved: true, product: { title: "Cushion" } }, { approved: false, product: { title: "Not sent" } }, { approved: null, product: { title: "Runner" } }] }],
+      },
+      { ...base, id: "cc-old", status: "no_content", ownerId: "u-aditi", influencer: { id: "i-old", name: "Older" }, giftOrders: [{ shippedAt: daysAgo(40), deliveredAt: daysAgo(35), product: { title: "Quilt" }, lines: [] }] },
+      { ...base, id: "cc-ship", status: "product_shipped", ownerId: null, influencer: { id: "i-ship", name: "Shipped" }, giftOrders: [{ shippedAt: daysAgo(10), deliveredAt: null, product: { title: "Napkins" }, lines: [] }] },
+      { ...base, id: "cc-none", status: "agreed", ownerId: "u-aditi", influencer: { id: "i-none", name: "Nothing yet" }, giftOrders: [{ shippedAt: null, deliveredAt: null, product: { title: "x" }, lines: [] }] },
+    ],
+    NOW,
+  );
+  assert.deepEqual(rows.map((row) => row.name), ["Older", "Shipped", "Newer"], "oldest first; a gift neither shipped nor delivered is not waiting");
+  const newer = rows.find((row) => row.name === "Newer")!;
+  assert.deepEqual(newer.products, ["Cushion", "Runner"], "items not approved are left out; lines win over the gift's own product");
+  assert.equal(newer.daysSince, 3);
+  assert.equal(newer.deliveryConfirmed, true);
+  assert.equal(newer.overdue, true);
+  const shipped = rows.find((row) => row.name === "Shipped")!;
+  assert.equal(shipped.deliveryConfirmed, false);
+  assert.equal(shipped.daysSince, 10);
+  assert.equal(rows.find((row) => row.name === "Older")!.closedNoContent, true);
+
+  const groups = waitingByPerson(rows, [
+    { id: "u-yahika", name: "Yahika" },
+    { id: "u-aditi", name: "Aditi" },
+  ]);
+  assert.deepEqual(groups.map((group) => group.name), ["Aditi", "Yahika", "Nobody owns these"]);
+  assert.deepEqual(groups[2].rows.map((row) => row.name), ["Shipped"]);
+});
