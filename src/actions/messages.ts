@@ -74,6 +74,8 @@ export type MessageAllowed =
       productTypes: string[];
       /** The products of the type the dialog will preselect, fetched here so opening it costs one request, not two. */
       initialProducts: { type: string; items: MessageProduct[] } | null;
+      /** The product the creator chose (their latest gift), as the {product} words; null before they chose (30 Nov 2026). */
+      giftProduct: string | null;
     }
   | { ok: false; error: string };
 
@@ -97,7 +99,7 @@ export async function checkMessageAllowed(campaignCreatorId: string, initialType
   // The links are made here, after loadSendable has passed the suppression list, and in parallel with the reads:
   // the creator row already holds their current tokens, and the two links write different columns.
   const wantedType = typeof initialType === "string" && initialType.trim() ? initialType : null;
-  const [settings, amazonLink, types, selectionUrl, uploadUrl, wantedProducts] = await Promise.all([
+  const [settings, amazonLink, types, selectionUrl, uploadUrl, wantedProducts, gift] = await Promise.all([
     db.brandSettings.findUnique({ where: { brandId }, select: { creatorConnectionsUrl: true } }),
     // The newest live link, when a creator has more than one.
     db.attributionLink.findFirst({ where: { campaignCreatorId, archived: false }, orderBy: { createdAt: "desc" }, select: { url: true } }),
@@ -107,6 +109,8 @@ export async function checkMessageAllowed(campaignCreatorId: string, initialType
     // Only once there is content to send: before that, an upload link would mean nothing to the creator.
     UPLOAD_STAGES.has(sendable.creator.status) ? ensureUploadUrl(campaignCreatorId, now, sendable.creator) : null,
     wantedType ? productsOfType(sendable, wantedType) : null,
+    // Reminders and follow-ups after a gift name the product the creator chose, with no dropdown.
+    db.giftOrder.findFirst({ where: { campaignCreatorId, status: { not: "cancelled" } }, orderBy: { createdAt: "desc" }, select: { product: { select: { title: true, color: true } } } }),
   ]);
   const productTypes = types.map((row) => row.title).filter((title) => title.trim() !== "");
   return {
@@ -121,6 +125,7 @@ export async function checkMessageAllowed(campaignCreatorId: string, initialType
     productTypes,
     // Only for a type the dropdown offers, exactly as the dialog would preselect it.
     initialProducts: wantedType && wantedProducts && productTypes.includes(wantedType) ? { type: wantedType, items: wantedProducts } : null,
+    giftProduct: gift ? productPhrase(gift.product) || null : null,
   };
 }
 

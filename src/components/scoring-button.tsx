@@ -55,6 +55,12 @@ export function ScoringButton({ campaignId, unscored }: { campaignId: string; un
         ) : null}
         <p className="text-muted-foreground">AI scoring recommends only. It moves Discovered to Scored and never approves anyone. A run continues by itself if you leave the page.</p>
       </div>
+      {unscored === 0 && !running ? (
+        // Why the button is grey (30 Nov 2026: it looked broken): it only scores creators still marked Discovered.
+        <p className="rounded-md bg-surface-2 px-3 py-2 text-sm text-muted-foreground">
+          Nothing to score right now: every creator in this campaign has been scored already. When a discovery run brings in new creators, they appear here as Discovered and this button switches on.
+        </p>
+      ) : null}
 
       {progress ? (
         <p role="status" className="rounded-md border px-3 py-2">

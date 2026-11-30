@@ -177,12 +177,25 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
   const rachna = useRachna();
   const open = orders.find((order) => order.id === openId) ?? null;
 
+  // Parcels marked delivered on this screen show as Delivered at once (30 Nov 2026: the button took 5-6 seconds,
+  // waiting for the whole page to be rebuilt twice); the saving and the page refresh happen behind it.
+  const [deliveredNow, setDeliveredNow] = useState<Set<string>>(new Set());
+  const statusOf = (order: GiftRow): GiftOrderStatus => (deliveredNow.has(order.id) ? "delivered" : order.status);
+
   /** Marks a parcel delivered, then lets Rachna say what comes next (and cheer the campaign's first delivery). */
   function deliver(order: GiftRow) {
-    run("Marked delivered.", async () => {
-      await markDelivered(order.id);
-      if (order.firstDeliveryInCampaign) rachna?.milestone(`first-delivery:${order.campaign}`, MILESTONES.firstDelivery(order.campaign));
-      rachna?.nudge(order.campaignCreatorId, "content_expected", { arrivalDays: order.arrivalCheckDays });
+    setDeliveredNow((current) => new Set(current).add(order.id));
+    setNotice({ text: `${order.creator.name}: marked delivered.`, refused: false });
+    if (order.firstDeliveryInCampaign) rachna?.milestone(`first-delivery:${order.campaign}`, MILESTONES.firstDelivery(order.campaign));
+    rachna?.nudge(order.campaignCreatorId, "content_expected", { arrivalDays: order.arrivalCheckDays });
+    // The action's answer already carries the refreshed page: no second refresh.
+    markDelivered(order.id).catch(() => {
+      setDeliveredNow((current) => {
+        const next = new Set(current);
+        next.delete(order.id);
+        return next;
+      });
+      setNotice({ text: `${order.creator.name}: could not mark delivered. Try again.`, refused: true });
     });
   }
 
@@ -315,7 +328,7 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
                               {order.extraItems.length > 0 ? ` + ${order.extraItems.length} more` : ""}
                             </div>
                             <div className="mt-1.5 md:hidden">
-                              <Pill tone={GIFT_STATUS_TONES[order.status]}>{GIFT_STATUS_LABELS[order.status]}</Pill>
+                              <Pill tone={GIFT_STATUS_TONES[statusOf(order)]}>{GIFT_STATUS_LABELS[statusOf(order)]}</Pill>
                             </div>
                           </div>
                         </div>
@@ -332,7 +345,7 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
                         </div>
                       </td>
                       <td className="px-3 py-3.5 max-md:hidden">
-                        <Pill tone={GIFT_STATUS_TONES[order.status]}>{GIFT_STATUS_LABELS[order.status]}</Pill>
+                        <Pill tone={GIFT_STATUS_TONES[statusOf(order)]}>{GIFT_STATUS_LABELS[statusOf(order)]}</Pill>
                         {stamp ? <div className="mt-1 text-xs font-medium text-muted-foreground">{formatShortDay(stamp)}</div> : null}
                       </td>
                       <td className="px-3 py-3.5 whitespace-nowrap text-muted-foreground max-lg:hidden">{formatShortDay(order.createdAt)}</td>
@@ -369,7 +382,7 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
                           <Button size="sm" variant="action" onClick={(event) => { event.stopPropagation(); setOpenId(order.id); }}>
                             Review items
                           </Button>
-                        ) : DELIVERABLE.has(order.status) ? (
+                        ) : DELIVERABLE.has(statusOf(order)) ? (
                           <Button size="sm" variant="outline" disabled={pending} onClick={(event) => { event.stopPropagation(); deliver(order); }}>
                             Delivered
                           </Button>
@@ -392,7 +405,7 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
       {open ? (
         <aside
           aria-label="Order details"
-          className="card fixed inset-x-0 bottom-0 z-40 max-h-[90vh] overflow-y-auto rounded-b-none shadow-lg lg:sticky lg:top-[4.5rem] lg:inset-auto lg:z-auto lg:max-h-[calc(100vh-5.5rem)] lg:w-[380px] lg:shrink-0 lg:rounded-2xl lg:shadow-[var(--shadow-card)]"
+          className="card fixed inset-x-0 bottom-0 z-40 max-h-[90vh] overflow-y-auto rounded-b-none shadow-lg lg:sticky lg:top-[4.5rem] lg:inset-auto lg:z-auto lg:max-h-[calc(100vh-5.5rem)] lg:w-[460px] lg:shrink-0 lg:rounded-2xl lg:shadow-[var(--shadow-card)]"
         >
           <div className="flex items-center gap-3 border-b px-5 py-4">
             <Avatar name={open.creator.name} />
@@ -504,7 +517,7 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
             ) : null}
 
             <div className="flex flex-wrap gap-2 border-t pt-4">
-              {DELIVERABLE.has(open.status) ? (
+              {DELIVERABLE.has(statusOf(open)) ? (
                 <Button variant="outline" disabled={pending} onClick={() => deliver(open)}>
                   Mark delivered today
                 </Button>

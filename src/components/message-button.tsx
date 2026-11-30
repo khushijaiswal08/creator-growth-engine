@@ -207,8 +207,14 @@ function ComposerDialog({
     };
   }, [productType, target.campaignCreatorId, typeProducts?.type]);
   const productItems = typeProducts?.type === productType ? typeProducts.items : null;
-  const product =
-    productType === OTHER_PRODUCT ? otherText : (productItems?.find((item) => item.id === productId)?.phrase ?? "");
+  // The product dropdowns only when the template names a product ({product}) and the creator has not chosen one yet:
+  // the selection link and a first message need none, and reminders name the product the creator chose (30 Nov 2026).
+  const giftProduct = allowed?.ok ? allowed.giftProduct : null;
+  const needsProduct = Boolean(templates.find((t) => t.id === templateId)?.body.includes("{product}"));
+  const askProduct = needsProduct && !giftProduct;
+  const product = giftProduct
+    ? giftProduct
+    : productType === OTHER_PRODUCT ? otherText : (productItems?.find((item) => item.id === productId)?.phrase ?? "");
   // Manual edits to the message; cleared when a choice above changes.
   const [edited, setEdited] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
@@ -394,6 +400,7 @@ function ComposerDialog({
             ))}
           </NativeSelect>
         </div>
+        {askProduct ? (
         <div className="grid gap-1.5">
           <Label htmlFor="msg-product-type">Product type</Label>
           <NativeSelect
@@ -417,9 +424,10 @@ function ComposerDialog({
             <option value={OTHER_PRODUCT}>Other (type it)</option>
           </NativeSelect>
         </div>
+        ) : null}
       </div>
 
-      {productType === OTHER_PRODUCT ? (
+      {!askProduct ? null : productType === OTHER_PRODUCT ? (
         <div className="grid gap-1.5">
           <Label htmlFor="msg-product-other">Product, in your own words</Label>
           <Input
@@ -455,6 +463,12 @@ function ComposerDialog({
             ))}
           </NativeSelect>
         </div>
+      ) : null}
+
+      {needsProduct && giftProduct ? (
+        <p className="text-sm text-muted-foreground">
+          Product: <span className="font-semibold text-foreground">{giftProduct.replace(/^our /, "")}</span>, the one the creator chose.
+        </p>
       ) : null}
 
       <div className="grid gap-1.5">

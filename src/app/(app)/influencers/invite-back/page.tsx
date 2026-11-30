@@ -2,6 +2,7 @@ import { Trophy } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { InviteBackTable } from "@/components/invite-back-table";
+import { MessageComposer } from "@/components/message-button";
 import { PageHeader } from "@/components/panel";
 import { Button } from "@/components/ui/button";
 import { viewed } from "@/lib/brand-scope";
@@ -25,7 +26,8 @@ const OPEN_CAMPAIGN_ORDER = ["active", "draft", "paused"];
  * the creators; they join as Approved with a welcome-back message waiting.
  */
 export default async function InviteBackPage({ searchParams }: { searchParams: Promise<{ campaign?: string; show?: string }> }) {
-  const view = viewed(await requireUser());
+  const user = await requireUser();
+  const view = viewed(user);
   const params = await searchParams;
   const show: ShowKey = SHOW_KEYS.includes(params.show as ShowKey) ? (params.show as ShowKey) : "all";
 
@@ -39,7 +41,10 @@ export default async function InviteBackPage({ searchParams }: { searchParams: P
   ).sort((a, b) => OPEN_CAMPAIGN_ORDER.indexOf(a.status) - OPEN_CAMPAIGN_ORDER.indexOf(b.status));
   // The chosen campaign, else the newest active one.
   const campaign = campaigns.find((row) => row.id === params.campaign) ?? campaigns.find((row) => row.status === "active") ?? campaigns[0] ?? null;
-  const all = await inviteBackList(view, campaign);
+  const [all, templates] = await Promise.all([
+    inviteBackList(view, campaign),
+    db.template.findMany({ where: { archived: false }, orderBy: { name: "asc" }, select: { id: true, name: true, purpose: true, body: true } }),
+  ]);
   const rows = all.filter((row) => (show === "stars" ? row.grade === "star" : show === "ready" ? row.invitable && row.giftAgainFrom === null : true));
   const brands = new Set(campaigns.map((row) => row.brandId));
   const href = (overrides: Record<string, string | undefined>) => withQuery("/influencers/invite-back", { campaign: campaign?.id, show: show === "all" ? undefined : show, ...overrides });
@@ -97,7 +102,10 @@ export default async function InviteBackPage({ searchParams }: { searchParams: P
         </div>
       </div>
 
-      <InviteBackTable rows={rows} campaign={campaign ? { id: campaign.id, name: campaign.name } : null} />
+      {/* Message opens the same composer as everywhere else, right after inviting the creator (30 Nov 2026). */}
+      <MessageComposer templates={templates} senderName={user.name}>
+        <InviteBackTable rows={rows} campaign={campaign ? { id: campaign.id, name: campaign.name } : null} />
+      </MessageComposer>
     </>
   );
 }

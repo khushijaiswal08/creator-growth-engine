@@ -188,7 +188,9 @@ const delivered = (row: InviteBackRow) => {
   return `${row.content} ${noun}${row.content === 1 ? "" : "s"}`;
 };
 
-export type InviteResult = { ok: true; campaign: string; invited: number; skipped: { name: string; reason: string }[] } | { ok: false; error: string };
+export type InviteResult =
+  | { ok: true; campaign: string; invited: number; skipped: { name: string; reason: string }[]; links: { influencerId: string; campaignCreatorId: string }[] }
+  | { ok: false; error: string };
 
 /** A person's click: adds the chosen proven creators to an open campaign as Approved, ready for the welcome-back message. */
 export async function inviteBack(input: { campaignId: string; influencerIds: string[]; userId: string; scope: BrandScope }, now = new Date()): Promise<InviteResult> {
@@ -203,6 +205,7 @@ export async function inviteBack(input: { campaignId: string; influencerIds: str
   const list = new Map((await inviteBackList(input.scope, campaign, now)).map((row) => [row.id, row]));
   const skipped: { name: string; reason: string }[] = [];
   const created: string[] = [];
+  const links: { influencerId: string; campaignCreatorId: string }[] = [];
   for (const id of ids) {
     const row = list.get(id);
     // Not proven, archived, or outside this person's brand: said the same way, so nothing leaks.
@@ -231,6 +234,7 @@ export async function inviteBack(input: { campaignId: string; influencerIds: str
         return link;
       });
       created.push(link.id);
+      links.push({ influencerId: id, campaignCreatorId: link.id });
     } catch (error) {
       // Someone added them a moment ago.
       if (isUniqueViolation(error)) skipped.push({ name: row.name, reason: "already in this campaign" });
@@ -238,5 +242,5 @@ export async function inviteBack(input: { campaignId: string; influencerIds: str
     }
   }
   for (const id of created) await refreshNextAction(id, now);
-  return { ok: true, campaign: campaign.name, invited: created.length, skipped };
+  return { ok: true, campaign: campaign.name, invited: created.length, skipped, links };
 }

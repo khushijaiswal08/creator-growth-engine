@@ -193,21 +193,21 @@ export function GiftTrackingForm({
   return (
     <form action={action} className="grid gap-3">
       <input type="hidden" name="giftId" value={gift.id} />
-      {/* One field per row: the form sits in a narrow side drawer, so four columns left each box too small to read. */}
-      <div className="grid gap-3">
-        <label className="grid gap-1.5 text-sm font-medium">
+      {/* Two fields side by side where both fit, the long tracking number on its own full row (30 Nov 2026). */}
+      <div className="grid grid-cols-2 gap-3">
+        <label className="grid min-w-0 gap-1.5 text-sm font-medium">
           Amazon order number
           <Input name="orderNumber" defaultValue={gift.orderNumber ?? ""} />
         </label>
-        <label className="grid gap-1.5 text-sm font-medium">
+        <label className="grid min-w-0 gap-1.5 text-sm font-medium">
           Carrier
           <Input name="carrier" defaultValue={gift.carrier ?? ""} placeholder="UPS, USPS..." />
         </label>
-        <label className="grid gap-1.5 text-sm font-medium">
+        <label className="col-span-2 grid min-w-0 gap-1.5 text-sm font-medium">
           Tracking number
-          <Input name="trackingNumber" defaultValue={gift.trackingNumber ?? ""} />
+          <Input name="trackingNumber" defaultValue={gift.trackingNumber ?? ""} placeholder="e.g. 1Z999AA10123456784" />
         </label>
-        <label className="grid gap-1.5 text-sm font-medium">
+        <label className="grid min-w-0 gap-1.5 text-sm font-medium">
           Delivered on
           <Input name="deliveredAt" type="date" disabled={gift.delivered} />
         </label>

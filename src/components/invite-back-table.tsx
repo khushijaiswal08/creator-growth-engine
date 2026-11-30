@@ -1,11 +1,12 @@
 "use client";
 
 import { cn } from "cn";
-import { UserPlus } from "lucide-react";
+import { MessageCircle, UserPlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { inviteBackToCampaign } from "@/actions/invite-back";
 import { Avatar } from "@/components/avatar";
+import { useOpenComposer } from "@/components/message-button";
 import { CreatorName } from "@/components/creator-card";
 import { NoticeText, type Notice } from "@/components/notice-text";
 import { ProfileLinks } from "@/components/profile-links";
@@ -27,6 +28,25 @@ export function InviteBackTable({ rows, campaign }: { rows: InviteBackRow[]; cam
   const [notice, setNotice] = useState<Notice | null>(null);
   const open = rows.filter((row) => row.invitable);
   const chosen = open.filter((row) => selected.has(row.id));
+  const openComposer = useOpenComposer();
+
+  /** One creator: invite them to the campaign, then open the message box for them straight away. */
+  function inviteAndMessage(row: InviteBackRow) {
+    if (!campaign) return;
+    startTransition(async () => {
+      try {
+        const result = await inviteBackToCampaign(campaign.id, [row.id]);
+        if (!result.ok) return setNotice({ text: result.error, refused: true });
+        const link = result.links[0];
+        if (!link) return setNotice({ text: result.skipped.map((entry) => `${entry.name}: ${entry.reason}.`).join(" ") || "Not invited.", refused: true });
+        setNotice({ text: `${row.name} invited to ${result.campaign}. Write the message and send it.`, refused: false });
+        openComposer?.({ campaignCreatorId: link.campaignCreatorId, influencerName: row.name, status: "approved", profiles: row.profiles, blockedReason: null });
+        router.refresh();
+      } catch {
+        setNotice({ text: "The invite did not go through. Try again in a minute.", refused: true });
+      }
+    });
+  }
 
   function invite() {
     if (!campaign || chosen.length === 0) return;
@@ -148,6 +168,14 @@ export function InviteBackTable({ rows, campaign }: { rows: InviteBackRow[]; cam
                       ) : (
                         <span className="font-semibold text-success-text">Ready</span>
                       )}
+                      {can && campaign ? (
+                        <div className="mt-1.5">
+                          <Button size="xs" variant="action" disabled={pending || !openComposer} onClick={() => inviteAndMessage(row)} title={`Invites ${row.name} to ${campaign.name} and opens the message`}>
+                            <MessageCircle className="size-3.5" />
+                            Message
+                          </Button>
+                        </div>
+                      ) : null}
                     </td>
                   </tr>
                 );

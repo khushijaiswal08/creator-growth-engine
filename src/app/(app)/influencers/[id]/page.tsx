@@ -477,6 +477,19 @@ export default async function InfluencerPage({
                     </ol>
                   )}
                 </section>
+
+                {/* Full width under the timeline, where its boxes have room (30 Nov 2026: too cramped in the side column). */}
+                {active ? (
+                  <AttributionLinkCard
+                    campaignCreatorId={active.id}
+                    campaignName={active.campaign.name}
+                    suggestedName={suggestedAdGroupName(influencer.profiles[0]?.platform ?? null, influencer.profiles[0]?.handle ?? null, active.id)}
+                    links={active.attributionLinks.map((link) => {
+                      const totals = linkStats.get(link.id) ?? { clicks: 0, purchases: 0, sales: 0 };
+                      return { id: link.id, url: link.url, adGroupName: link.adGroupName, landing: link.asin ? `Product page ${link.asin}` : "Amazon page", ...totals, conversion: conversionRate(totals) };
+                    })}
+                  />
+                ) : null}
               </div>
 
               <aside className="grid content-start gap-5">
@@ -501,18 +514,6 @@ export default async function InfluencerPage({
                       <EnterGiftButton campaignCreatorId={active.id} campaignName={active.campaign.name} />
                     </div>
                   </section>
-                ) : null}
-
-                {active ? (
-                  <AttributionLinkCard
-                    campaignCreatorId={active.id}
-                    campaignName={active.campaign.name}
-                    suggestedName={suggestedAdGroupName(influencer.profiles[0]?.platform ?? null, influencer.profiles[0]?.handle ?? null, active.id)}
-                    links={active.attributionLinks.map((link) => {
-                      const totals = linkStats.get(link.id) ?? { clicks: 0, purchases: 0, sales: 0 };
-                      return { id: link.id, url: link.url, adGroupName: link.adGroupName, landing: link.asin ? `Product page ${link.asin}` : "Amazon page", ...totals, conversion: conversionRate(totals) };
-                    })}
-                  />
                 ) : null}
 
                 <section className="card p-5">

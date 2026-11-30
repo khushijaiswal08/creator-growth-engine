@@ -134,14 +134,18 @@ export function AttributionLinkCard({ campaignCreatorId, campaignName, suggested
             </li>
             <li>Point it at the product page, copy its tag and paste it here.</li>
           </ol>
-          <div className="grid gap-1.5">
-            <Label htmlFor={`aa-url-${campaignCreatorId}`}>Tag from Amazon Attribution</Label>
-            <Input id={`aa-url-${campaignCreatorId}`} placeholder="https://www.amazon.com/dp/...?maas=...&ref_=aa_maas&tag=maas" value={url} onChange={(event) => setUrl(event.target.value)} disabled={pending} />
+          {/* Side by side on a wide screen (the card sits under the timeline since 30 Nov 2026). */}
+          <div className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor={`aa-url-${campaignCreatorId}`}>Tag from Amazon Attribution</Label>
+              <Input id={`aa-url-${campaignCreatorId}`} placeholder="https://www.amazon.com/dp/...?maas=...&ref_=aa_maas&tag=maas" value={url} onChange={(event) => setUrl(event.target.value)} disabled={pending} />
+            </div>
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor={`aa-group-${campaignCreatorId}`}>Ad group name, as in Amazon</Label>
+              <Input id={`aa-group-${campaignCreatorId}`} value={adGroup} onChange={(event) => setAdGroup(event.target.value)} disabled={pending} />
+            </div>
           </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor={`aa-group-${campaignCreatorId}`}>Ad group name, as in Amazon</Label>
-            <Input id={`aa-group-${campaignCreatorId}`} value={adGroup} onChange={(event) => setAdGroup(event.target.value)} disabled={pending} />
-          </div>
+          {!url.trim() || !adGroup.trim() ? <p className="text-xs text-muted-foreground">Save link switches on once both boxes are filled.</p> : null}
           {errorLine}
           <div className="flex gap-2">
             <Button size="sm" disabled={pending || !url.trim() || !adGroup.trim()} onClick={() => run(() => saveAttributionLink(campaignCreatorId, url, adGroup), () => { setUrl(""); setAdding(false); })}>
