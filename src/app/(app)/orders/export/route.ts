@@ -3,6 +3,7 @@ import { allowed } from "@/lib/brand-scope";
 import { BRANDS, isBrandId } from "@/lib/brands";
 import { csvLine, csvResponse } from "@/lib/csv-out";
 import { db } from "@/lib/db";
+import { SENT_LINES } from "@/lib/gift-flow";
 import { isoDay } from "@/lib/format";
 import { amazonPhoneNumber, giftReference } from "@/lib/gifts";
 import { countryCode } from "@/lib/mcf";
@@ -51,7 +52,8 @@ export async function GET(request: Request) {
     await db.giftOrder.findMany({
       where: { status: "approved", campaignCreator: { campaign: { brandId: asked } } },
       orderBy: { createdAt: "asc" },
-      include: { product: { select: { sku: true } }, lines: { orderBy: { position: "asc" }, select: { quantity: true, product: { select: { sku: true } } } } },
+      // Only the items a person approved.
+      include: { product: { select: { sku: true } }, lines: { where: SENT_LINES, orderBy: { position: "asc" }, select: { quantity: true, product: { select: { sku: true } } } } },
     })
   ).map(openAddress);
 

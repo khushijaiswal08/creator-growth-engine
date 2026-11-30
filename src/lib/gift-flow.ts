@@ -1,8 +1,72 @@
+import type { Prisma } from "@prisma/client";
 import { logActivity } from "@/lib/activity";
 import { refreshNextAction } from "@/lib/automation";
 import { db } from "@/lib/db";
 import { DAY_MS, isoDay } from "@/lib/format";
 import { statusChangeText } from "@/lib/status";
+
+/** The items that go out: approved ones, and the lines of gifts approved before items were decided one by one (null). */
+export const SENT_LINES: Prisma.GiftOrderLineWhereInput = { OR: [{ approved: true }, { approved: null }] };
+
+/**
+ * A person approves a gift item by item (28 Nov 2026: no automatic rules). Every item gets Approve or
+ * Don't approve; at least one must be approved (otherwise the gift is cancelled instead). The gift moves
+ * to "approved" with the first approved item as its main product, and only approved items ever go to
+ * the ERP or Amazon. A gift from before 19 Nov 2026 has no item rows: its one product counts as one item.
+ */
+export async function decideGiftItems(
+  giftId: string,
+  decisions: Record<string, boolean>,
+  userId: string,
+  now = new Date(),
+): Promise<{ ok: true; approved: number; rejected: number } | { ok: false; error: string }> {
+  const gift = await db.giftOrder.findUnique({
+    where: { id: giftId },
+    select: {
+      id: true,
+      status: true,
+      productId: true,
+      quantity: true,
+      product: { select: { title: true, sku: true } },
+      campaignCreator: { select: { id: true, influencerId: true } },
+      lines: { orderBy: { position: "asc" }, select: { id: true, productId: true, quantity: true, product: { select: { title: true, sku: true } } } },
+    },
+  });
+  if (!gift || gift.status !== "needs_approval") return { ok: false, error: "This gift is no longer waiting for approval. Refresh the page." };
+  const legacy = gift.lines.length === 0;
+  const items = legacy ? [{ id: gift.id, productId: gift.productId, quantity: gift.quantity, product: gift.product }] : gift.lines;
+  if (items.some((item) => typeof decisions[item.id] !== "boolean")) return { ok: false, error: "Choose Approve or Don't approve for every item." };
+  const yes = items.filter((item) => decisions[item.id]);
+  const no = items.filter((item) => !decisions[item.id]);
+  if (yes.length === 0) return { ok: false, error: "No item is approved. If none of it should go, cancel the gift instead." };
+  const describe = (list: typeof items) => list.map((item) => `${item.product.title} (SKU ${item.product.sku})${item.quantity > 1 ? ` x${item.quantity}` : ""}`).join(", ");
+
+  const done = await db.$transaction(async (tx) => {
+    // Written only if nobody decided this gift meanwhile.
+    const written = await tx.giftOrder.updateMany({
+      where: { id: gift.id, status: "needs_approval" },
+      data: { status: "approved", approvedById: userId, approvedAt: now, productId: yes[0].productId, quantity: yes[0].quantity },
+    });
+    if (written.count === 0) return false;
+    if (legacy) {
+      await tx.giftOrderLine.create({ data: { giftOrderId: gift.id, productId: gift.productId, quantity: gift.quantity, position: 0, approved: true, decidedById: userId, decidedAt: now } });
+    } else {
+      await tx.giftOrderLine.updateMany({ where: { id: { in: yes.map((item) => item.id) } }, data: { approved: true, decidedById: userId, decidedAt: now } });
+      if (no.length > 0) await tx.giftOrderLine.updateMany({ where: { id: { in: no.map((item) => item.id) } }, data: { approved: false, decidedById: userId, decidedAt: now } });
+    }
+    await logActivity(tx, {
+      userId,
+      kind: "note",
+      campaignCreatorId: gift.campaignCreator.id,
+      influencerId: gift.campaignCreator.influencerId,
+      body: `Gift order approved item by item. Approved: ${describe(yes)}.${no.length > 0 ? ` Not approved: ${describe(no)}.` : ""}`,
+    });
+    return true;
+  });
+  if (!done) return { ok: false, error: "This gift was decided by someone else just now. Refresh the page." };
+  await refreshNextAction(gift.campaignCreator.id, now);
+  return { ok: true, approved: yes.length, rejected: no.length };
+}
 
 export async function loadGift(id: string) {
   return db.giftOrder.findUnique({

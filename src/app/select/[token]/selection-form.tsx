@@ -1,8 +1,8 @@
 "use client";
 
 import { ZoomIn } from "lucide-react";
-import { useMemo, useState } from "react";
-import { submitSelection } from "@/actions/selection";
+import { useMemo, useRef, useState } from "react";
+import { lookupZip, submitSelection } from "@/actions/selection";
 import { FormError } from "@/components/form-error";
 import { NativeSelect } from "@/components/native-select";
 import { PhotoViewer } from "@/components/photo-viewer";
@@ -86,6 +86,27 @@ export function SelectionForm({
   const [search, setSearch] = useState("");
   // US addresses pick the state from a list, so it is always a valid two-letter code.
   const [country, setCountry] = useState("United States");
+  // A US ZIP code fills in the city and state (28 Nov 2026); the creator can still change them.
+  const [city, setCity] = useState("");
+  const [usState, setUsState] = useState("");
+  const [zipNote, setZipNote] = useState<string | null>(null);
+  const lastZip = useRef("");
+  function fillFromZip(value: string) {
+    // Only for US addresses: elsewhere a five-digit postcode is not a US ZIP.
+    const five = inUs && /^\d{5}$/.test(value.trim()) ? value.trim() : null;
+    if (!five || five === lastZip.current) return;
+    lastZip.current = five;
+    setZipNote("Looking up your city...");
+    lookupZip(five)
+      .then((found) => {
+        if (lastZip.current !== five) return;
+        if (!found) return setZipNote(null);
+        setCity(found.city);
+        setUsState(found.state);
+        setZipNote(`Filled in: ${found.city}, ${found.state}. Change it if it is not right.`);
+      })
+      .catch(() => setZipNote(null));
+  }
   const inUs = [
     "united states",
     "usa",
@@ -486,6 +507,20 @@ export function SelectionForm({
           />
         </div>
         <div className="grid gap-1.5">
+          <Label htmlFor="email">Email</Label>
+          <Input
+            id="email"
+            name="email"
+            type="email"
+            required
+            maxLength={200}
+            autoComplete="email"
+            inputMode="email"
+            placeholder="you@example.com"
+          />
+          <p className="text-xs text-muted-foreground">We&apos;ll email you when your gift arrives.</p>
+        </div>
+        <div className="grid gap-1.5">
           <Label htmlFor="address1">Address</Label>
           <Input
             id="address1"
@@ -506,6 +541,19 @@ export function SelectionForm({
         </div>
         <div className="grid gap-3 sm:grid-cols-3">
           <div className="grid gap-1.5">
+            <Label htmlFor="postalCode">ZIP code</Label>
+            <Input
+              id="postalCode"
+              name="postalCode"
+              required
+              maxLength={20}
+              autoComplete="postal-code"
+              inputMode={inUs ? "numeric" : undefined}
+              onChange={(event) => fillFromZip(event.target.value)}
+            />
+            {zipNote ? <p className="text-xs text-muted-foreground">{zipNote}</p> : null}
+          </div>
+          <div className="grid gap-1.5">
             <Label htmlFor="city">City</Label>
             <Input
               id="city"
@@ -513,6 +561,8 @@ export function SelectionForm({
               required
               maxLength={80}
               autoComplete="address-level2"
+              value={city}
+              onChange={(event) => setCity(event.target.value)}
             />
           </div>
           <div className="grid gap-1.5">
@@ -522,7 +572,8 @@ export function SelectionForm({
                 id="state"
                 name="state"
                 required
-                defaultValue=""
+                value={usState}
+                onChange={(event) => setUsState(event.target.value)}
                 autoComplete="address-level1"
               >
                 <option value="">Choose</option>
@@ -541,16 +592,6 @@ export function SelectionForm({
                 autoComplete="address-level1"
               />
             )}
-          </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="postalCode">ZIP code</Label>
-            <Input
-              id="postalCode"
-              name="postalCode"
-              required
-              maxLength={20}
-              autoComplete="postal-code"
-            />
           </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">

@@ -265,7 +265,7 @@ for (const [mine, theirs] of [
 
     // Forged Server Actions against the other brand's records change nothing.
     const ids = actionIds();
-    for (const name of ["updateCreatorStatus", "decideGift", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction"]) {
+    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction"]) {
       assert.ok(ids.has(name), `action id for ${name} found in the build`);
     }
     const before = {
@@ -295,6 +295,8 @@ for (const [mine, theirs] of [
     await callAction(cookie, ids.get("reviewContent")!, [other.assetId, "approve", ""]);
     await callAction(cookie, ids.get("archiveContent")!, [other.assetId]);
     await callAction(cookie, ids.get("decideGift")!, [other.giftId, "cancel"]);
+    // Approving the other brand's gift item by item (its gift id is the item key of a gift with no item rows).
+    await callAction(cookie, ids.get("approveGiftItems")!, [other.giftId, { [other.giftId]: true }]);
     await callAction(cookie, ids.get("markDelivered")!, [other.giftId]);
     await callAction(cookie, ids.get("setInfluencerArchived")!, [other.influencerId, true]);
     // Creator-supplied numbers and a refresh of public numbers aimed at the other brand's profile.

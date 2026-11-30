@@ -619,9 +619,11 @@ test("the daily run schedules follow-ups, closes silent creators and leaves ever
   assert.deepEqual([again.followUpsDue, again.closedNoReply, again.nextActionsUpdated], [0, 0, 0]);
 });
 
-test("a creator can choose only what the campaign offers, and only in-rule orders are approved automatically", async () => {
+test("a creator can choose only what the campaign offers, and every gift waits for a person to approve it", async () => {
   const { recordSelection } = await import("@/lib/selection-flow");
-  const { campaign } = await makeUserAndCampaign("selection", ["home decor"]);
+  const { decideGiftItems } = await import("@/lib/gift-flow");
+  const { user, campaign } = await makeUserAndCampaign("selection", ["home decor"]);
+  const email = "creator@example.com";
 
   // Each has an Amazon link, so each one that is refused is refused for its own reason.
   const amazonUrl = "https://www.amazon.com/dp/B0TESTTEST";
@@ -639,56 +641,67 @@ test("a creator can choose only what the campaign offers, and only in-rule order
 
   // Unknown token, sold out, another brand's product, a product that is switched off, one that is
   // no longer live on Amazon and one with no link or photo to look at are all refused.
-  assert.equal((await recordSelection("no-such-token", inStock.id, address)).ok, false);
+  assert.equal((await recordSelection("no-such-token", inStock.id, address, email)).ok, false);
   for (const product of [soldOut, otherBrand, notGiftable, notLive, nothingToShow]) {
-    const refused = await recordSelection("token-us", product.id, address);
+    const refused = await recordSelection("token-us", product.id, address, email);
     assert.equal(refused.ok, false, `${product.sku} must not be selectable`);
   }
   assert.equal(await db.giftOrder.count(), 0);
 
-  // A US address with an in-stock product is approved without a person.
-  const ok = await recordSelection("token-us", inStock.id, address);
-  assert.equal(ok.ok && ok.approved, true);
-  const order = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: us.id }, include: { approvedBy: true } });
-  assert.equal(order.status, "approved");
+  // A US address with an in-stock product is recorded, but nothing is approved without a person (no automatic rules).
+  const ok = await recordSelection("token-us", inStock.id, address, email);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.ok && ok.approved, false);
+  const order = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: us.id }, include: { lines: true } });
+  assert.equal(order.status, "needs_approval");
   assert.equal(order.country, "United States");
-  assert.equal(order.approvedBy?.isSystem, true, "approved by the Automation account, and recorded as such");
+  assert.deepEqual([order.approvalNote, order.approvedById, order.approvedAt], [null, null, null]);
+  assert.equal(order.contactEmail, email);
   const usNow = await readCreator(us.id);
   assert.equal(usNow.status, "address_collected");
-  assert.equal(usNow.nextAction, "Place the Amazon order");
+  assert.equal(usNow.nextAction, "Approve the gift order");
   assert.equal(usNow.selectionToken, null, "the link is spent once a choice is in");
   assert.ok(usNow.selectionUsedAt);
   assert.ok(order.address1.startsWith("enc:v1:"), "the address is stored encrypted");
   assert.ok(order.shipName.startsWith("enc:v1:"));
-  const ruleNote = await db.activity.findFirst({ where: { campaignCreatorId: us.id, kind: "note" }, orderBy: { createdAt: "desc" } });
-  assert.match(ruleNote?.body ?? "", /Approved under the rules: .*config\/gift-rules\.json/);
+  const waitingNote = await db.activity.findFirst({ where: { campaignCreatorId: us.id, kind: "note" }, orderBy: { createdAt: "desc" } });
+  assert.equal(waitingNote?.body, "Gift order waiting for a person to approve its item in Gifts.");
+
+  // A person approves it item by item; then it is approved in their name and the Amazon order is next.
+  assert.deepEqual(await decideGiftItems(order.id, { [order.lines[0].id]: true }, user.id), { ok: true, approved: 1, rejected: 0 });
+  const approvedOrder = await db.giftOrder.findUniqueOrThrow({ where: { id: order.id }, include: { approvedBy: true } });
+  assert.equal(approvedOrder.status, "approved");
+  assert.equal(approvedOrder.approvedById, user.id);
+  assert.equal(approvedOrder.approvedBy?.isSystem, false, "approved by a person, never the Automation account");
+  assert.equal((await readCreator(us.id)).nextAction, "Place the Amazon order");
 
   // The link works once.
-  assert.equal((await recordSelection("token-us", inStock.id, address)).ok, false);
+  assert.equal((await recordSelection("token-us", inStock.id, address, email)).ok, false);
 
-  // Outside the US: recorded, but waits for a person.
+  // Outside the US: recorded, and waits for a person like every other gift.
   const abroad = await withToken("sel_abroad", "token-abroad");
-  const foreign = await recordSelection("token-abroad", inStock.id, { ...address, country: "Canada" });
+  const foreign = await recordSelection("token-abroad", inStock.id, { ...address, country: "Canada" }, "abroad@example.com");
   assert.equal(foreign.ok && foreign.approved, false);
   const foreignOrder = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: abroad.id } });
   assert.equal(foreignOrder.status, "needs_approval");
-  assert.match(foreignOrder.approvalNote ?? "", /not in the allowed list/);
+  assert.equal(foreignOrder.approvalNote, null, "no rule reasons any more");
   assert.equal((await readCreator(abroad.id)).nextAction, "Approve the gift order");
 
   // A paid collaboration with no approved fee also waits for a person.
   const paid = await withToken("sel_paid", "token-paid", { collaborationType: "paid", requestedFee: 300 });
-  const paidResult = await recordSelection("token-paid", inStock.id, address);
+  const paidResult = await recordSelection("token-paid", inStock.id, address, "paid@example.com");
   assert.equal(paidResult.ok && paidResult.approved, false);
-  assert.match((await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: paid.id } })).approvalNote ?? "", /no approved fee/);
+  const paidOrder = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: paid.id } });
+  assert.deepEqual([paidOrder.status, paidOrder.approvalNote], ["needs_approval", null]);
 
   // A blacklisted creator's link is dead.
   await withToken("sel_blocked", "token-blocked", { status: "blacklisted" });
-  assert.equal((await recordSelection("token-blocked", inStock.id, address)).ok, false);
+  assert.equal((await recordSelection("token-blocked", inStock.id, address, email)).ok, false);
 });
 
 test("the content clock starts at delivery, and tracking moves the creator forward only", async () => {
   const { recordSelection } = await import("@/lib/selection-flow");
-  const { applyTracking } = await import("@/lib/gift-flow");
+  const { applyTracking, decideGiftItems } = await import("@/lib/gift-flow");
   const { runAutomations } = await import("@/lib/automation");
   const { user, campaign } = await makeUserAndCampaign("delivery", ["home decor"]);
 
@@ -696,8 +709,10 @@ test("the content clock starts at delivery, and tracking moves the creator forwa
     data: { brandId: "test", sku: "D-1", title: "Runner", stock: 3, amazonUrl: "https://www.amazon.com/dp/B0TESTTEST" },
   });
   const creator = await makeCreatorWithLink(campaign.id, "delivery_one", "token-delivery");
-  await recordSelection("token-delivery", product.id, usAddress({ shipName: "Sam Example", address1: "2 Oak Ave", city: "Reno", state: "NV", postalCode: "89501" }));
-  const gift = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: creator.id } });
+  await recordSelection("token-delivery", product.id, usAddress({ shipName: "Sam Example", address1: "2 Oak Ave", city: "Reno", state: "NV", postalCode: "89501" }), "sam@example.com");
+  const gift = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: creator.id }, include: { lines: true } });
+  // Every gift waits for a person now: approve its one item before it can be ordered.
+  assert.equal((await decideGiftItems(gift.id, { [gift.lines[0].id]: true }, user.id)).ok, true);
   const read = () => readCreator(creator.id);
 
   await applyTracking(gift.id, { orderNumber: "S01-1111111-2222222" }, user.id);
@@ -904,10 +919,10 @@ test("Amazon's listing report: only what can be shipped becomes a product, and n
   await makeCreatorWithLink(campaign.id, "catalogue_one", "token-catalogue");
   const address = usAddress({ shipName: "Ana Example", address1: "3 Elm St", city: "Boise", state: "ID", postalCode: "83702" });
   for (const sku of ["PLR-1", "CPC-NEW", "CPC-GONE", "CPC-OLD-OFF"]) {
-    const refused = await recordSelection("token-catalogue", (await product(sku)).id, address);
+    const refused = await recordSelection("token-catalogue", (await product(sku)).id, address, "ana@example.com");
     assert.equal(refused.ok, false, `${sku} must not be selectable`);
   }
-  assert.equal((await recordSelection("token-catalogue", t1.id, address)).ok, true);
+  assert.equal((await recordSelection("token-catalogue", t1.id, address, "ana@example.com")).ok, true);
 
   // An Amazon inventory file refreshes stock and price, keeps what it does not mention, and adds nothing unknown.
   const stockFile = [
@@ -1229,19 +1244,19 @@ test("a selection link is random, lasts 14 days, works once, and is replaced whe
 
   // Expired: refused, and reissuing gives a different token.
   await db.campaignCreator.update({ where: { id: fresh.id }, data: { selectionExpiresAt: new Date(Date.now() - 1000) } });
-  assert.equal((await recordSelection(issued.selectionToken!, product.id, address)).ok, false);
+  assert.equal((await recordSelection(issued.selectionToken!, product.id, address, "lena@example.com")).ok, false);
   assert.equal(await db.giftOrder.count({ where: { campaignCreatorId: fresh.id } }), 0);
   const reissued = await ensureSelectionUrl(fresh.id);
   assert.notEqual(reissued, url);
 
   // Used: the token is dropped, so the same address answers nothing afterwards.
   const current = await readCreator(fresh.id);
-  assert.equal((await recordSelection(current.selectionToken!, product.id, address)).ok, true);
+  assert.equal((await recordSelection(current.selectionToken!, product.id, address, "lena@example.com")).ok, true);
   const after = await readCreator(fresh.id);
   assert.equal(after.selectionToken, null);
   assert.ok(after.selectionUsedAt);
   assert.equal(selectionLinkExpired(after), true);
-  assert.equal((await recordSelection(current.selectionToken!, product.id, address)).ok, false);
+  assert.equal((await recordSelection(current.selectionToken!, product.id, address, "lena@example.com")).ok, false);
   assert.equal(await db.giftOrder.count({ where: { campaignCreatorId: fresh.id } }), 1);
 });
 
@@ -1259,31 +1274,6 @@ test("shipping details are stored encrypted and read back only through the key",
   const order = await db.giftOrder.findFirstOrThrow({ where: { shipName: { startsWith: "enc:v1:" } } });
   assert.doesNotMatch(order.address1, /Main St|Oak St/);
   assert.match(openAddress(order).shipName, /Example$/);
-});
-
-test("the gift rules come from config/gift-rules.json and every decision names them", async () => {
-  const { GIFT_RULES, checkGiftRules, describeRuleChecks } = await import("@/lib/gift-rules");
-  const file = JSON.parse(readFileSync("config/gift-rules.json", "utf8")).rules;
-  assert.equal(GIFT_RULES.maxQuantity, file.maxQuantity.value);
-  assert.equal(GIFT_RULES.repeatGiftDays, file.repeatGiftDays.value);
-  assert.deepEqual(GIFT_RULES.allowedCountries, file.allowedCountries.value);
-
-  const now = new Date();
-  const base = { country: "United States", quantity: 1, productPriceUsd: 27.99, collaborationType: null, approvedFee: null, lastGiftAt: null, now };
-  assert.ok(checkGiftRules(base).every((check) => check.passed));
-  assert.match(describeRuleChecks(checkGiftRules(base)), /^Approved under the rules: /);
-  assert.ok(checkGiftRules({ ...base, productPriceUsd: null }).every((check) => check.passed), "an unknown price is allowed");
-
-  const pricey = checkGiftRules({ ...base, productPriceUsd: (GIFT_RULES.maxProductPriceUsd ?? 0) + 1 });
-  assert.equal(pricey.find((check) => check.rule === "maxProductPriceUsd")?.passed, false);
-  const repeat = checkGiftRules({ ...base, lastGiftAt: new Date(now.getTime() - DAY_MS) });
-  assert.match(describeRuleChecks(repeat), /^Held for a person\. Failed: no other gift within the repeat window/);
-  const many = checkGiftRules({ ...base, quantity: GIFT_RULES.maxQuantity + 1 });
-  assert.equal(many.find((check) => check.rule === "maxQuantity")?.passed, false);
-
-  // The held order from the selection test says which rule it failed.
-  const held = await db.activity.findFirst({ where: { body: { contains: "Held for a person" } } });
-  assert.match(held?.body ?? "", /ships to an allowed country/);
 });
 
 test("the public selection pages are rate limited per caller, and nothing readable is stored", async () => {
@@ -3284,11 +3274,11 @@ test("a creator who confirms their gift sees the thank-you, not a re-render of t
   const { campaign } = await makeUserAndCampaign("thank-you", ["tablecloth"]);
   const product = await db.product.create({ data: { brandId: "test", sku: "T-THANKS", title: "Tablecloth", color: "Sage", amazonUrl: "https://www.amazon.com/dp/B0THANKS01" } });
   const link = await makeCreatorWithLink(campaign.id, "sel_thanks", "token-thank-you", { status: "agreed" });
-  assert.equal((await recordSelection("token-thank-you", product.id, usAddress())).ok, true);
+  assert.equal((await recordSelection("token-thank-you", product.id, usAddress(), "thanks@example.com")).ok, true);
   const spent = await readCreator(link.id);
   assert.equal(spent.selectionToken, null, "the token is dropped once used");
   assert.ok(spent.selectionUsedAt);
-  assert.equal((await recordSelection("token-thank-you", product.id, usAddress())).ok, false, "a second answer is refused");
+  assert.equal((await recordSelection("token-thank-you", product.id, usAddress(), "thanks@example.com")).ok, false, "a second answer is refused");
 });
 
 test("Sign out is a plain request to /logout that deletes the session cookie, never a Server Action", () => {
@@ -3620,7 +3610,7 @@ test("The legal pages stay public and say we do not delete: Meta's reviewer open
   assert.doesNotMatch(readFileSync("src/app/(legal)/privacy/page.tsx", "utf8"), /Neon/, "the privacy page must name the live database provider, which is Supabase");
 });
 
-test("A gift typed in by hand from a creator's message goes through the same rules, encryption and one-gift limit as the link", async () => {
+test("A gift typed in by hand from a creator's message goes through the same checks, encryption, approval and one-gift limit as the link", async () => {
   const { recordSelection, saveGiftChoice } = await import("@/lib/selection-flow");
   const { user, campaign } = await makeUserAndCampaign("hand-entry", ["home decor"]);
   const amazonUrl = "https://www.amazon.com/dp/B0HANDHAND";
@@ -3638,12 +3628,14 @@ test("A gift typed in by hand from a creator's message goes through the same rul
   assert.equal((await saveGiftChoice(await load(us.id), [{ productId: otherBrand.id, quantity: 1 }], usAddress(), by)).ok, false);
   assert.equal(await db.giftOrder.count({ where: { campaignCreatorId: us.id } }), 0);
 
-  // An in-rule US gift is approved, encrypted, credited to the person, and spends the link.
-  const ok = await saveGiftChoice(await load(us.id), [{ productId: inStock.id, quantity: 1 }], usAddress(), by);
-  assert.equal(ok.ok && ok.approved, true);
+  // A US gift is saved encrypted, credited to the person, keeps the typed email, spends the link, and waits for item approval.
+  const ok = await saveGiftChoice(await load(us.id), [{ productId: inStock.id, quantity: 1 }], usAddress(), by, new Date(), "hand@example.com");
+  assert.equal(ok.ok, true);
+  assert.equal(ok.ok && ok.approved, false);
   const order = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: us.id } });
-  assert.equal(order.status, "approved");
-  assert.equal(order.approvedById, user.id);
+  assert.equal(order.status, "needs_approval");
+  assert.deepEqual([order.approvedById, order.approvedAt, order.approvalNote], [null, null, null], "typing it in is not the approval any more");
+  assert.equal(order.contactEmail, "hand@example.com");
   assert.ok(order.address1.startsWith("enc:v1:") && order.shipName.startsWith("enc:v1:"), "the address is stored encrypted");
   const now = await readCreator(us.id);
   assert.equal(now.status, "address_collected");
@@ -3652,21 +3644,20 @@ test("A gift typed in by hand from a creator's message goes through the same rul
   assert.match(logged.body, /entered the gift by hand from the creator's message/);
   assert.equal(logged.automated, false);
   assert.equal(logged.userId, user.id);
-  assert.equal((await recordSelection("token-hand-us", inStock.id, usAddress())).ok, false, "the old link no longer works");
+  assert.equal((await recordSelection("token-hand-us", inStock.id, usAddress(), "hand@example.com")).ok, false, "the old link no longer works");
 
-  // Outside the rules: a person typing it in IS the approval (Khushi, 19 Nov 2026). It is approved in
-  // that person's name, and the rule it breaks is still written down for anyone checking later.
+  // No automatic rules any more (28 Nov 2026): a gift outside the US typed in by hand also waits for a
+  // person to approve its items, and the note says so instead of naming rules.
   const abroad = await makeCreatorWithLink(campaign.id, "hand_abroad", "token-hand-abroad");
   const foreign = await saveGiftChoice(await load(abroad.id), [{ productId: inStock.id, quantity: 1 }], usAddress({ country: "Canada" }), by);
-  assert.equal(foreign.ok && foreign.approved, true);
+  assert.equal(foreign.ok && foreign.approved, false);
   const foreignOrder = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: abroad.id } });
-  assert.deepEqual([foreignOrder.status, foreignOrder.approvedById, foreignOrder.approvalNote], ["approved", user.id, null]);
+  assert.deepEqual([foreignOrder.status, foreignOrder.approvedById, foreignOrder.approvalNote, foreignOrder.contactEmail], ["needs_approval", null, null, null]);
   const foreignNote = await db.activity.findFirstOrThrow({ where: { campaignCreatorId: abroad.id, kind: "note" }, orderBy: { createdAt: "desc" } });
-  assert.match(foreignNote.body, new RegExp(`approved by ${user.name} when entering it`));
-  assert.match(foreignNote.body, /not in the allowed list/, "the broken rule is still recorded");
-  // On the creator's own link, outside the rules still waits for a person (unchanged).
+  assert.equal(foreignNote.body, "Gift order waiting for a person to approve its item in Gifts.");
+  // On the creator's own link it waits for a person the same way.
   const linkAbroad = await makeCreatorWithLink(campaign.id, "link_abroad", "token-link-abroad");
-  const viaLink = await recordSelection("token-link-abroad", inStock.id, usAddress({ country: "Canada" }));
+  const viaLink = await recordSelection("token-link-abroad", inStock.id, usAddress({ country: "Canada" }), "link-abroad@example.com");
   assert.equal(viaLink.ok && viaLink.approved, false);
   assert.equal((await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: linkAbroad.id } })).status, "needs_approval");
 
@@ -3780,8 +3771,9 @@ test("The gift forms take an ASIN: it picks from the campaign's own offered prod
   assert.ok(form.includes("Nothing offered in this campaign matches. Check the ASIN or SKU"), "a wrong ASIN is said plainly");
 });
 
-test("A gift can hold several products with units, like Amazon's MCF page: every product goes to the ERP and the Amazon file, and a person's entry is approved in their name", async () => {
+test("A gift can hold several products with units, like Amazon's MCF page: every approved product goes to the ERP and the Amazon file, and a person approves it in their name", async () => {
   const { saveGiftChoice, MAX_UNITS } = await import("@/lib/selection-flow");
+  const { decideGiftItems, SENT_LINES } = await import("@/lib/gift-flow");
   const { user, campaign } = await makeUserAndCampaign("multi-line", ["home decor"]);
   const amazonUrl = "https://www.amazon.com/dp/B0MULTILNE";
   const cloth = await db.product.create({ data: { brandId: "test", sku: "ML-CLOTH", asin: "B0MLCLOTH1", title: "Tablecloth", color: "Sage", stock: 9, amazonUrl, price: 60 } });
@@ -3802,10 +3794,14 @@ test("A gift can hold several products with units, like Amazon's MCF page: every
   assert.equal(await db.giftOrder.count({ where: { campaignCreatorId: refused.id } }), 0);
 
   // Two products, three napkin sets: one gift, two lines in order, line 1 mirrored on the gift.
-  // More than one item breaks the quantity rule, but a person entered it, so it is approved in their name.
+  // Saved waiting for a person; once they approve every item, it is approved in their name.
   const multi = await makeCreatorWithLink(campaign.id, "ml_multi", "token-ml-multi");
   const saved = await saveGiftChoice(await load(multi.id), [{ productId: cloth.id, quantity: 1 }, { productId: napkins.id, quantity: 2 }, { productId: napkins.id, quantity: 1 }], usAddress(), by);
-  assert.equal(saved.ok && saved.approved, true);
+  assert.equal(saved.ok && saved.approved, false);
+  const waiting = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: multi.id }, include: { lines: { orderBy: { position: "asc" } } } });
+  assert.deepEqual([waiting.status, waiting.approvedById], ["needs_approval", null]);
+  assert.equal(await db.activity.count({ where: { campaignCreatorId: multi.id, body: "Gift order waiting for a person to approve its 2 items in Gifts." } }), 1);
+  assert.deepEqual(await decideGiftItems(waiting.id, Object.fromEntries(waiting.lines.map((line) => [line.id, true])), user.id), { ok: true, approved: 2, rejected: 0 });
   const gift = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: multi.id }, include: { lines: { orderBy: { position: "asc" } } } });
   assert.deepEqual(gift.lines.map((line) => [line.position, line.productId, line.quantity]), [[0, cloth.id, 1], [1, napkins.id, 3]], "the same product twice is one line with the units added up");
   assert.deepEqual([gift.productId, gift.quantity, gift.status, gift.approvedById], [cloth.id, 1, "approved", user.id]);
@@ -3818,7 +3814,7 @@ test("A gift can hold several products with units, like Amazon's MCF page: every
       id: true, status: true, quantity: true, approvedAt: true, approvalNote: true, erpSentAt: true, erpUrl: true, campaignCreatorId: true,
       shipName: true, address1: true, address2: true, city: true, state: true, postalCode: true, country: true, phone: true,
       product: { select: { sku: true, asin: true, title: true, color: true, size: true, price: true } },
-      lines: { orderBy: { position: "asc" }, select: { quantity: true, product: { select: { sku: true, asin: true, title: true, color: true, size: true, price: true } } } },
+      lines: { where: SENT_LINES, orderBy: { position: "asc" }, select: { quantity: true, product: { select: { sku: true, asin: true, title: true, color: true, size: true, price: true } } } },
       campaignCreator: { select: { campaign: { select: { name: true, brandId: true } }, influencer: { select: { name: true, email: true, profiles: { where: { platform: "instagram" }, select: { handle: true }, take: 1 } } } } },
     },
   });
@@ -3829,6 +3825,10 @@ test("A gift can hold several products with units, like Amazon's MCF page: every
   const route = readFileSync("src/app/(app)/orders/export/route.ts", "utf8");
   assert.ok(route.includes("order.lines.length > 0 ? order.lines : [{ product: order.product, quantity: order.quantity }]") && route.includes("MerchantFulfillmentOrderItemID: `${reference}-${index + 1}`"));
   assert.ok(readFileSync("src/lib/mcf-flow.ts", "utf8").includes("gift.lines.length > 0 ? gift.lines : [{ product: gift.product, quantity: gift.quantity }]"));
+  // Every way out reads only the items a person approved.
+  assert.ok(route.includes('lines: { where: SENT_LINES, orderBy: { position: "asc" }, select: { quantity: true, product: { select: { sku: true } } } }'), "the Amazon file");
+  assert.ok(readFileSync("src/lib/mcf-flow.ts", "utf8").includes('lines: { where: SENT_LINES, orderBy: { position: "asc" }, select: { quantity: true, product: { select: { sku: true } } } }'), "one-click Amazon orders");
+  assert.ok(readFileSync("src/lib/erp.ts", "utf8").includes('lines: { where: SENT_LINES, orderBy: { position: "asc" }'), "the ERP");
 });
 
 test("Several-product gifts count in full everywhere, every country leaves as its code, the typed email is checked against do-not-contact, and an unsent gift's address can be edited", async () => {
@@ -4358,4 +4358,268 @@ test("The creator's product page asks for the type first (Rectangle, Round, Ruff
   assert.ok(form.includes('name="pick-style"') && form.includes("ofStyle.filter((product) => (product.color ?? \"\") === color)"), "prints are those of the chosen type");
   assert.ok(form.includes("const style = styles.length === 1 ? styles[0].key : pickedStyle;"), "one type only: no extra step");
   assert.ok(readFileSync("src/app/select/[token]/page.tsx", "utf8").includes("style: productStyle(title, listingName, size),"));
+});
+
+/* --------------------------------------------------------------------------
+ * 28 Nov 2026: no automatic gift rules. A person approves each item; only approved items go out.
+ * ------------------------------------------------------------------------ */
+
+test("Gift approval item by item: every item needs a choice, at least one approved, decided once; only approved items reach the ERP and Amazon", async () => {
+  const { saveGiftChoice } = await import("@/lib/selection-flow");
+  const { decideGiftItems } = await import("@/lib/gift-flow");
+  const { sealAddress } = await import("@/lib/address-crypto");
+  const { allowed } = await import("@/lib/brand-scope");
+  const { sendGiftToErp } = await import("@/lib/erp");
+  const { sendGiftToAmazon } = await import("@/lib/mcf-flow");
+  const { giftItems, giftValueUsd, giftReference } = await import("@/lib/gifts");
+  const { user, campaign } = await makeUserAndCampaign("item-checklist", ["home decor"]);
+  // Ridhi: the brand with one-click Amazon keys in this test file.
+  await db.campaign.update({ where: { id: campaign.id }, data: { brandId: "ridhi" } });
+  const amazonUrl = "https://www.amazon.com/dp/B0CHECKLST";
+  const runner = await db.product.create({ data: { brandId: "ridhi", sku: "CHK-1", title: "Runner", stock: 9, amazonUrl, price: 50 } });
+  const cloth = await db.product.create({ data: { brandId: "ridhi", sku: "CHK-2", title: "Tablecloth", stock: 9, amazonUrl, price: 20 } });
+  const napkins = await db.product.create({ data: { brandId: "ridhi", sku: "CHK-3", title: "Napkins", stock: 9, amazonUrl, price: 10 } });
+  const load = (id: string) =>
+    db.campaignCreator.findUniqueOrThrow({
+      where: { id },
+      select: { id: true, influencerId: true, status: true, collaborationType: true, approvedFee: true, selectionSentAt: true, campaign: { select: { id: true, brandId: true, giftArticles: true } } },
+    });
+  const creator = await makeCreatorWithLink(campaign.id, "checklist_three", "token-checklist-three");
+  const saved = await saveGiftChoice(await load(creator.id), [{ productId: runner.id, quantity: 1 }, { productId: cloth.id, quantity: 2 }, { productId: napkins.id, quantity: 1 }], usAddress(), { actor: user.id, by: { name: user.name } });
+  assert.equal(saved.ok && saved.approved, false);
+  const readGift = () => db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: creator.id }, include: { lines: { orderBy: { position: "asc" } } } });
+  const waiting = await readGift();
+  assert.equal(waiting.status, "needs_approval");
+  assert.deepEqual(waiting.lines.map((line) => [line.productId, line.approved, line.decidedById, line.decidedAt]), [[runner.id, null, null, null], [cloth.id, null, null, null], [napkins.id, null, null, null]]);
+  const [first, second, third] = waiting.lines.map((line) => line.id);
+  const activityBefore = await db.activity.count({ where: { campaignCreatorId: creator.id } });
+  const unchanged = async () => {
+    const now = await readGift();
+    assert.deepEqual([now.status, now.approvedById, now.approvedAt, now.productId, now.quantity], ["needs_approval", null, null, runner.id, 1]);
+    assert.ok(now.lines.every((line) => line.approved === null && line.decidedById === null && line.decidedAt === null), "no item decided");
+    assert.equal(await db.activity.count({ where: { campaignCreatorId: creator.id } }), activityBefore, "nothing logged");
+  };
+
+  // A missing decision (or one that is not a yes/no) is refused, and nothing changes.
+  assert.deepEqual(await decideGiftItems(waiting.id, { [first]: true, [second]: false }, user.id), { ok: false, error: "Choose Approve or Don't approve for every item." });
+  assert.deepEqual(await decideGiftItems(waiting.id, { [first]: true, [second]: true, [third]: "yes" as unknown as boolean }, user.id), { ok: false, error: "Choose Approve or Don't approve for every item." });
+  await unchanged();
+  // Nothing approved is refused too: cancelling is the way to send nothing.
+  const none = await decideGiftItems(waiting.id, { [first]: false, [second]: false, [third]: false }, user.id);
+  assert.equal(none.ok, false);
+  assert.match(!none.ok ? none.error : "", /^No item is approved\./);
+  await unchanged();
+
+  // Approve two, not the first: the gift is approved in this person's name, its main product is the first approved item.
+  const decidedAt = new Date("2026-11-28T10:00:00Z");
+  assert.deepEqual(await decideGiftItems(waiting.id, { [first]: false, [second]: true, [third]: true }, user.id, decidedAt), { ok: true, approved: 2, rejected: 1 });
+  const approved = await readGift();
+  assert.deepEqual([approved.status, approved.approvedById, approved.approvedAt?.getTime()], ["approved", user.id, decidedAt.getTime()]);
+  assert.deepEqual([approved.productId, approved.quantity], [cloth.id, 2], "the gift mirrors the first approved item");
+  assert.deepEqual(approved.lines.map((line) => [line.id, line.approved, line.decidedById, line.decidedAt?.getTime()]), [
+    [first, false, user.id, decidedAt.getTime()],
+    [second, true, user.id, decidedAt.getTime()],
+    [third, true, user.id, decidedAt.getTime()],
+  ]);
+  const logged = await db.activity.findFirstOrThrow({ where: { campaignCreatorId: creator.id, body: { startsWith: "Gift order approved item by item." } } });
+  assert.equal(logged.body, "Gift order approved item by item. Approved: Tablecloth (SKU CHK-2) x2, Napkins (SKU CHK-3). Not approved: Runner (SKU CHK-1).");
+  assert.equal(logged.userId, user.id);
+
+  // Decided once: a second decision is refused and changes nothing.
+  assert.deepEqual(await decideGiftItems(waiting.id, { [first]: true, [second]: true, [third]: true }, user.id), { ok: false, error: "This gift is no longer waiting for approval. Refresh the page." });
+  assert.deepEqual((await readGift()).lines.map((line) => line.approved), [false, true, true]);
+
+  // An item that was not approved is not counted as given.
+  const priced = await db.giftOrder.findUniqueOrThrow({ where: { id: waiting.id }, include: { product: true, lines: { orderBy: { position: "asc" }, include: { product: true } } } });
+  assert.deepEqual(giftItems(priced).map((item) => [item.product.sku, item.quantity]), [["CHK-2", 2], ["CHK-3", 1]]);
+  assert.equal(giftValueUsd(priced), 50, "2 x 20 + 10, never the 50 runner that was not approved");
+
+  // The ERP receives only the two approved items.
+  const received: { lines: { sku: string; quantity: number }[] }[] = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const body = JSON.parse(raw || "{}");
+      received.push(body);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, reference: body.reference, url: `https://erp.example/#creators?ref=${body.reference}` }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const savedEnv = { url: process.env.ERP_ORDERS_URL, secret: process.env.ERP_SECRET };
+  process.env.ERP_ORDERS_URL = `http://127.0.0.1:${(server.address() as { port: number }).port}/creator-orders`;
+  process.env.ERP_SECRET = "erp-test-key";
+  const scope = allowed({ id: user.id, brandId: null, viewBrand: null });
+  try {
+    assert.ok((await sendGiftToErp(waiting.id, scope, user.id)).ok);
+    assert.equal(received.length, 1);
+    assert.deepEqual(received[0].lines.map((line) => [line.sku, line.quantity]), [["CHK-2", 2], ["CHK-3", 1]]);
+  } finally {
+    process.env.ERP_ORDERS_URL = savedEnv.url;
+    process.env.ERP_SECRET = savedEnv.secret;
+    server.close();
+  }
+
+  // One-click Amazon (the stand-in MCF) receives only the two approved items, numbered 1 and 2.
+  Object.assign(spapi, { createFails: "", getFails: false, notFoundAs400: false, onCreate: null, previewUnfulfillable: false });
+  assert.deepEqual(await sendGiftToAmazon(waiting.id, scope, user.id), { ok: true, reference: giftReference(waiting.id) });
+  const reference = giftReference(waiting.id);
+  assert.deepEqual(spapi.orders.get(reference)?.body.items, [
+    { sellerSku: "CHK-2", sellerFulfillmentOrderItemId: `${reference}-1`, quantity: 2 },
+    { sellerSku: "CHK-3", sellerFulfillmentOrderItemId: `${reference}-2`, quantity: 1 },
+  ]);
+
+  // A gift from before item rows: its one product is the one item, keyed by the gift id, and it gets its row.
+  const legacyCreator = await makeCreator(campaign.id, "checklist_legacy", { status: "address_collected" });
+  const legacy = await db.giftOrder.create({ data: { campaignCreatorId: legacyCreator.id, productId: runner.id, quantity: 2, status: "needs_approval", ...sealAddress({ shipName: "Old Gift", address1: "1 Elm St", address2: null, city: "Austin", state: "TX", postalCode: "78701", country: "United States", phone: null }) } });
+  assert.deepEqual(await decideGiftItems(legacy.id, { [first]: true }, user.id), { ok: false, error: "Choose Approve or Don't approve for every item." }, "a key that is not this gift's is not a decision");
+  assert.equal((await decideGiftItems(legacy.id, { [legacy.id]: false }, user.id)).ok, false);
+  assert.equal(await db.giftOrderLine.count({ where: { giftOrderId: legacy.id } }), 0);
+  assert.deepEqual(await decideGiftItems(legacy.id, { [legacy.id]: true }, user.id, decidedAt), { ok: true, approved: 1, rejected: 0 });
+  const legacyNow = await db.giftOrder.findUniqueOrThrow({ where: { id: legacy.id }, include: { lines: true } });
+  assert.deepEqual([legacyNow.status, legacyNow.approvedById, legacyNow.productId, legacyNow.quantity], ["approved", user.id, runner.id, 2]);
+  assert.deepEqual(legacyNow.lines.map((line) => [line.productId, line.quantity, line.position, line.approved, line.decidedById, line.decidedAt?.getTime()]), [[runner.id, 2, 0, true, user.id, decidedAt.getTime()]]);
+
+  // The old one-click approve does nothing now; approving goes through the checklist, inside the person's brand.
+  const actions = readFileSync("src/actions/gifts.ts", "utf8");
+  const decide = actions.slice(actions.indexOf("export async function decideGift"));
+  const refuse = decide.indexOf(`if (decision === "approve") return "Open the gift and choose Approve or Don't approve for each item.";`);
+  assert.ok(refuse > 0, "decideGift(id, \"approve\") only answers with where to approve");
+  assert.ok(refuse < decide.indexOf("cancelAtAmazon(") && refuse < decide.indexOf("db.$transaction("), "and returns before anything is written");
+  assert.doesNotMatch(decide, /status: "approved"/, "decideGift never approves");
+  const approveAction = actions.slice(actions.indexOf("export async function approveGiftItems"), actions.indexOf("export async function decideGift"));
+  assert.ok(approveAction.indexOf("requireUser()") > 0 && approveAction.indexOf("giftInScope(giftId, allowed(user))") > approveAction.indexOf("requireUser()"), "signed in and inside the brand");
+  assert.ok(approveAction.indexOf("giftInScope(") < approveAction.indexOf("decideGiftItems("), "checked before deciding");
+});
+
+test("The creator's link needs a real email that is not on the do-not-contact list; it is kept on the gift, and on the creator only when they had none", async () => {
+  const { recordSelection } = await import("@/lib/selection-flow");
+  const { campaign } = await makeUserAndCampaign("selection-email", ["home decor"]);
+  const product = await db.product.create({ data: { brandId: "test", sku: "EM-1", title: "Tablecloth", color: "Blue", stock: 5, amazonUrl: "https://www.amazon.com/dp/B0EMAILEML" } });
+  const address = usAddress();
+  const creator = await makeCreatorWithLink(campaign.id, "email_first", "token-email-first");
+  const refusedWith = async (token: string, email: string, error: string) => {
+    assert.deepEqual(await recordSelection(token, product.id, address, email), { ok: false, error }, `${JSON.stringify(email)} is refused`);
+  };
+
+  await refusedWith("token-email-first", "", "Please give your email address, so we can tell you when your gift arrives.");
+  await refusedWith("token-email-first", "   ", "Please give your email address, so we can tell you when your gift arrives.");
+  await refusedWith("token-email-first", "not-an-email", "Please check your email address.");
+  await refusedWith("token-email-first", "jane@", "Please check your email address.");
+  await refusedWith("token-email-first", `${"a".repeat(200)}@example.com`, "Please check your email address.");
+
+  // On the do-not-contact list, by email (any case) or by the creator's profile: refused without saying why.
+  await db.suppression.create({ data: { email: "blocked@example.com", reason: "Asked not to be contacted" } });
+  await refusedWith("token-email-first", " Blocked@Example.com ", "We can't use this email address. Please give another one, or reply to our message.");
+  const blockedProfile = await makeCreatorWithLink(campaign.id, "email_blocked_profile", "token-email-blocked-profile");
+  await db.suppression.create({ data: { platform: "instagram", handle: "email_blocked_profile", reason: "Asked not to be contacted" } });
+  await refusedWith("token-email-blocked-profile", "fine@example.com", "We can't use this email address. Please give another one, or reply to our message.");
+
+  // Every refusal left no gift, kept the links usable and stored no email.
+  for (const refused of [creator, blockedProfile]) {
+    assert.equal(await db.giftOrder.count({ where: { campaignCreatorId: refused.id } }), 0);
+    const row = await db.campaignCreator.findUniqueOrThrow({ where: { id: refused.id }, include: { influencer: true } });
+    assert.ok(row.selectionToken, "the link is not spent by a refusal");
+    assert.equal(row.influencer.email, null);
+  }
+
+  // A good email: trimmed, lower case, on the gift and on the creator who had none.
+  const ok = await recordSelection("token-email-first", product.id, address, "  New.Person@Example.com ");
+  assert.equal(ok.ok, true);
+  const gift = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: creator.id } });
+  assert.deepEqual([gift.contactEmail, gift.status], ["new.person@example.com", "needs_approval"]);
+  assert.equal((await db.influencer.findUniqueOrThrow({ where: { id: creator.influencerId } })).email, "new.person@example.com");
+
+  // A creator the team already has an email for keeps it; the gift holds the one given on the link.
+  const known = await makeCreatorWithLink(campaign.id, "email_known", "token-email-known");
+  await db.influencer.update({ where: { id: known.influencerId }, data: { email: "team-has@example.com" } });
+  assert.equal((await recordSelection("token-email-known", product.id, address, "given@example.com")).ok, true);
+  assert.equal((await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: known.id } })).contactEmail, "given@example.com");
+  assert.equal((await db.influencer.findUniqueOrThrow({ where: { id: known.influencerId } })).email, "team-has@example.com", "never overwritten");
+
+  // The creator's form sends the email to the action.
+  assert.ok(readFileSync("src/actions/selection.ts", "utf8").includes('field(formData, "email"));'));
+});
+
+test("ZIP lookup: five digits (or ZIP+4) ask the service for city and two-letter state; anything else, or an unknown ZIP, gives nothing", async () => {
+  const { lookupUsZip } = await import("@/lib/zip-lookup");
+  const asked: string[] = [];
+  const server = http.createServer((req, res) => {
+    asked.push(req.url ?? "");
+    const send = (status: number, payload: unknown) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.url === "/us/78701") return send(200, { "post code": "78701", country: "United States", places: [{ "place name": "Austin", state: "Texas", "state abbreviation": "TX" }] });
+    // Only the state's name: still becomes its code.
+    if (req.url === "/us/10001") return send(200, { "post code": "10001", places: [{ "place name": "New York City", state: "New York" }] });
+    return send(404, {});
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const saved = process.env.ZIP_LOOKUP_URL;
+  process.env.ZIP_LOOKUP_URL = `http://127.0.0.1:${(server.address() as { port: number }).port}/us`;
+  try {
+    assert.deepEqual(await lookupUsZip("78701"), { city: "Austin", state: "TX" });
+    assert.deepEqual(await lookupUsZip(" 10001 "), { city: "New York City", state: "NY" });
+    assert.deepEqual(await lookupUsZip("78701-1234"), { city: "Austin", state: "TX" }, "ZIP+4 sends only the five digits");
+    assert.deepEqual(asked, ["/us/78701", "/us/10001", "/us/78701"]);
+    assert.equal(await lookupUsZip("00000"), null, "an unknown ZIP (404) gives nothing");
+    assert.equal(asked.length, 4);
+    for (const bad of ["", "ABCDE", "1234", "123456", "7870I", "78701-12", "78701 1234", "../78701"]) {
+      assert.equal(await lookupUsZip(bad), null, `${JSON.stringify(bad)} is not a ZIP`);
+    }
+    assert.equal(asked.length, 4, "the service is never asked about something that is not a ZIP");
+  } finally {
+    if (saved === undefined) delete process.env.ZIP_LOOKUP_URL;
+    else process.env.ZIP_LOOKUP_URL = saved;
+    server.close();
+  }
+
+  // The public action is rate limited before it asks anyone.
+  const { RATE_LIMITS } = await import("@/lib/rate-limit");
+  assert.ok(RATE_LIMITS.zipLookup.max > 0);
+  const action = readFileSync("src/actions/selection.ts", "utf8");
+  const lookup = action.slice(action.indexOf("export async function lookupZip"));
+  assert.ok(lookup.indexOf("hitRateLimit(RATE_LIMITS.zipLookup") > 0 && lookup.indexOf("hitRateLimit(RATE_LIMITS.zipLookup") < lookup.indexOf("lookupUsZip(zip)"));
+});
+
+test("Screens after the rules went: Gifts approves by item checklist, Settings says Gift approval, the tracking form is one column, Rachna greets once per part of the day", async () => {
+  // No rules file and no rules code left.
+  assert.equal(existsSync("config/gift-rules.json"), false);
+  assert.equal(existsSync("src/lib/gift-rules.ts"), false);
+
+  const table = readFileSync("src/components/gifts-table.tsx", "utf8");
+  assert.ok(!table.includes('decideGift(order.id, "approve")'), "no one-click approve on a row");
+  assert.doesNotMatch(table, /decideGift\([^)]*"approve"\)/, "nor anywhere else on the Gifts page");
+  assert.ok(table.includes("approveGiftItems(order.id, decisions)"), "approval goes through the item checklist");
+  assert.ok(table.includes("function ItemChecklist("));
+
+  const settings = readFileSync("src/app/(app)/settings/page.tsx", "utf8");
+  assert.ok(!settings.includes("Gift order rules"));
+  assert.ok(settings.includes('title="Gift approval"'));
+
+  const forms = readFileSync("src/components/journey-forms.tsx", "utf8");
+  const tracking = forms.slice(forms.indexOf("export function GiftTrackingForm"), forms.indexOf("export function AddPostForm"));
+  assert.ok(tracking.length > 0);
+  assert.ok(!tracking.includes("sm:grid-cols-4"), "single column");
+  assert.doesNotMatch(tracking, /\bh-8\b/, "no squeezed fields");
+
+  const { greetingPeriod, greetingLine, greetingDue, greetingFor } = await import("@/lib/rachna");
+  const day = new Date(2026, 9, 23, 10, 0);
+  assert.equal(greetingPeriod(day, 9), "2026-10-23:morning");
+  assert.equal(greetingPeriod(day, 14), "2026-10-23:afternoon");
+  assert.equal(greetingPeriod(day, 19), "2026-10-23:evening");
+  assert.equal(greetingPeriod(day, 2), "2026-10-23:evening", "late at night is still evening");
+  // Once per part of the day: the morning greeting does not stop the afternoon one.
+  assert.equal(greetingDue(greetingPeriod(day, 9), greetingPeriod(day, 10)), false);
+  assert.equal(greetingDue(greetingPeriod(day, 9), greetingPeriod(day, 14)), true);
+  assert.equal(greetingLine({ name: "Aditi", rest: "1 reply first." }, 14), "Afternoon, Aditi! 1 reply first.");
+  assert.equal(greetingLine({ name: "Aditi", rest: "1 reply first." }, 9), "Morning, Aditi! 1 reply first.");
+  const speech = greetingFor("Aditi", { replies: 1, parcels: 0, total: 3 }, 9);
+  assert.deepEqual(speech.greet, { name: "Aditi", rest: "1 reply first." });
+  assert.equal(speech.text, greetingLine(speech.greet!, 9));
+  const rachna = readFileSync("src/components/rachna/rachna.tsx", "utf8");
+  assert.ok(rachna.includes("<GreetingText greet={bubble.greet} />"), "the word is rebuilt from the clock while shown");
+  assert.ok(rachna.includes("greetingPeriod(now, hour)"), "the greeting is remembered per part of the day");
 });

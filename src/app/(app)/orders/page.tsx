@@ -11,7 +11,7 @@ import { openAddress } from "@/lib/address-crypto";
 import { brandsIn, viewed } from "@/lib/brand-scope";
 import { brandShortName, brandsLabel } from "@/lib/brands";
 import { db } from "@/lib/db";
-import { approvalChecksForOrders, GIFT_STATUS_LABELS, GIFT_STATUSES, giftReference, OPEN_GIFT_STATUSES } from "@/lib/gifts";
+import { GIFT_STATUS_LABELS, GIFT_STATUSES, giftReference, OPEN_GIFT_STATUSES } from "@/lib/gifts";
 import { erpConfigured } from "@/lib/erp";
 import { mcfConfigured } from "@/lib/mcf";
 import { describeProduct } from "@/lib/product-list";
@@ -49,8 +49,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       take: PAGE_SIZE,
       include: {
         product: { select: { title: true, color: true, size: true, sku: true, amazonUrl: true, price: true, imageUrl: true, stock: true } },
-        // Line 1 is the product above; the rest are listed in the drawer.
-        lines: { where: { position: { gt: 0 } }, orderBy: { position: "asc" }, select: { quantity: true, product: { select: { title: true, color: true, size: true, sku: true, price: true } } } },
+        // Every item, with a person's Approve / Don't approve decision (line 1 is also the product above).
+        lines: { orderBy: { position: "asc" }, select: { id: true, position: true, quantity: true, approved: true, product: { select: { title: true, color: true, size: true, sku: true, price: true, imageUrl: true } } } },
         campaignCreator: {
           select: { id: true, influencerId: true, collaborationType: true, approvedFee: true, campaign: { select: { id: true, name: true, brandId: true, arrivalCheckDays: true } }, influencer: { select: { id: true, name: true } } },
         },
@@ -75,26 +75,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const openCount = GIFT_STATUSES.filter((status) => OPEN_GIFT_STATUSES.has(status)).reduce((sum, status) => sum + (countOf.get(status) ?? 0), 0);
 
   // Addresses are encrypted at rest; only this signed-in, brand-scoped page reads them.
-  // Open orders also carry the rules they passed or failed, so the drawer can show them.
   const opened = stored.map(openAddress);
-  const checks = await approvalChecksForOrders(
-    opened
-      .filter((order) => OPEN_GIFT_STATUSES.has(order.status))
-      .map((order) => ({
-        id: order.id,
-        createdAt: order.createdAt,
-        influencerId: order.campaignCreator.influencerId,
-        country: order.country,
-        // Every product of the gift counts: all units, and the dearest product against the price cap.
-        quantity: order.quantity + order.lines.reduce((sum, line) => sum + line.quantity, 0),
-        productPriceUsd: (() => {
-          const prices = [order.product.price, ...order.lines.map((line) => line.product.price)].filter((price) => price !== null).map(Number);
-          return prices.length > 0 ? Math.max(...prices) : null;
-        })(),
-        collaborationType: order.campaignCreator.collaborationType,
-        approvedFee: order.campaignCreator.approvedFee,
-      })),
-  );
   const orders: GiftRow[] = opened.map((order) => {
     const price = order.product.price === null ? null : Number(order.product.price);
     return {
@@ -120,7 +101,13 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       country: order.country,
       phone: order.phone,
       product: { ...order.product, price },
-      extraItems: order.lines.map((line) => ({ label: describeProduct(line.product), sku: line.product.sku, quantity: line.quantity })),
+      // Line 1 is the product above; the rest are listed in the drawer (an item a person did not approve is not).
+      extraItems: order.lines.filter((line) => line.approved !== false).slice(1).map((line) => ({ label: describeProduct(line.product), sku: line.product.sku, quantity: line.quantity })),
+      // The checklist: every item and its decision. A gift from before 19 Nov 2026 has no item rows; its one product is the item.
+      items:
+        order.lines.length > 0
+          ? order.lines.map((line) => ({ id: line.id, label: describeProduct(line.product), sku: line.product.sku, quantity: line.quantity, price: line.product.price === null ? null : Number(line.product.price), imageUrl: line.product.imageUrl, approved: line.approved }))
+          : [{ id: order.id, label: describeProduct(order.product), sku: order.product.sku, quantity: order.quantity, price, imageUrl: order.product.imageUrl, approved: null }],
       creator: order.campaignCreator.influencer,
       campaign: order.campaignCreator.campaign.name,
       campaignCreatorId: order.campaignCreator.id,
@@ -130,7 +117,6 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       amazon: { enabled: mcfConfigured(order.campaignCreator.campaign.brandId), sentAt: order.mcfSentAt, status: order.mcfStatus, error: order.mcfError, trackingLink: order.trackingLink },
       // The company ERP: send the gift there as a Content Creators order (when ERP_ORDERS_URL and ERP_SECRET are set).
       erp: { enabled: erpConfigured(), sentAt: order.erpSentAt, url: order.erpUrl, error: order.erpError },
-      checks: checks.get(order.id) ?? [],
     };
   });
 

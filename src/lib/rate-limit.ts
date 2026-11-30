@@ -15,6 +15,8 @@ export const RATE_LIMITS = {
   selectionMiss: { name: "selection-miss", max: 10, windowMs: 60 * 60 * 1000 },
   /** Submitting a choice, per caller address. */
   selectionSubmit: { name: "selection-submit", max: 5, windowMs: 60 * 60 * 1000 },
+  /** Looking up a ZIP code on the creator's page (city and state filled in), per caller address. */
+  zipLookup: { name: "zip-lookup", max: 40, windowMs: 10 * 60 * 1000 },
   /** Opening content-upload links, per caller address. */
   uploadView: { name: "upload-view", max: 60, windowMs: 10 * 60 * 1000 },
   /** Opening upload links that do not exist, per caller address. */

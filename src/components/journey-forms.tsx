@@ -191,29 +191,30 @@ export function GiftTrackingForm({
   const [state, action] = useActionState(updateGift, null);
 
   return (
-    <form action={action} className="grid gap-2">
+    <form action={action} className="grid gap-3">
       <input type="hidden" name="giftId" value={gift.id} />
-      <div className="grid gap-2 sm:grid-cols-4">
-        <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+      {/* One field per row: the form sits in a narrow side drawer, so four columns left each box too small to read. */}
+      <div className="grid gap-3">
+        <label className="grid gap-1.5 text-sm font-medium">
           Amazon order number
-          <Input name="orderNumber" defaultValue={gift.orderNumber ?? ""} className="h-8 text-sm text-foreground" />
+          <Input name="orderNumber" defaultValue={gift.orderNumber ?? ""} />
         </label>
-        <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+        <label className="grid gap-1.5 text-sm font-medium">
           Carrier
-          <Input name="carrier" defaultValue={gift.carrier ?? ""} placeholder="UPS, USPS..." className="h-8 text-sm text-foreground" />
+          <Input name="carrier" defaultValue={gift.carrier ?? ""} placeholder="UPS, USPS..." />
         </label>
-        <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+        <label className="grid gap-1.5 text-sm font-medium">
           Tracking number
-          <Input name="trackingNumber" defaultValue={gift.trackingNumber ?? ""} className="h-8 text-sm text-foreground" />
+          <Input name="trackingNumber" defaultValue={gift.trackingNumber ?? ""} />
         </label>
-        <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+        <label className="grid gap-1.5 text-sm font-medium">
           Delivered on
-          <Input name="deliveredAt" type="date" disabled={gift.delivered} className="h-8 text-sm text-foreground" />
+          <Input name="deliveredAt" type="date" disabled={gift.delivered} />
         </label>
       </div>
-      <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+      <label className="grid gap-1.5 text-sm font-medium">
         Shipping problem (leave empty if none)
-        <Input name="problem" placeholder="e.g. returned to sender, wrong address" className="h-8 text-sm text-foreground" />
+        <Input name="problem" placeholder="e.g. returned to sender, wrong address" />
       </label>
       <FormError state={state} />
       <div className="flex items-center gap-3">

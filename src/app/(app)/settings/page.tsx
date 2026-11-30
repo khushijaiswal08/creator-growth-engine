@@ -8,7 +8,6 @@ import { mcfConfigured } from "@/lib/mcf";
 import { brandsIn, viewed } from "@/lib/brand-scope";
 import { db } from "@/lib/db";
 import { formatDay } from "@/lib/format";
-import { GIFT_RULES } from "@/lib/gift-rules";
 import { CAMPAIGN_TIMINGS_SELECT } from "@/lib/next-action";
 import { brandTargets } from "@/lib/outreach-stats";
 import { readerConfigured } from "@/lib/reply-reader-claude";
@@ -22,8 +21,8 @@ export const metadata: Metadata = { title: "Settings" };
 /**
  * Everything the team changes by number or by text, per brand: message
  * targets, the timers of each campaign, and (admins) the scoring prompt and
- * its weights, versioned. The gift rules are shown too, read from
- * config/gift-rules.json; changing those is a file edit and a redeploy.
+ * its weights, versioned. How gifts are approved is explained too (by a person, item by item;
+ * there are no automatic gift rules since 28 Nov 2026).
  */
 export default async function SettingsPage() {
   const user = await requireUser();
@@ -173,21 +172,11 @@ export default async function SettingsPage() {
           );
         })}
 
-        <Panel plain title="Gift order rules" className="card p-5 md:p-6">
+        <Panel plain title="Gift approval" className="card p-5 md:p-6">
           <p className="pt-3 text-sm font-medium text-muted-foreground">
-            An order skips the approval queue only when it passes every rule. They live in <code className="text-xs">config/gift-rules.json</code>, and each order&apos;s log names the rules it passed.
+            Every gift waits for a person. Open it in Gifts, choose Approve or Don&apos;t approve for each item, and only the approved items go to the ERP and Amazon. There are no automatic rules.
           </p>
           <dl className="mt-4 grid grid-cols-[minmax(0,14rem)_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm max-sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] max-sm:gap-x-4">
-            <dt className="text-muted-foreground">Ships to</dt>
-            <dd>{GIFT_RULES.allowedCountries.join(", ")}</dd>
-            <dt className="text-muted-foreground">Most items per order</dt>
-            <dd>{GIFT_RULES.maxQuantity}</dd>
-            <dt className="text-muted-foreground">Most expensive product</dt>
-            <dd>{GIFT_RULES.maxProductPriceUsd === null ? "No limit" : `$${GIFT_RULES.maxProductPriceUsd} (Amazon price)`}</dd>
-            <dt className="text-muted-foreground">Second gift to the same creator</dt>
-            <dd>Needs a person within {GIFT_RULES.repeatGiftDays} days of the last</dd>
-            <dt className="text-muted-foreground">Paid collaborations</dt>
-            <dd>{GIFT_RULES.paidCollaborationNeedsApprovedFee ? "Need an approved fee first" : "No fee check"}</dd>
             <dt className="text-muted-foreground">Selection links</dt>
             <dd>Work for {SELECTION_LINK_DAYS} days and once</dd>
           </dl>

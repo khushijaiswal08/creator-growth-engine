@@ -1,9 +1,10 @@
 import type { CollaborationType, CreatorStatus } from "@prisma/client";
 import { sealAddress } from "@/lib/address-crypto";
 import { automationUserId, refreshNextAction } from "@/lib/automation";
+import { isEmail } from "@/lib/csv";
 import { db } from "@/lib/db";
-import { describeRuleChecks } from "@/lib/gift-rules";
-import { approvalChecks, giftableProductsWhere, normaliseCountry } from "@/lib/gifts";
+import { giftableProductsWhere, normaliseCountry } from "@/lib/gifts";
+import { loadSuppressions } from "@/lib/suppression";
 import { TERMINAL_STATUSES } from "@/lib/next-action";
 import { describeProduct } from "@/lib/product-list";
 import { selectionLinkExpired } from "@/lib/selection";
@@ -32,19 +33,23 @@ type SelectionResult =
 const LINK_INACTIVE ="This link is no longer active. If you have already chosen your gift, your choice is in. Otherwise, reply to our message and we will send you a new one.";
 
 /**
- * Records a creator's product choice and shipping address. The long random
+ * Records a creator's product choice, shipping address and email. The long random
  * token is what proves who is asking, so nothing else from the caller is
  * trusted: the link must be unexpired and unused, the product must be one the
- * campaign offers, and the order is only approved automatically when it passes
- * every rule in config/gift-rules.json. The link is spent once this succeeds.
+ * campaign offers, and the email must be real and not on the do-not-contact list.
+ * The gift then waits for a person to approve its items (no automatic rules since
+ * 28 Nov 2026). The link is spent once this succeeds.
  */
-export async function recordSelection(token: string, productId: string, raw: SelectionValues, now = new Date()): Promise<SelectionResult> {
+export async function recordSelection(token: string, productId: string, raw: SelectionValues, emailRaw: string, now = new Date()): Promise<SelectionResult> {
+  const email = emailRaw.trim().toLowerCase();
+  if (!email) return { ok: false, error: "Please give your email address, so we can tell you when your gift arrives." };
+  if (email.length > 200 || !isEmail(email)) return { ok: false, error: "Please check your email address." };
   const creator = token
     ? await db.campaignCreator.findUnique({
         where: { selectionToken: token },
         include: {
           campaign: { select: { id: true, name: true, brandId: true, giftArticles: true, status: true } },
-          influencer: { select: { id: true, archived: true } },
+          influencer: { select: { id: true, archived: true, email: true, profiles: { select: { platform: true, handle: true } } } },
           giftOrders: { where: { status: { not: "cancelled" } }, select: { id: true } },
         },
       })
@@ -58,7 +63,18 @@ export async function recordSelection(token: string, productId: string, raw: Sel
   if (creator.giftOrders.length > 0) {
     return { ok: false, error: "You have already made your choice. Reply to our message if you need to change it." };
   }
-  return saveGiftChoice(creator, [{ productId, quantity: 1 }], raw, { actor: await automationUserId(), by: null }, now);
+  // An address on the do-not-contact list is never used; the creator is not told why (this page is public).
+  // The address typed here, and the one already on record for the creator, are both checked.
+  const target = { email, profiles: creator.influencer.profiles };
+  const onRecord = creator.influencer.email ? { email: creator.influencer.email, profiles: [] } : null;
+  const suppressed = await loadSuppressions(onRecord ? [target, onRecord] : [target]);
+  if (suppressed.reasonFor(target) || (onRecord && suppressed.reasonFor(onRecord))) {
+    return { ok: false, error: "We can't use this email address. Please give another one, or reply to our message." };
+  }
+  const saved = await saveGiftChoice(creator, [{ productId, quantity: 1 }], raw, { actor: await automationUserId(), by: null }, now, email);
+  // Kept on the creator too when they had none, never overwriting one the team already has.
+  if (saved.ok) await db.influencer.updateMany({ where: { id: creator.influencer.id, email: null }, data: { email } });
+  return saved;
 }
 
 /** One product of a gift and its units. */
@@ -105,9 +121,11 @@ type ChoosingCreator = {
 /**
  * What a gift choice goes through, whoever records it: the creator on their link, or a
  * person typing in what the creator sent by message. The same address checks, the same
- * product check, the same approval rules and the same encryption apply either way, and
- * either way the creator's selection link is spent, so a second gift cannot follow.
- * `by` is the person who typed it in (null when the creator used their link).
+ * product check and the same encryption apply either way, and either way the creator's
+ * selection link is spent, so a second gift cannot follow. Every gift then waits for a
+ * person, who approves it item by item on the Gifts page (28 Nov 2026: Palak asked for a
+ * checklist of items instead of automatic rules). `by` is the person who typed it in
+ * (null when the creator used their link).
  */
 export async function saveGiftChoice(
   creator: ChoosingCreator,
@@ -115,6 +133,7 @@ export async function saveGiftChoice(
   raw: SelectionValues,
   who: { actor: string; by: { name: string } | null },
   now = new Date(),
+  contactEmail: string | null = null,
 ): Promise<SelectionResult> {
   const checked = checkAddress(raw, who.by !== null);
   if (!checked.ok) return checked;
@@ -143,29 +162,15 @@ export async function saveGiftChoice(
   }
   const byId = new Map(found.map((product) => [product.id, product]));
   const lines = [...wanted].map(([productId, quantity]) => ({ product: byId.get(productId)!, quantity }));
-  const prices = lines.map(({ product }) => (product.price === null ? null : Number(product.price)));
-
-  const checks = await approvalChecks({
-    influencerId: creator.influencerId,
-    country: values.country,
-    quantity: lines.reduce((sum, line) => sum + line.quantity, 0),
-    productPriceUsd: prices.every((price) => price === null) ? null : Math.max(...prices.map((price) => price ?? 0)),
-    collaborationType: creator.collaborationType,
-    approvedFee: creator.approvedFee,
-  });
-  const failed = checks.filter((check) => !check.passed);
-  // A creator's own choice is approved only when every rule passes. A gift a team member types in
-  // is approved by that person as they save it (Khushi, 19 Nov 2026): the rules are only noted.
-  const approved = who.by !== null || failed.length === 0;
+  // Nothing is approved here: a person ticks each item on the Gifts page (approveGiftItems).
+  const approved = false;
   const { actor } = who;
   const automated = who.by === null;
   const productsText = lines.map(({ product, quantity }) => `${describeProduct(product)} (SKU ${product.sku})${quantity > 1 ? ` x${quantity}` : ""}`).join(", ");
   const how = who.by
     ? `${who.by.name} entered the gift by hand from the creator's message: ${productsText} and a shipping address.`
     : `the creator chose ${productsText} and gave a shipping address.`;
-  const ruleNote = who.by
-    ? `Gift order approved by ${who.by.name} when entering it. The rules, for information only: ${describeRuleChecks(checks)}`
-    : `Gift order ${approved ? "approved automatically" : "needs a person"}. ${describeRuleChecks(checks)}`;
+  const waitingNote = `Gift order waiting for a person to approve its ${lines.length === 1 ? "item" : `${lines.length} items`} in Gifts.`;
 
   // Personal details are encrypted before they are written.
   const address = sealAddress({
@@ -198,13 +203,14 @@ export async function saveGiftChoice(
         productId: lines[0].product.id,
         quantity: lines[0].quantity,
         lines: { create: lines.map(({ product, quantity }, position) => ({ productId: product.id, quantity, position })) },
-        status: approved ? "approved" : "needs_approval",
+        status: "needs_approval",
         ...address,
         country: values.country,
+        contactEmail,
         creatorNote: values.note || null,
-        approvalNote: approved ? null : failed.map((check) => check.reason).join(" "),
-        approvedById: approved ? actor : null,
-        approvedAt: approved ? now : null,
+        approvalNote: null,
+        approvedById: null,
+        approvedAt: null,
       },
     });
     await tx.activity.createMany({
@@ -223,7 +229,7 @@ export async function saveGiftChoice(
           campaignCreatorId: creator.id,
           influencerId: creator.influencerId,
           kind: "note",
-          body: ruleNote,
+          body: waitingNote,
         },
       ],
     });

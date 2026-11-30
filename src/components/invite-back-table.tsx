@@ -144,7 +144,7 @@ export function InviteBackTable({ rows, campaign }: { rows: InviteBackRow[]; cam
                       ) : row.busyIn ? (
                         <span>Working with us now in {row.busyIn}</span>
                       ) : row.giftAgainFrom ? (
-                        <span title="A gift before this date waits for a person's approval, as the gift rules say.">Ready · gift needs approval until {formatShortDay(row.giftAgainFrom)}</span>
+                        <span title="Gifted less than 90 days ago: worth a second look before gifting again.">Ready · last gift was recent, until {formatShortDay(row.giftAgainFrom)}</span>
                       ) : (
                         <span className="font-semibold text-success-text">Ready</span>
                       )}

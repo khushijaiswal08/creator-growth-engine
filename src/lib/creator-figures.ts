@@ -34,7 +34,7 @@ export async function creatorFiguresFor(influencerIds: string[], scope: BrandSco
   // nested under them, so Prisma does not wait for one level before asking for the next.
   const [links, giftRows, postRows, amazon] = await Promise.all([
     db.campaignCreator.findMany({ where, select: { id: true, influencerId: true, status: true } }),
-    db.giftOrder.findMany({ where: { status: { not: "cancelled" }, campaignCreator: where }, select: { campaignCreatorId: true, quantity: true, product: { select: { price: true } }, lines: { select: { quantity: true, product: { select: { price: true } } } } } }),
+    db.giftOrder.findMany({ where: { status: { not: "cancelled" }, campaignCreator: where }, select: { campaignCreatorId: true, quantity: true, product: { select: { price: true } }, lines: { select: { quantity: true, approved: true, product: { select: { price: true } } } } } }),
     db.post.findMany({ where: { campaignCreator: where }, select: { campaignCreatorId: true, metrics: { orderBy: { capturedAt: "desc" }, take: 1, select: { views: true, clicks: true, salesUsd: true } } } }),
     attributionByCampaignCreator(where),
   ]);

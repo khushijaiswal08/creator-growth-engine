@@ -4,6 +4,7 @@ import { openAddress } from "@/lib/address-crypto";
 import type { BrandScope } from "@/lib/brand-scope";
 import { brandName } from "@/lib/brands";
 import { db } from "@/lib/db";
+import { SENT_LINES } from "@/lib/gift-flow";
 import { giftReference } from "@/lib/gifts";
 import { countryCode } from "@/lib/mcf";
 import { usStateCode } from "@/lib/us-states";
@@ -62,7 +63,8 @@ async function loadOrder(giftId: string, scope: BrandScope) {
       phone: true,
       product: { select: { sku: true, asin: true, title: true, color: true, size: true, price: true } },
       // Every product of the gift (from 19 Nov 2026). Older gifts have none and hold one product.
-      lines: { orderBy: { position: "asc" }, select: { quantity: true, product: { select: { sku: true, asin: true, title: true, color: true, size: true, price: true } } } },
+      // Only the items a person approved (and the lines of gifts approved before items were decided one by one).
+      lines: { where: SENT_LINES, orderBy: { position: "asc" }, select: { quantity: true, product: { select: { sku: true, asin: true, title: true, color: true, size: true, price: true } } } },
       campaignCreator: {
         select: {
           campaign: { select: { name: true, brandId: true } },

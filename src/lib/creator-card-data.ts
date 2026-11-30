@@ -135,7 +135,7 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
               shippedAt: true,
               deliveredAt: true,
               product: { select: { title: true, color: true, size: true, price: true } },
-              lines: { orderBy: { position: "asc" }, select: { quantity: true, product: { select: { title: true, color: true, size: true, price: true } } } },
+              lines: { orderBy: { position: "asc" }, select: { quantity: true, approved: true, product: { select: { title: true, color: true, size: true, price: true } } } },
             },
           },
           posts: {

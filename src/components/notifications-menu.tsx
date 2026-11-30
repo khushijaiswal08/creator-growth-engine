@@ -37,7 +37,7 @@ export function NotificationsMenu({
   buttonClassName,
 }: {
   queues: NoticeQueue[];
-  /** Gift orders the rules could not approve on their own; their creators are in the gifts queue. */
+  /** Gift orders waiting for a person to approve their items; their creators are in the gifts queue. */
   approvals: number;
   /** Due creators whose reply was hot, across all queues. */
   hot: number;

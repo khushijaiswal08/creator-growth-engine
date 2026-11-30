@@ -20,6 +20,8 @@ import {
   dayKey,
   greetingDue,
   greetingFor,
+  greetingLine,
+  greetingPeriod,
   moodFor,
   nudgeFor,
   questProgress,
@@ -523,7 +525,7 @@ function Words({ bubble, compact, onClose }: { bubble: Bubble; compact?: boolean
   const pathname = usePathname();
   const anchor = bubble.anchor;
   const showMe = anchor ? () => reveal(anchor) : null;
-  // The buttons under her words: tour steps, her suggested link, the sign-in hello, or the morning note.
+  // The buttons under her words: tour steps, her suggested link, the sign-in hello, or the greeting note.
   const buttons = (() => {
     if (bubble.tour)
       return (
@@ -603,10 +605,30 @@ function Words({ bubble, compact, onClose }: { bubble: Bubble; compact?: boolean
   return (
     <>
       {bubble.title ? <p className="label mb-0.5">{bubble.title}</p> : null}
-      <p className={cn("text-sm", compact && "text-[13px]")}>{bubble.text}</p>
+      <p className={cn("text-sm", compact && "text-[13px]")}>{bubble.greet ? <GreetingText greet={bubble.greet} /> : bubble.text}</p>
       {buttons}
     </>
   );
+}
+
+/**
+ * A greeting's words with the word for the current part of the day, rebuilt once a
+ * minute (and when the tab comes back into view) on the team's clock, like Home's
+ * own "Good afternoon": a note shown in the morning reads "Afternoon" after noon.
+ */
+function GreetingText({ greet }: { greet: { name: string; rest: string } }) {
+  const [hour, setHour] = useState(() => hourInZone(new Date()));
+  useEffect(() => {
+    const tick = () => setHour(hourInZone(new Date()));
+    tick();
+    const timer = window.setInterval(tick, 60_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+  return <>{greetingLine(greet, hour)}</>;
 }
 
 /** Her list of what needs doing now, numbered to match the arrows on the page. */
@@ -854,20 +876,23 @@ export function RachnaStrip() {
 }
 
 /**
- * Home: the first visit of the day gets her note built from the real counts,
- * and the weekly target earns a cheer once per week.
+ * Home: the first visit in each part of the day (morning, afternoon, evening)
+ * gets her greeting note built from the real counts, and the weekly target
+ * earns a cheer once per week.
  */
 export function RachnaGreeting({ name, replies, parcels, total, weekSent, weekTarget, weekKey }: { name: string; replies: number; parcels: number; total: number; weekSent: number; weekTarget: number; weekKey: string }) {
   const rachna = useRachna();
   useEffect(() => {
     if (!rachna || !rachna.tipsOn) return;
     const key = storageKey(rachna.userId, "greeted");
-    const today = dayKey();
-    // After the sign-in hello the day's greeting would be one note too many: the quests card has the counts.
-    if (rachna.intro) store.set(key, today);
-    else if (greetingDue(store.get(key), today)) {
-      store.set(key, today);
-      const speech = greetingFor(name, { replies, parcels, total }, hourInZone(new Date()));
+    const now = new Date();
+    const hour = hourInZone(now);
+    const period = greetingPeriod(now, hour);
+    // After the sign-in hello this part of the day's greeting would be one note too many: the quests card has the counts.
+    if (rachna.intro) store.set(key, period);
+    else if (greetingDue(store.get(key), period)) {
+      store.set(key, period);
+      const speech = greetingFor(name, { replies, parcels, total }, hour);
       rachna.say({ ...speech, anchor: total > 0 ? "task-first" : null, kind: "greeting" });
     }
     if (weekTarget > 0 && weekSent >= weekTarget) rachna.milestone(`week:${weekKey}`, MILESTONES.weeklyTarget(weekTarget));
@@ -930,7 +955,7 @@ export function RachnaTipsToggle({ on }: { on: boolean }) {
         </button>
         <span>
           <span className="block font-bold">Show Rachna tips</span>
-          <span className="mt-0.5 block text-[13px] font-medium text-muted-foreground">Morning note, nudges and milestones. Off keeps only her tour and pointers. Just for you.</span>
+          <span className="mt-0.5 block text-[13px] font-medium text-muted-foreground">Greeting note, nudges and milestones. Off keeps only her tour and pointers. Just for you.</span>
         </span>
       </label>
     </div>

@@ -175,6 +175,8 @@ export async function giftNewCreator(_prev: FormState, formData: FormData): Prom
       note: field(formData, "note"),
     },
     { actor: user.id, by: { name: user.name } },
+    new Date(),
+    email || null,
   );
   if (!result.ok) return { error: result.error };
 
@@ -183,7 +185,7 @@ export async function giftNewCreator(_prev: FormState, formData: FormData): Prom
   revalidatePath(`/campaigns/${campaign.id}`);
   revalidatePath("/today");
   await keepEmail(loaded.creator.influencerId, email);
-  return { message: `Saved and approved. The gift for ${profileLabel(platform, handle)} is under To order: open it to create the order in the ERP.` };
+  return { message: `Saved. The gift for ${profileLabel(platform, handle)} is under Needs approval: open it, tick the items to approve, then create the order in the ERP.` };
 }
 
 /**
@@ -218,6 +220,8 @@ export async function enterGiftByHand(_prev: FormState, formData: FormData): Pro
       note: field(formData, "note"),
     },
     { actor: user.id, by: { name: user.name } },
+    new Date(),
+    email || null,
   );
   if (!result.ok) return { error: result.error };
 
@@ -225,7 +229,7 @@ export async function enterGiftByHand(_prev: FormState, formData: FormData): Pro
   revalidatePath(`/influencers/${creator.influencerId}`);
   revalidatePath("/orders");
   revalidatePath("/today");
-  return { message: "Saved and approved. Open it in Gifts to create the order in the ERP." };
+  return { message: "Saved. Open it in Gifts, tick the items to approve, then create the order in the ERP." };
 }
 
 /** The products and units a gift form sent: rows of itemProductId with itemUnits, in order. */

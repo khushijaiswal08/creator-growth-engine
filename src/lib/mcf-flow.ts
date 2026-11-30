@@ -3,7 +3,7 @@ import { automationUserId } from "@/lib/automation";
 import type { BrandScope } from "@/lib/brand-scope";
 import { BRANDS, brandName, isBrandId, type BrandId } from "@/lib/brands";
 import { db } from "@/lib/db";
-import { applyTracking } from "@/lib/gift-flow";
+import { applyTracking, SENT_LINES } from "@/lib/gift-flow";
 import { giftReference } from "@/lib/gifts";
 import {
   addressProblems,
@@ -62,7 +62,8 @@ async function loadForAmazon(giftId: string, scope: BrandScope): Promise<{ ok: t
       phone: true,
       product: { select: { sku: true } },
       // Every product of the gift (from 19 Nov 2026). Older gifts have none and hold one product.
-      lines: { orderBy: { position: "asc" }, select: { quantity: true, product: { select: { sku: true } } } },
+      // Only the items a person approved.
+      lines: { where: SENT_LINES, orderBy: { position: "asc" }, select: { quantity: true, product: { select: { sku: true } } } },
       campaignCreator: { select: { campaign: { select: { brandId: true } } } },
     },
   });

@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { field, type FormState } from "@/lib/form";
 import { callerIp, hitRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { recordSelection } from "@/lib/selection-flow";
+import { lookupUsZip } from "@/lib/zip-lookup";
 
 /**
  * PUBLIC: called from the creator's product-selection page, with no sign-in.
@@ -29,7 +30,7 @@ export async function submitSelection(_prev: FormState, formData: FormData): Pro
     country: field(formData, "country"),
     phone: field(formData, "phone"),
     note: field(formData, "note"),
-  });
+  }, field(formData, "email"));
   if (!result.ok) return { error: result.error };
 
   // No revalidatePath here. Revalidating from a Server Action makes Next.js re-render the page the
@@ -37,4 +38,11 @@ export async function submitSelection(_prev: FormState, formData: FormData): Pro
   // that token, so the re-render answered "This link is no longer active" in place of this thank-you.
   // The team's pages need nothing: they are rendered fresh for every signed-in request.
   return { message: "Thank you! Your choice is in. We will send your tracking details as soon as it ships." };
+}
+
+/** PUBLIC: city and state for a US ZIP code on the creator's page. Rate limited; nothing is stored. */
+export async function lookupZip(zip: string): Promise<{ city: string; state: string } | null> {
+  if (typeof zip !== "string" || zip.length > 10) return null;
+  if (await hitRateLimit(RATE_LIMITS.zipLookup, callerIp(await headers()))) return null;
+  return lookupUsZip(zip);
 }

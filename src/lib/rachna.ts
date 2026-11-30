@@ -4,7 +4,7 @@ import { warmthRank, type Warmth } from "@/lib/reply-reader";
 
 /**
  * Rachna, the guide: the rules behind her, kept free of the browser so they
- * can be tested. She greets once a day, nudges once per creator per session,
+ * can be tested. She greets once per part of the day, nudges once per creator per session,
  * cheers a few milestones, naps after ten quiet minutes, and never covers a
  * button or a field. When tips are off only her tour and pointers remain.
  */
@@ -27,16 +27,31 @@ export function dayKey(date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** The greeting shows on the first visit of each day and not again until tomorrow. */
+/**
+ * The greeting shows on the first visit of each period and not again until the next.
+ * The caller passes greetingPeriod() so she greets once per part of the day (morning,
+ * afternoon, evening), and a tab left open from the morning still gets an afternoon hello.
+ */
 export function greetingDue(lastGreetedDay: string | null, today: string): boolean {
   return lastGreetedDay !== today;
+}
+
+/** "2026-10-23:afternoon": the browser's day plus the part of the day on the team's clock (`hour` from hourInZone). */
+export function greetingPeriod(date: Date, hour: number): string {
+  return `${dayKey(date)}:${partOfDay(hour)}`;
 }
 
 export function storageKey(userId: string, part: string): string {
   return `cge:rachna:${userId}:${part}`;
 }
 
-export type Speech = { pose: RachnaPose; text: string; action?: { label: string; href: string } };
+export type Speech = {
+  pose: RachnaPose;
+  text: string;
+  action?: { label: string; href: string };
+  /** Set on a greeting: the parts behind the text, so the word ("Morning", "Afternoon", "Evening") can be rebuilt from the clock while the note is shown. */
+  greet?: { name: string; rest: string };
+};
 
 const GREETING_WORD = { morning: "Morning", afternoon: "Afternoon", evening: "Evening" } as const;
 
@@ -45,7 +60,12 @@ export function timeOfDay(hour: number): "Morning" | "Afternoon" | "Evening" {
   return GREETING_WORD[partOfDay(hour)];
 }
 
-/** The morning note, built from the real counts. A count of zero drops its clause. `hour` is on the team's clock (IST); the caller passes hourInZone(now). */
+/** The greeting line for the current hour: "Afternoon, Aditi! 1 reply first." */
+export function greetingLine(greet: { name: string; rest: string }, hour: number): string {
+  return `${timeOfDay(hour)}, ${greet.name}! ${greet.rest}`;
+}
+
+/** The greeting note, built from the real counts. A count of zero drops its clause. `hour` is on the team's clock (IST); the caller passes hourInZone(now). */
 export function greetingFor(name: string, counts: { replies: number; parcels: number; total: number }, hour: number): Speech {
   if (counts.total === 0) return { pose: "think", text: "Nothing due today. Go find two new creators?", action: { label: "Check a profile", href: "/influencers/new" } };
   const parts: string[] = [];
@@ -53,7 +73,8 @@ export function greetingFor(name: string, counts: { replies: number; parcels: nu
   if (counts.parcels > 0) parts.push(`${counts.parcels} parcel ${counts.parcels === 1 ? "check" : "checks"}`);
   if (parts.length === 0) parts.push(`${counts.total} ${counts.total === 1 ? "thing" : "things"} on the list`);
   const joined = parts.length === 2 ? `${parts[0]}, then ${parts[1]}` : parts[0];
-  return { pose: "point", text: `${timeOfDay(hour)}, ${name}! ${joined.charAt(0).toUpperCase()}${joined.slice(1)}.` };
+  const greet = { name, rest: `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.` };
+  return { pose: "point", text: greetingLine(greet, hour), greet };
 }
 
 /** One contextual nudge after a status change; null for statuses that get none. */

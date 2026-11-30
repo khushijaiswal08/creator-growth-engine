@@ -15,7 +15,7 @@
     { "anchor": "campaign-tabs", "title": "List, review queue and settings", "text": "List shows every status in a table; the review queue holds new candidates; Settings has the timers." }
   ],
   "gifts": [
-    { "anchor": "gifts-table", "title": "One row per order", "text": "Tick rows to approve, copy addresses or cancel several at once. Click a row for the address, the rules and tracking." },
+    { "anchor": "gifts-table", "title": "One row per order", "text": "Tick rows to copy addresses or cancel several at once. Click a row to approve its items one by one, see the address and tracking." },
     { "anchor": "gifts-tabs", "title": "By status", "text": "Needs approval first, then To order, Shipped and Delivered." },
     { "anchor": "tracking", "title": "The Amazon file, then tracking", "text": "Export the Amazon order file at the top, upload it in Seller Central, then paste the tracking back here." }
   ],

@@ -269,7 +269,7 @@ function FormEnd({ state, pending, items }: { state: Parameters<typeof FormError
       </div>
       <label className="flex items-start gap-2">
         <input type="checkbox" name="confirm" value="yes" required className="mt-1" />
-        <span>The creator sent these details themselves, for this gift. Saving approves it in my name.</span>
+        <span>The creator sent these details themselves, for this gift. It then waits in Gifts for its items to be approved.</span>
       </label>
       <FormError state={state} />
       {items.length === 0 ? <p className="text-sm text-muted-foreground">Add at least one product to save.</p> : null}
@@ -316,7 +316,7 @@ export function EnterGiftButton({ campaignCreatorId, campaignName }: { campaignC
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Enter gift by hand</DialogTitle>
-            <DialogDescription>For a creator who sent their choice and address by message instead of using their link ({campaignName}). Saving approves the gift in your name; the address is stored encrypted.</DialogDescription>
+            <DialogDescription>For a creator who sent their choice and address by message instead of using their link ({campaignName}). After saving, the gift waits in Gifts for a person to approve its items; the address is stored encrypted.</DialogDescription>
           </DialogHeader>
           {open ? <EnterGiftForm campaignCreatorId={campaignCreatorId} /> : null}
         </DialogContent>
@@ -363,7 +363,7 @@ export function GiftCreatorButton({ campaigns }: { campaigns: GiftCampaignOption
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Gift a creator</DialogTitle>
-            <DialogDescription>Straight to a gift, with no discovery or outreach step. The creator is found by their handle, or added if they are new. Saving approves the gift in your name; the address is stored encrypted.</DialogDescription>
+            <DialogDescription>Straight to a gift, with no discovery or outreach step. The creator is found by their handle, or added if they are new. After saving, the gift waits in Gifts for a person to approve its items; the address is stored encrypted.</DialogDescription>
           </DialogHeader>
           {open ? <GiftCreatorForm campaigns={campaigns} /> : null}
         </DialogContent>

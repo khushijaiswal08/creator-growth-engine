@@ -9,7 +9,7 @@ import { normalizeHeader } from "@/lib/csv";
 import { db } from "@/lib/db";
 import { field, type FormState } from "@/lib/form";
 import { DAY_MS } from "@/lib/format";
-import { applyTracking, loadGift } from "@/lib/gift-flow";
+import { applyTracking, decideGiftItems, loadGift } from "@/lib/gift-flow";
 import { giftReference } from "@/lib/gifts";
 import { cancelAtAmazon } from "@/lib/mcf-flow";
 import { requireUser } from "@/lib/session";
@@ -27,36 +27,43 @@ async function giftInScope(giftId: string, scope: BrandScope): Promise<boolean> 
 }
 
 /**
- * A person approves or cancels a gift order the rules could not approve on
- * their own. A gift that went to Amazon is cancelled there first; when Amazon
- * refuses (it is already packing), the gift stays as it is and the reason is
- * returned for the screen. Returns null when nothing needs saying.
+ * A person approves a gift item by item: `decisions` maps each item (line id) to Approve (true) or
+ * Don't approve (false). Returns the message for the screen.
+ */
+export async function approveGiftItems(giftId: string, decisions: Record<string, boolean>): Promise<{ ok: boolean; message: string }> {
+  const user = await requireUser();
+  if (!(await giftInScope(giftId, allowed(user)))) return { ok: false, message: "This gift is not in your brand." };
+  const clean: Record<string, boolean> = {};
+  for (const [id, value] of Object.entries(decisions ?? {})) if (typeof id === "string" && typeof value === "boolean") clean[id] = value;
+  const result = await decideGiftItems(giftId, clean, user.id);
+  if (!result.ok) return { ok: false, message: result.error };
+  const gift = await loadGift(giftId);
+  if (gift) revalidateGift(gift.campaignCreator);
+  return { ok: true, message: `Approved ${result.approved} ${result.approved === 1 ? "item" : "items"}${result.rejected > 0 ? `, ${result.rejected} not approved` : ""}. It is under To order now.` };
+}
+
+/**
+ * A person cancels a gift order. (Approving goes item by item: approveGiftItems.) A gift that went to
+ * Amazon is cancelled there first; when Amazon refuses (it is already packing), the gift stays as it is
+ * and the reason is returned for the screen. Returns null when nothing needs saying.
  */
 export async function decideGift(giftId: string, decision: "approve" | "cancel"): Promise<string | null> {
   const user = await requireUser();
   if (!(await giftInScope(giftId, allowed(user)))) return null;
   const gift = await loadGift(giftId);
   if (!gift) return null;
-  if (decision === "approve" && gift.status !== "needs_approval") return null;
-  if (decision === "cancel" && (gift.status === "delivered" || gift.status === "cancelled")) return null;
-  let sentAt: Date | null = null;
-  if (decision === "cancel") {
-    const amazon = await cancelAtAmazon(giftId);
-    if (!amazon.ok) return amazon.error;
-    sentAt = amazon.sentAt;
-  }
+  // Approving without the item checklist is no longer possible.
+  if (decision === "approve") return "Open the gift and choose Approve or Don't approve for each item.";
+  if (gift.status === "delivered" || gift.status === "cancelled") return null;
+  const amazon = await cancelAtAmazon(giftId);
+  if (!amazon.ok) return amazon.error;
+  const sentAt = amazon.sentAt;
 
   const changed = await db.$transaction(async (tx) => {
-    // Written only if the gift is still as it was seen: nobody approved it, sent it to Amazon or closed it meanwhile.
+    // Written only if the gift is still as it was seen: nobody sent it to Amazon or closed it meanwhile.
     const written = await tx.giftOrder.updateMany({
-      where:
-        decision === "approve"
-          ? { id: giftId, status: "needs_approval" }
-          : { id: giftId, mcfSentAt: sentAt, status: { notIn: ["delivered", "cancelled"] } },
-      data:
-        decision === "approve"
-          ? { status: "approved", approvedById: user.id, approvedAt: new Date() }
-          : { status: "cancelled" },
+      where: { id: giftId, mcfSentAt: sentAt, status: { notIn: ["delivered", "cancelled"] } },
+      data: { status: "cancelled" },
     });
     if (written.count === 0) return false;
     await logActivity(tx, {
@@ -64,14 +71,11 @@ export async function decideGift(giftId: string, decision: "approve" | "cancel")
       kind: "note",
       campaignCreatorId: gift.campaignCreator.id,
       influencerId: gift.campaignCreator.influencerId,
-      body:
-        decision === "approve"
-          ? `Gift order approved (${gift.product.title}, SKU ${gift.product.sku}).`
-          : `Gift order cancelled (${gift.product.title}, SKU ${gift.product.sku}).`,
+      body: `Gift order cancelled (${gift.product.title}, SKU ${gift.product.sku}).`,
     });
     return true;
   });
-  if (!changed) return decision === "cancel" ? "This gift changed while it was being cancelled (it may have just gone to Amazon). Open it again and check before cancelling." : null;
+  if (!changed) return "This gift changed while it was being cancelled (it may have just gone to Amazon). Open it again and check before cancelling.";
   await refreshNextAction(gift.campaignCreator.id);
   revalidateGift(gift.campaignCreator);
   return null;

@@ -808,6 +808,8 @@ model GiftOrder {
   postalCode        String
   country           String
   phone             String?
+  // The email the creator (or the team) gave with this gift, for delivery updates (28 Nov 2026).
+  contactEmail      String?
   creatorNote       String?         @db.Text
   // Why it needs a person, when it does.
   approvalNote      String?
@@ -858,6 +860,11 @@ model GiftOrderLine {
   quantity    Int
   position    Int
   createdAt   DateTime @default(now())
+  // A person's decision on this item (28 Nov 2026: no automatic rules; every gift is approved item by item).
+  // null: not decided yet (and lines of gifts approved before then, which all count as approved).
+  approved    Boolean?
+  decidedById String?
+  decidedAt   DateTime?
 
   giftOrder GiftOrder @relation(fields: [giftOrderId], references: [id], onDelete: Restrict)
   product   Product   @relation(fields: [productId], references: [id], onDelete: Restrict)

@@ -5,7 +5,7 @@ import { cn } from "cn";
 import { X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { decideGift, markDelivered } from "@/actions/gifts";
+import { approveGiftItems, decideGift, markDelivered } from "@/actions/gifts";
 import { SendToAmazon } from "@/components/send-to-amazon";
 import { SendToErp } from "@/components/send-to-erp";
 import { Avatar } from "@/components/avatar";
@@ -60,17 +60,100 @@ export type GiftRow = {
   amazon: { enabled: boolean; sentAt: Date | null; status: string | null; error: string | null; trackingLink: string | null };
   /** The company ERP: a Content Creators order made from this gift. */
   erp: { enabled: boolean; sentAt: Date | null; url: string | null; error: string | null };
-  /** The gifting rules, each passed or not. Empty for closed orders. */
-  checks: { rule: string; passed: boolean; reason: string | null }[];
+  /** Every item of the gift and a person's decision on it: true Approve, false Don't approve, null not decided (28 Nov 2026). */
+  items: { id: string; label: string; sku: string; quantity: number; price: number | null; imageUrl: string | null; approved: boolean | null }[];
 };
 
-const RULE_LABELS: Record<string, string> = {
-  allowedCountries: "US address",
-  maxQuantity: "One item",
-  maxProductPriceUsd: "Under the price cap",
-  repeatGiftDays: "No gift to this creator in the last 90 days",
-  paidCollaborationNeedsApprovedFee: "Not a paid collaboration without an approved fee",
-};
+/**
+ * The approval checklist (28 Nov 2026: no automatic rules). Each item gets Approve or Don't approve;
+ * saving needs a decision on every item and at least one approved. Only approved items go to the ERP
+ * and Amazon. Once decided, the list shows what was approved.
+ */
+function ItemChecklist({ order, onDone }: { order: GiftRow; onDone: (message: string) => void }) {
+  const [decisions, setDecisions] = useState<Record<string, boolean>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [saving, startSaving] = useTransition();
+  const waiting = order.status === "needs_approval";
+  const decided = order.items.filter((item) => typeof decisions[item.id] === "boolean").length;
+  const approvedCount = order.items.filter((item) => decisions[item.id] === true).length;
+  const set = (id: string, value: boolean) => {
+    setError(null);
+    setDecisions((current) => ({ ...current, [id]: value }));
+  };
+
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <p className="label">{waiting ? `Items to approve (${order.items.length})` : "Items"}</p>
+        {waiting && order.items.length > 1 ? (
+          <button type="button" className="link text-xs" onClick={() => setDecisions(Object.fromEntries(order.items.map((item) => [item.id, true])))}>
+            Approve all
+          </button>
+        ) : null}
+      </div>
+      <ul className="grid gap-2">
+        {order.items.map((item) => {
+          const choice = waiting ? decisions[item.id] : item.approved;
+          return (
+            <li key={item.id} className={cn("grid gap-2 rounded-xl border p-2.5", choice === true && "border-success-text/40 bg-success-soft", choice === false && "border-destructive/30 bg-danger-soft")}>
+              <div className="flex items-start gap-2.5">
+                <ProductPhoto url={item.imageUrl} size={48} className="size-12 shrink-0 rounded-md" />
+                <div className="min-w-0 text-sm">
+                  <p className="font-semibold leading-snug">
+                    {item.label}
+                    {item.quantity > 1 ? ` × ${item.quantity}` : ""}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    SKU {item.sku}
+                    {item.price !== null ? ` · $${item.price.toFixed(2)}` : ""}
+                  </p>
+                </div>
+              </div>
+              {waiting ? (
+                <div className="grid grid-cols-2 gap-2" role="group" aria-label={`Decision for ${item.label}`}>
+                  <Button type="button" size="sm" variant={choice === true ? "action" : "outline"} aria-pressed={choice === true} onClick={() => set(item.id, true)}>
+                    Approve
+                  </Button>
+                  <Button type="button" size="sm" variant={choice === false ? "destructive" : "outline"} aria-pressed={choice === false} onClick={() => set(item.id, false)}>
+                    Don&apos;t approve
+                  </Button>
+                </div>
+              ) : (
+                <p className={cn("text-xs font-bold", item.approved === false ? "text-danger-text" : "text-success-text")}>
+                  {order.status === "cancelled" ? "Cancelled" : item.approved === false ? "✗ Not approved: not sent" : "✓ Approved"}
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {waiting ? (
+        <div className="mt-3 grid gap-2">
+          {error ? (
+            <p role="alert" className="text-sm text-danger-text">
+              {error}
+            </p>
+          ) : null}
+          <Button
+            type="button"
+            variant="action"
+            disabled={saving || decided < order.items.length}
+            onClick={() =>
+              startSaving(async () => {
+                const result = await approveGiftItems(order.id, decisions);
+                if (!result.ok) setError(result.message);
+                else onDone(result.message);
+              })
+            }
+          >
+            {saving ? "Saving..." : decided < order.items.length ? `Decide every item (${decided} of ${order.items.length})` : `Save: approve ${approvedCount} of ${order.items.length}`}
+          </Button>
+          <p className="text-xs text-muted-foreground">Only the approved items go to the ERP and Amazon. If none should go, cancel the gift instead.</p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 /** Statuses whose parcel can be marked delivered. */
 const DELIVERABLE: ReadonlySet<GiftOrderStatus> = new Set(["ordered", "shipped", "exception"]);
@@ -81,8 +164,8 @@ function addressOf(order: GiftRow): string {
 
 /**
  * One row per gift order, checkboxes for bulk work, and a drawer on the right
- * with everything about the chosen order: product, address, the rules it
- * passed, tracking and the buttons. Addresses arrive already decrypted from
+ * with everything about the chosen order: product, address, the item checklist
+ * a person approves, tracking and the buttons. Addresses arrive already decrypted from
  * the page, which is signed in and brand scoped.
  */
 export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: { value: string; options: Record<string, string>; status: GiftOrderStatus | null }; footer: string }) {
@@ -104,7 +187,6 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
   }
 
   const chosen = orders.filter((order) => selected.has(order.id));
-  const approvable = chosen.filter((order) => order.status === "needs_approval");
   const cancellable = chosen.filter((order) => OPEN_GIFT_STATUSES.has(order.status));
 
   /** Runs an action; a text it returns (Amazon refusing a cancel, say) replaces the usual notice. */
@@ -134,11 +216,6 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
           {selected.size > 0 ? (
             <>
               <span className="mr-1 text-sm font-bold">{selected.size} selected</span>
-              {approvable.length > 0 ? (
-                <Button size="sm" variant="action" disabled={pending} onClick={() => run(`${approvable.length} approved.`, async () => { for (const order of approvable) await decideGift(order.id, "approve"); })}>
-                  Approve {approvable.length}
-                </Button>
-              ) : null}
               <Button size="sm" variant="outline" disabled={pending} onClick={() => copyAddresses(chosen)}>
                 Copy addresses
               </Button>
@@ -203,7 +280,7 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
                 <th className="px-3 py-3 text-left first:pl-5 last:pr-5 max-md:hidden">Status</th>
                 <th className="px-3 py-3 text-left first:pl-5 last:pr-5 max-lg:hidden">Chosen</th>
                 <th className="px-3 py-3 text-left first:pl-5 last:pr-5 max-md:hidden">Tracking</th>
-                <th className="px-3 py-3 text-left first:pl-5 last:pr-5 max-lg:hidden">Rules</th>
+                <th className="px-3 py-3 text-left first:pl-5 last:pr-5 max-lg:hidden">Items</th>
                 <th className="py-3 pr-5 pl-3" />
               </tr>
             </thead>
@@ -216,7 +293,6 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
                 </tr>
               ) : (
                 orders.map((order) => {
-                  const failed = order.checks.filter((check) => !check.passed);
                   const stamp = order.deliveredAt ?? order.shippedAt;
                   return (
                     <tr
@@ -278,18 +354,20 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
                         )}
                       </td>
                       <td className="px-3 py-3.5 max-lg:hidden">
-                        {order.checks.length === 0 ? (
-                          <span className="text-xs text-muted-foreground">–</span>
-                        ) : failed.length === 0 ? (
-                          <Pill tone="success">{order.checks.length} of {order.checks.length} passed</Pill>
+                        {order.status === "needs_approval" ? (
+                          <Pill tone="warning">
+                            {order.items.length} to approve
+                          </Pill>
                         ) : (
-                          <Pill tone="warning">{failed.length} to check</Pill>
+                          <span className="text-xs text-muted-foreground">
+                            {order.status === "cancelled" ? "–" : `${order.items.filter((item) => item.approved !== false).length} of ${order.items.length} approved`}
+                          </span>
                         )}
                       </td>
                       <td className="py-3.5 pr-5 pl-3 text-right">
                         {order.status === "needs_approval" ? (
-                          <Button size="sm" variant="action" disabled={pending} onClick={(event) => { event.stopPropagation(); run("Approved.", () => decideGift(order.id, "approve")); }}>
-                            Approve
+                          <Button size="sm" variant="action" onClick={(event) => { event.stopPropagation(); setOpenId(order.id); }}>
+                            Review items
                           </Button>
                         ) : DELIVERABLE.has(order.status) ? (
                           <Button size="sm" variant="outline" disabled={pending} onClick={(event) => { event.stopPropagation(); deliver(order); }}>
@@ -405,25 +483,14 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
               </Button>
             </div>
 
-            {open.checks.length > 0 ? (
-              <div>
-                <p className="label mb-1.5">Rules check</p>
-                <ul className="grid gap-1 text-sm">
-                  {open.checks.map((check) => (
-                    <li key={check.rule} className="flex gap-2">
-                      <span aria-hidden className={cn("font-bold", check.passed ? "text-success-text" : "text-danger-text")}>
-                        {check.passed ? "✓" : "✗"}
-                      </span>
-                      <span>
-                        {RULE_LABELS[check.rule] ?? check.rule}
-                        {!check.passed && check.reason ? <span className="block text-xs text-danger-text">{check.reason}</span> : null}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                {open.approvalNote && open.status === "needs_approval" ? <p className="mt-2 text-xs text-warning-text">{open.approvalNote}</p> : null}
-              </div>
-            ) : null}
+            <ItemChecklist
+              key={`items-${open.id}-${open.status}`}
+              order={open}
+              onDone={(message) => {
+                setNotice({ text: message, refused: false });
+                router.refresh();
+              }}
+            />
 
             {open.erp.enabled && (open.status === "approved" || open.erp.sentAt) ? <SendToErp key={`erp-${open.id}`} gift={{ id: open.id, reference: open.reference, giftStatus: open.status, sentAt: open.erp.sentAt, url: open.erp.url, error: open.erp.error }} /> : null}
             {open.amazon.enabled && (open.status === "approved" || open.amazon.sentAt) ? <SendToAmazon key={open.id} gift={{ id: open.id, reference: open.reference, giftStatus: open.status, sentAt: open.amazon.sentAt, amazonStatus: open.amazon.status, error: open.amazon.error }} /> : null}
@@ -437,11 +504,6 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
             ) : null}
 
             <div className="flex flex-wrap gap-2 border-t pt-4">
-              {open.status === "needs_approval" ? (
-                <Button variant="action" disabled={pending} onClick={() => run("Approved.", () => decideGift(open.id, "approve"))}>
-                  Approve order
-                </Button>
-              ) : null}
               {DELIVERABLE.has(open.status) ? (
                 <Button variant="outline" disabled={pending} onClick={() => deliver(open)}>
                   Mark delivered today
@@ -468,7 +530,7 @@ export function GiftsTable({ orders, sort, footer }: { orders: GiftRow[]; sort: 
             </div>
             {open.status === "needs_approval" ? (
               <p className="text-xs text-muted-foreground">
-                {open.amazon.enabled ? "Approving writes the rules into the activity log; then send it to Amazon from here, or with the next Amazon file." : "Approving writes the rules into the activity log and adds this order to the next Amazon file."}
+                {open.amazon.enabled ? "After approving, send it to the ERP or Amazon from here." : "After approving, create the order in the ERP from here, or it goes in the next Amazon file."}
               </p>
             ) : null}
           </div>
