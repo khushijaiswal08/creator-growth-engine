@@ -105,3 +105,29 @@ test("performance labels say what they count", async () => {
   assert.equal(FIGURE_LABELS.posted, "Creators who posted");
   assert.equal(new Set(Object.values(FIGURE_LABELS)).size, Object.keys(FIGURE_LABELS).length, "every label is different, so CSV headers are too");
 });
+
+test("report status: unmatched ad group names come out of the stored import list, once each", async () => {
+  const { unmatchedAdGroupNames } = await import("@/lib/report-status");
+  assert.deepEqual(unmatchedAdGroupNames(null), []);
+  assert.deepEqual(unmatchedAdGroupNames({ adGroup: "x" }), []);
+  assert.deepEqual(
+    unmatchedAdGroupNames([
+      { adGroup: "Priya reel", campaign: "Creators", clicks: 4, purchases: 0 },
+      { adGroup: " Priya reel ", campaign: "Other", clicks: 1, purchases: 0 },
+      { adGroup: "", campaign: "Creators", clicks: 0, purchases: 0 },
+      { campaign: "no name" },
+      "Old style name",
+    ]),
+    ["Priya reel", "Old style name"],
+  );
+});
+
+test("report status: tag coverage is tagged over delivered, and nothing when no gift was delivered", async () => {
+  const { hasAttribution, tagCoverage } = await import("@/lib/report-status");
+  assert.equal(tagCoverage({ deliveredCreators: 0, taggedDelivered: 0 }), null);
+  assert.deepEqual(tagCoverage({ deliveredCreators: 12, taggedDelivered: 5 }), { tagged: 5, of: 12, percent: 42 });
+  assert.deepEqual(tagCoverage({ deliveredCreators: 2, taggedDelivered: 3 }), { tagged: 2, of: 2, percent: 100 });
+  assert.equal(hasAttribution(undefined), false);
+  assert.equal(hasAttribution({ attribution: null }), false);
+  assert.equal(hasAttribution({ attribution: { periodStart: new Date(), periodEnd: new Date(), uploadedAt: new Date() } }), true);
+});

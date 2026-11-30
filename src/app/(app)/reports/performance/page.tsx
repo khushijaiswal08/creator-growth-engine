@@ -5,12 +5,13 @@ import Link from "next/link";
 import { AutoSubmitSelect } from "@/components/auto-submit-select";
 import { Avatar } from "@/components/avatar";
 import { PageHeader } from "@/components/panel";
+import { NoAttributionNote, ReportStatus } from "@/components/report-status";
 import { ReportTabs } from "@/components/report-tabs";
-import { attributionTotals, attributionTotalsAndByInfluencer, conversionRate } from "@/lib/amazon-stats";
+import { attributionByInfluencer, attributionTotals, conversionRate } from "@/lib/amazon-stats";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { viewed } from "@/lib/brand-scope";
+import { brandsIn, viewed } from "@/lib/brand-scope";
 import { brandsLabel } from "@/lib/brands";
 import { contentRate } from "@/lib/creator-card";
 import { db } from "@/lib/db";
@@ -20,6 +21,7 @@ import { replyRate } from "@/lib/outreach-stats";
 import { bucketsFor, FIGURE_LABELS, figuresFor, PERIOD_KEYS, PERIOD_LABELS, postsInRangeWhere, previousPeriod, readingFiguresFor, resolvePeriod, type Figures } from "@/lib/performance-stats";
 import { displayHandle } from "@/lib/profile-url";
 import { withQuery } from "@/lib/query-string";
+import { hasAttribution, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
 import { trackRecordFor } from "@/lib/track-record";
 
@@ -71,7 +73,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
   const params = await searchParams;
   const now = new Date();
   const period = resolvePeriod(params.period, params.from, params.to, now);
-  const listCampaigns = () => db.campaign.findMany({ where: openCampaignIn(view), orderBy: { name: "asc" }, select: { id: true, name: true } });
+  const listCampaigns = () => db.campaign.findMany({ where: openCampaignIn(view), orderBy: { name: "asc" }, select: { id: true, name: true, brandId: true } });
   // A campaign in the link is checked against the list first. Without one the report covers the whole view, so the list loads with everything else.
   const checked = params.campaign ? await listCampaigns() : null;
   const chosen = checked?.find((campaign) => campaign.id === params.campaign) ?? null;
@@ -104,7 +106,10 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       .slice(0, TOP);
     return { top, records: await trackRecordFor(top.map((row) => row.link.influencer.id), view) };
   };
-  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonPeriod, amazonBefore, { top, records }] = await Promise.all([
+  // Amazon figures are per brand: each brand is its own seller account, so the two are never added together.
+  const amazonBrands = brandsIn(view).filter((brand) => !chosen || brand.id === chosen.brandId);
+  const amazonFor = (brandId: string) => Promise.all([attributionTotals({ campaign: { ...where, brandId } }, period), attributionTotals({ campaign: { ...where, brandId } }, earlier)]);
+  const [campaigns, figures, before, buckets, messagedNow, messagedBefore, reading, readingBefore, amazonByBrand, amazonByCreator, allStatuses, { top, records }] = await Promise.all([
     checked ?? listCampaigns(),
     figuresFor(period, where),
     figuresFor(earlier, where),
@@ -114,13 +119,18 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     readingFiguresFor(period, where),
     readingFiguresFor(earlier, where),
     // What creator links brought in on Amazon, from the imported Attribution reports.
-    attributionTotalsAndByInfluencer({ campaign: where }, period),
-    attributionTotals({ campaign: where }, earlier),
+    Promise.all(amazonBrands.map((brand) => amazonFor(brand.id))),
+    attributionByInfluencer({ campaign: where }, period),
+    reportStatusFor(view),
     topCreators(),
   ]);
-  const { totals: amazonNow, byInfluencer: amazonByCreator } = amazonPeriod;
-  const conversionNow = conversionRate(amazonNow);
-  const conversionBefore = conversionRate(amazonBefore);
+  const statuses = allStatuses.filter((status) => amazonBrands.some((brand) => brand.id === status.brandId));
+  const amazon = amazonBrands.map((brand, index) => ({
+    brand,
+    uploaded: hasAttribution(statuses.find((status) => status.brandId === brand.id)),
+    now: amazonByBrand[index][0],
+    before: amazonByBrand[index][1],
+  }));
   // Reply rate the way the outreach report defines it: replies divided by the creators messaged in the period.
   const replyRateNow = replyRate({ replies: figures.replies, creators: messagedNow.length });
   const replyRateBefore = replyRate({ replies: before.replies, creators: messagedBefore.length });
@@ -139,7 +149,11 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     `Agreed: ${figures.agreed}`,
     `${FIGURE_LABELS.giftsOrdered}: ${figures.giftsOrdered}, shipped: ${figures.giftsShipped}, delivered: ${figures.giftsDelivered}`,
     `Creators who posted: ${figures.posted}, no content: ${figures.noContent}${figures.contentRate !== null ? `, content rate ${figures.contentRate}%` : ""}`,
-    `Amazon from creator links: ${amazonNow.purchases} orders, ${formatDollars(amazonNow.productSales)} in sales, ${amazonNow.clicks} clicks`,
+    ...amazon.map((row) =>
+      row.uploaded
+        ? `Amazon from creator links${amazon.length > 1 ? ` (${row.brand.name})` : ""}: ${row.now.purchases} orders, ${formatDollars(row.now.productSales)} in sales, ${row.now.clicks} clicks`
+        : `Amazon from creator links${amazon.length > 1 ? ` (${row.brand.name})` : ""}: no Attribution report uploaded yet`,
+    ),
     "",
     `Full report: ${process.env.APP_URL ?? ""}${href({})}`,
   ].join("\n");
@@ -184,6 +198,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
         </Button>
       </PageHeader>
       <ReportTabs current="performance" />
+      <ReportStatus statuses={statuses} />
 
       <div id="report-periods" className="mb-5 flex flex-wrap items-center gap-2">
         {PERIOD_KEYS.filter((key) => key !== "custom").map((key) => (
@@ -264,42 +279,13 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
         </div>
       </section>
 
-      <section aria-label="Amazon from creator links" className="mb-5 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
-        <div className="card grid gap-1.5 p-4">
-          <p className="label">Amazon orders</p>
-          <p className="stat-number text-[28px]">{amazonNow.purchases.toLocaleString("en-US")}</p>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Delta now={amazonNow.purchases} before={amazonBefore.purchases} />
-            <span>from creator links</span>
-          </div>
-        </div>
-        <div className="card grid gap-1.5 p-4">
-          <p className="label">Amazon sales</p>
-          <p className="stat-number text-[28px]">{formatDollars(amazonNow.productSales)}</p>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Delta now={Math.round(amazonNow.productSales)} before={Math.round(amazonBefore.productSales)} money />
-            <span>{amazonNow.unitsSold.toLocaleString("en-US")} units</span>
-          </div>
-        </div>
-        <div className="card grid gap-1.5 p-4">
-          <p className="label">Link clicks</p>
-          <p className="stat-number text-[28px]">{amazonNow.clicks.toLocaleString("en-US")}</p>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Delta now={amazonNow.clicks} before={amazonBefore.clicks} />
-            <span>{amazonNow.detailPageViews.toLocaleString("en-US")} page views</span>
-          </div>
-        </div>
-        <div className="card grid gap-1.5 p-4">
-          <p className="label">Click to order</p>
-          <p className="stat-number text-[28px]">{percent(conversionNow)}</p>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            {conversionNow === null ? <span className="chip border-transparent bg-surface-2">under 10 clicks</span> : <Delta now={conversionNow} before={conversionBefore} points />}
-            <Link href="/reports/amazon" className="link">
-              Amazon sales
-            </Link>
-          </div>
-        </div>
-      </section>
+      {amazon.map((row) =>
+        row.uploaded ? (
+          <AmazonTiles key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} now={row.now} before={row.before} />
+        ) : (
+          <NoAttributionNote key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} className="card mb-5 p-4 text-sm text-muted-foreground" />
+        ),
+      )}
 
       <section aria-label="Rachna's reading of replies" className="mb-5 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-3">
         <div className="card grid gap-1.5 p-4">
@@ -470,6 +456,55 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
         </Table>
       </section>
     </>
+  );
+}
+
+type AmazonFigures = Awaited<ReturnType<typeof attributionTotals>>;
+
+/** What one brand's creator links brought in on Amazon, from its Attribution uploads, against the previous period. */
+function AmazonTiles({ brandName, now, before }: { brandName?: string; now: AmazonFigures; before: AmazonFigures }) {
+  const conversionNow = conversionRate(now);
+  const conversionBefore = conversionRate(before);
+  return (
+    <section aria-label={brandName ? `Amazon from creator links, ${brandName}` : "Amazon from creator links"} className="mb-5">
+      {brandName ? <h2 className="mb-2 text-sm">{brandName}: Amazon from creator links</h2> : null}
+      <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
+        <div className="card grid gap-1.5 p-4">
+          <p className="label">Amazon orders</p>
+          <p className="stat-number text-[28px]">{now.purchases.toLocaleString("en-US")}</p>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <Delta now={now.purchases} before={before.purchases} />
+            <span>from creator links</span>
+          </div>
+        </div>
+        <div className="card grid gap-1.5 p-4">
+          <p className="label">Amazon sales</p>
+          <p className="stat-number text-[28px]">{formatDollars(now.productSales)}</p>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <Delta now={Math.round(now.productSales)} before={Math.round(before.productSales)} money />
+            <span>{now.unitsSold.toLocaleString("en-US")} units</span>
+          </div>
+        </div>
+        <div className="card grid gap-1.5 p-4">
+          <p className="label">Link clicks</p>
+          <p className="stat-number text-[28px]">{now.clicks.toLocaleString("en-US")}</p>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <Delta now={now.clicks} before={before.clicks} />
+            <span>{now.detailPageViews.toLocaleString("en-US")} page views</span>
+          </div>
+        </div>
+        <div className="card grid gap-1.5 p-4">
+          <p className="label">Click to order</p>
+          <p className="stat-number text-[28px]">{percent(conversionNow)}</p>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {conversionNow === null ? <span className="chip border-transparent bg-surface-2">under 10 clicks</span> : <Delta now={conversionNow} before={conversionBefore} points />}
+            <Link href="/reports/amazon" className="link">
+              Amazon sales
+            </Link>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
 

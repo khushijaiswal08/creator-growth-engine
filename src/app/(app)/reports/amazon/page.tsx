@@ -4,13 +4,15 @@ import { Avatar } from "@/components/avatar";
 import { AttributionUpload, BusinessUpload } from "@/components/amazon-upload";
 import { CreatorName } from "@/components/creator-card";
 import { EmptyRow, PageHeader } from "@/components/panel";
+import { NO_ATTRIBUTION_TEXT, ReportStatus } from "@/components/report-status";
 import { ReportTabs } from "@/components/report-tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { attributionByInfluencer, conversionRate, EMPTY_TOTALS, unitsByMonth } from "@/lib/amazon-stats";
-import { viewed } from "@/lib/brand-scope";
+import { attributionByInfluencer, attributionTotals, conversionRate, EMPTY_TOTALS, unitsByMonth } from "@/lib/amazon-stats";
+import { brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
 import { BRANDS, brandName, brandsLabel } from "@/lib/brands";
 import { db } from "@/lib/db";
 import { DAY_MS, formatDateTime, formatDollars, isoDay } from "@/lib/format";
+import { hasAttribution, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Amazon sales" };
@@ -43,7 +45,8 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
   // Someone with one brand imports for it; someone with both picks.
   const uploadBrands = (user.brandId ? BRANDS.filter((brand) => brand.id === user.brandId) : BRANDS).map((brand) => ({ id: brand.id, name: brand.name }));
 
-  const [totals, links, units, imports] = await Promise.all([
+  const viewBrands = brandsIn(view);
+  const [totals, links, units, imports, statuses, brandTotals] = await Promise.all([
     attributionByInfluencer(view.creators, range),
     // Live links, and removed ones that still have numbers.
     db.attributionLink.findMany({
@@ -52,7 +55,11 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
     }),
     unitsByMonth(brandIds, MONTHS_SHOWN, now),
     db.reportImport.findMany({ where: { brandId: { in: brandIds } }, orderBy: { createdAt: "desc" }, take: IMPORTS_SHOWN, select: { id: true, brandId: true, kind: true, fileName: true, periodStart: true, periodEnd: true, rows: true, matched: true, createdAt: true, importedBy: { select: { name: true } } } }),
+    reportStatusFor(view),
+    // Each brand's own total: the two seller accounts are never added together.
+    Promise.all(viewBrands.map((brand) => attributionTotals(withinBrand(view, brand.id)?.creators ?? { id: { in: [] } }, range))),
   ]);
+  const brandSums = viewBrands.map((brand, index) => ({ brand, uploaded: hasAttribution(statuses.find((status) => status.brandId === brand.id)), totals: brandTotals[index] }));
 
   // Every creator with a link, with what their links brought in during the period, best first.
   const byCreator = new Map<string, { id: string; name: string; links: number; campaigns: Set<string> }>();
@@ -66,12 +73,12 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
   const creators = [...byCreator.values()]
     .map((row) => ({ ...row, totals: totals.get(row.id) ?? EMPTY_TOTALS }))
     .sort((a, b) => b.totals.productSales - a.totals.productSales || b.totals.clicks - a.totals.clicks || a.name.localeCompare(b.name));
-  const sum = creators.reduce((all, row) => ({ clicks: all.clicks + row.totals.clicks, purchases: all.purchases + row.totals.purchases, sales: all.sales + row.totals.productSales }), { clicks: 0, purchases: 0, sales: 0 });
 
   return (
     <>
       <PageHeader title="Amazon sales" meta={`${brandsLabel(view.brandId, "Both brands")} ·${creators.length} ${creators.length === 1 ? "creator" : "creators"} with a tracking link`} />
       <ReportTabs current="amazon" />
+      <ReportStatus statuses={statuses} />
 
       <div className="mb-6 grid gap-5 lg:grid-cols-2">
         <section className="card p-5" aria-labelledby="aa-title">
@@ -89,9 +96,12 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
       <section className="card mb-6 overflow-hidden" aria-labelledby="creators-title">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-5 py-4">
           <h2 id="creators-title">Creators on Amazon</h2>
-          <span className="text-sm text-muted-foreground">
-            {sum.clicks.toLocaleString("en-US")} clicks · {sum.purchases.toLocaleString("en-US")} orders · {formatDollars(sum.sales)}
-          </span>
+          {brandSums.map(({ brand, uploaded, totals: sum }) => (
+            <span key={brand.id} className="text-sm text-muted-foreground">
+              {brandSums.length > 1 ? <span className="font-semibold text-foreground">{brand.short}: </span> : null}
+              {uploaded ? `${sum.clicks.toLocaleString("en-US")} clicks · ${sum.purchases.toLocaleString("en-US")} orders · ${formatDollars(sum.productSales)}` : "no Attribution report yet"}
+            </span>
+          ))}
           <nav aria-label="Period" className="ml-auto flex gap-1.5">
             {PERIODS.map((option) => (
               <Link key={option.key} href={option.key === "30" ? "/reports/amazon" : `/reports/amazon?period=${option.key}`} className="chip" aria-current={option.key === period.key ? "true" : undefined}>
@@ -116,6 +126,11 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
           <TableBody>
             {creators.length === 0 ? (
               <EmptyRow colSpan={8}>No tracking links yet. Open a creator, add their Amazon tracking link, then import the Attribution report here.</EmptyRow>
+            ) : !brandSums.some((row) => row.uploaded) ? (
+              // Nothing uploaded for any brand in view: a sentence, not a table of zeros.
+              <EmptyRow colSpan={8}>
+                {NO_ATTRIBUTION_TEXT}. {creators.length} {creators.length === 1 ? "creator already has" : "creators already have"} a tracking link.
+              </EmptyRow>
             ) : (
               creators.map((row) => {
                 const conversion = conversionRate(row.totals);

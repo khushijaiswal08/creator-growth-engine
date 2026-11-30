@@ -5,6 +5,7 @@ import { Avatar } from "@/components/avatar";
 import { CreatorName } from "@/components/creator-card";
 import { EmptyRow, PageHeader } from "@/components/panel";
 import { ProfileLinks } from "@/components/profile-links";
+import { ReportStatus } from "@/components/report-status";
 import { Pill } from "@/components/status-pill";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +16,7 @@ import { db } from "@/lib/db";
 import { formatCount, formatDay, formatDollars, latestDate } from "@/lib/format";
 import { topFollowers } from "@/lib/profile-url";
 import { withQuery } from "@/lib/query-string";
+import { reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
 import { contentCount, contentRate, GRADES, gradeFromRecord } from "@/lib/creator-card";
 import { describeTrackRecord, LATEST_POST_AND_GIFT, trackRecordWhere } from "@/lib/track-record";
@@ -68,7 +70,7 @@ export default async function RankingPage({
   const page = Math.max(1, Number.parseInt(params.page ?? "1", 10) || 1);
 
   // The track records are asked for by the same filter as the roster, so all three queries run at once.
-  const [influencers, records, fromLinks] = await Promise.all([
+  const [influencers, records, fromLinks, statuses] = await Promise.all([
     db.influencer.findMany({
       where: { ...view.influencers, archived: false },
       select: {
@@ -88,6 +90,7 @@ export default async function RankingPage({
     }),
     trackRecordWhere({ influencer: { ...view.influencers, archived: false } }, view),
     attributionByInfluencer(view.creators),
+    reportStatusFor(view),
   ]);
 
   const rows = influencers
@@ -173,6 +176,7 @@ export default async function RankingPage({
           </Link>
         </Button>
       </PageHeader>
+      <ReportStatus statuses={statuses} />
 
       <div className="mb-6 grid gap-3">
         <nav aria-label="Sort" className="flex flex-wrap items-center gap-1.5">
