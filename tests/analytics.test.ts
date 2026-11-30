@@ -496,3 +496,41 @@ test("Creator Connections: totals stay per brand, keep untyped figures empty and
   const salesLine = card.split(/\r?\n/).find((line) => line.trim().startsWith("salesUsd: Math.round("));
   assert.ok(salesLine && !/connection/i.test(salesLine), "Creator Connections never feeds the card's Sales figure");
 });
+
+test("weekly email: Attribution coverage counts each day of the week once, across overlapping files", async () => {
+  const { daysCovered } = await import("@/lib/report-status");
+  const day = (text: string) => new Date(`${text}T00:00:00Z`);
+  const from = day("2026-11-23");
+  const to = day("2026-11-30");
+  assert.deepEqual(daysCovered([], from, to), { covered: 0, days: 7 });
+  assert.deepEqual(daysCovered([{ periodStart: day("2026-11-01"), periodEnd: day("2026-11-30") }], from, to), { covered: 7, days: 7 });
+  assert.deepEqual(daysCovered([{ periodStart: day("2026-11-20"), periodEnd: day("2026-11-25") }, { periodStart: day("2026-11-24"), periodEnd: day("2026-11-26") }], from, to), { covered: 4, days: 7 });
+  assert.deepEqual(daysCovered([{ periodStart: day("2026-11-30"), periodEnd: day("2026-12-05") }], from, to), { covered: 0, days: 7 }, "a file starting the day after the week covers none of it");
+});
+
+test("weekly email: changes against the week before, the Amazon line, and the report link", async () => {
+  const { amazonLine, changeText, rateText, reportLink } = await import("@/lib/weekly-summary");
+  assert.equal(changeText(5, 2), "(3 more than the week before)");
+  assert.equal(changeText(1, 4), "(3 fewer than the week before)");
+  assert.equal(changeText(2, 2), "(same as the week before)");
+  assert.equal(rateText(40, 50), "40% (10 points down on the week before)");
+  assert.equal(rateText(40, null), "40%");
+  assert.match(rateText(null, 20), /^–/);
+  assert.match(amazonLine({ covered: 0, days: 7 }), /no Attribution report covers last week/);
+  const full = amazonLine({ covered: 7, days: 7, orders: 5, salesUsd: 230.4, before: { orders: 3, salesUsd: 190 } });
+  assert.match(full, /5 orders, \$230 in sales/);
+  assert.match(full, /week before: 3 orders, \$190; sales \$40 more than the week before/);
+  assert.doesNotMatch(full, /covers/);
+  const part = amazonLine({ covered: 3, days: 7, orders: 1, salesUsd: 20, before: null });
+  assert.match(part, /1 order, \$20/);
+  assert.match(part, /covers 3 of the 7 days/);
+  assert.match(part, /no comparison/);
+  const week = resolvePeriod("last-week", undefined, undefined, NOW);
+  const link = reportLink("https://example.test/", "ridhi", week);
+  assert.equal(link, `https://example.test/reports/performance?period=custom&from=${dayValueInZone(week.from)}&to=${dayValueInZone(new Date(week.to.getTime() - 1))}&brand=ridhi`);
+  // The link opens exactly the week the email counted, whenever it is clicked.
+  const params = new URL(link).searchParams;
+  const opened = resolvePeriod(params.get("period") ?? undefined, params.get("from") ?? undefined, params.get("to") ?? undefined, new Date("2027-02-01T09:00:00Z"));
+  assert.equal(opened.from.getTime(), week.from.getTime());
+  assert.equal(opened.to.getTime(), week.to.getTime());
+});

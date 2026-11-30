@@ -11,7 +11,7 @@ import { ReportTabs } from "@/components/report-tabs";
 import { attributionByInfluencer, attributionTotals, conversionRate, monthsTouching } from "@/lib/amazon-stats";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { brandsIn, viewed } from "@/lib/brand-scope";
+import { brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
 import { brandsLabel } from "@/lib/brands";
 import { contentRate } from "@/lib/creator-card";
 import { CONNECTIONS_EXPLAINED, CONNECTIONS_LABEL, type ConnectionsTotals, formatPlainMonth } from "@/lib/creator-connections";
@@ -71,10 +71,16 @@ function Delta({ now, before, points = false, money = false }: { now: number | n
  * the period and the week-by-week table. Amazon orders and sales come from the
  * imported Attribution reports (Reports > Amazon sales).
  */
-export default async function PerformancePage({ searchParams }: { searchParams: Promise<{ period?: string; from?: string; to?: string; campaign?: string }> }) {
+export default async function PerformancePage({ searchParams }: { searchParams: Promise<{ period?: string; from?: string; to?: string; campaign?: string; brand?: string }> }) {
   const user = await requireUser();
-  const view = viewed(user);
   const params = await searchParams;
+  // A brand in the link (the weekly email links each brand's own report) narrows the report to that brand.
+  // withinBrand is null for a brand outside what the person may see, so the link can never widen the view.
+  const narrowed = params.brand ? withinBrand(viewed(user), params.brand) : null;
+  const view = narrowed ?? viewed(user);
+  const brandParam = narrowed?.brandId ?? undefined;
+  // Only worth a note when the link shows less than the sidebar choice would.
+  const linkNarrowed = narrowed !== null && viewed(user).brandId !== narrowed.brandId;
   const now = new Date();
   const period = resolvePeriod(params.period, params.from, params.to, now);
   const listCampaigns = () => db.campaign.findMany({ where: openCampaignIn(view), orderBy: { name: "asc" }, select: { id: true, name: true, brandId: true } });
@@ -83,7 +89,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
   const chosen = checked?.find((campaign) => campaign.id === params.campaign) ?? null;
   const where = chosen ? { id: chosen.id } : view.campaigns;
   // The period is always set, so the link always has a "?": the Export button's replace() relies on it.
-  const href = (overrides: Record<string, string | undefined>) => withQuery("/reports/performance", { period: period.key, from: params.from, to: params.to, campaign: chosen?.id, ...overrides });
+  const href = (overrides: Record<string, string | undefined>) => withQuery("/reports/performance", { period: period.key, from: params.from, to: params.to, campaign: chosen?.id, brand: brandParam, ...overrides });
 
   const earlier = previousPeriod(period);
   const messagedIn = (range: { from: Date; to: Date }) => db.message.groupBy({ by: ["campaignCreatorId"], where: { direction: "outbound", sentAt: { gte: range.from, lt: range.to }, campaignCreator: { campaign: where } } });
@@ -213,13 +219,22 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       </PageHeader>
       <ReportTabs current="performance" />
       <ReportStatus statuses={statuses} />
+      {linkNarrowed ? (
+        <p className="mb-3 text-xs text-muted-foreground">
+          Showing {brandsLabel(view.brandId)} only, as the link asked.{" "}
+          <Link href={href({ brand: undefined })} className="link">
+            Show every brand you look at
+          </Link>
+        </p>
+      ) : null}
 
-      <PeriodPicker path="/reports/performance" period={period} from={params.from} to={params.to} keep={{ campaign: chosen?.id }}>
+      <PeriodPicker path="/reports/performance" period={period} from={params.from} to={params.to} keep={{ campaign: chosen?.id, brand: brandParam }}>
         {campaigns.length > 1 ? (
           <form method="get" className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
             <input type="hidden" name="period" value={period.key} />
             {params.from ? <input type="hidden" name="from" value={params.from} /> : null}
             {params.to ? <input type="hidden" name="to" value={params.to} /> : null}
+            {brandParam ? <input type="hidden" name="brand" value={brandParam} /> : null}
             <label htmlFor="report-campaign">Campaign</label>
             <AutoSubmitSelect id="report-campaign" name="campaign" defaultValue={chosen?.id ?? ""} className="h-8 w-auto text-xs font-semibold">
               <option value="">All campaigns</option>

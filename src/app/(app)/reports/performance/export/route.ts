@@ -1,6 +1,6 @@
 import { attributionTotals } from "@/lib/amazon-stats";
 import { inBatches } from "@/lib/batches";
-import { brandsIn, viewed } from "@/lib/brand-scope";
+import { brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
 import { csvLine, csvResponse, fileSlug } from "@/lib/csv-out";
 import { db } from "@/lib/db";
 import { formatMonth, formatShortDay } from "@/lib/format";
@@ -37,8 +37,10 @@ const PRODUCT_HEADERS = [
 /** The performance dashboard as CSV: one row per week or month in the period, then the total, then the products gifted in the period. */
 export async function GET(request: Request) {
   const user = await requireUser();
-  const view = viewed(user);
   const params = new URL(request.url).searchParams;
+  // The same narrowing as the page: a brand in the link narrows to it, and never widens what the person may see.
+  const asBrand = params.get("brand");
+  const view = (asBrand ? withinBrand(viewed(user), asBrand) : null) ?? viewed(user);
   const period = resolvePeriod(params.get("period") ?? undefined, params.get("from") ?? undefined, params.get("to") ?? undefined);
   const asked = params.get("campaign");
   const campaign = asked ? await db.campaign.findFirst({ where: { id: asked, ...view.campaigns }, select: { id: true, name: true, brandId: true } }) : null;

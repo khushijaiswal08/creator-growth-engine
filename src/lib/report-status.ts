@@ -1,5 +1,6 @@
 import { type BrandScope, brandsIn, withinBrand } from "@/lib/brand-scope";
 import { db } from "@/lib/db";
+import { DAY_MS, dayValueInZone } from "@/lib/format";
 
 /**
  * What the report pages are built from, brand by brand: which Amazon files
@@ -55,6 +56,37 @@ export function tagCoverage(status: Pick<BrandDataStatus, "deliveredCreators" | 
   if (status.deliveredCreators <= 0) return null;
   const tagged = Math.min(status.taggedDelivered, status.deliveredCreators);
   return { tagged, of: status.deliveredCreators, percent: Math.round((tagged / status.deliveredCreators) * 100) };
+}
+
+/**
+ * How many calendar days of [fromDay, toDay) (plain dates at UTC midnight, the end day left out) the
+ * uploaded Attribution files cover between them. Files that overlap count each day once.
+ */
+export function daysCovered(files: { periodStart: Date; periodEnd: Date }[], fromDay: Date, toDay: Date): { covered: number; days: number } {
+  const days = Math.max(0, Math.round((toDay.getTime() - fromDay.getTime()) / DAY_MS));
+  let covered = 0;
+  for (let index = 0; index < days; index += 1) {
+    const day = fromDay.getTime() + index * DAY_MS;
+    if (files.some((file) => file.periodStart.getTime() <= day && file.periodEnd.getTime() >= day)) covered += 1;
+  }
+  return { covered, days };
+}
+
+/** The calendar day (a plain date at UTC midnight) an instant falls on, on the team's clock. */
+const zoneDay = (instant: Date) => new Date(`${dayValueInZone(instant)}T00:00:00Z`);
+
+/**
+ * How much of a period one brand's Attribution uploads cover: { covered: 0 } means no file reaches it, so
+ * its link sales are unknown rather than zero. Only this brand's files are read.
+ */
+export async function attributionCoverage(brandId: string, range: { from: Date; to: Date }): Promise<{ covered: number; days: number }> {
+  const fromDay = zoneDay(range.from);
+  const toDay = zoneDay(range.to);
+  const files = await db.reportImport.findMany({
+    where: { brandId, kind: "attribution", periodStart: { lt: toDay }, periodEnd: { gte: fromDay } },
+    select: { periodStart: true, periodEnd: true },
+  });
+  return daysCovered(files, fromDay, toDay);
 }
 
 /** One brand's status, inside the given scope. */

@@ -271,6 +271,11 @@ for (const [mine, theirs] of [
     const performancePage = await (await get(cookie, "/reports/performance?period=this-month")).text();
     assert.match(performancePage, new RegExp(mine === "ridhi" ? "\$7,771" : "\$8,882"), "Performance shows the own brand's Creator Connections sales");
     assert.doesNotMatch(performancePage, new RegExp(theirs === "ridhi" ? "\$7,771" : "\$8,882"), "never the other brand's");
+    // A brand in the Performance link (the weekly email's report link) narrows the report; naming the other brand never widens it.
+    const askedOther = await (await get(cookie, `/reports/performance?period=this-month&brand=${theirs}`)).text();
+    assert.match(askedOther, new RegExp(mine === "ridhi" ? "\$7,771" : "\$8,882"), "a link naming the other brand still shows only the own brand");
+    assert.doesNotMatch(askedOther, new RegExp(theirs === "ridhi" ? "\$7,771" : "\$8,882"), "and never the other brand's figures");
+    assert.equal((await get(cookie, `/reports/performance/export?period=this-month&brand=${theirs}`)).status, 200);
     const rankingPage = await (await get(cookie, "/influencers/ranking?period=this-quarter&sort=perDollar")).text();
     assert.doesNotMatch(rankingPage, new RegExp(`${theirs} creator`), "the ranking page never lists the other brand's creator");
     // The scheduler endpoint needs its secret, cookie or not.

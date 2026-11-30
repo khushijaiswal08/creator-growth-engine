@@ -321,7 +321,8 @@ export async function sendWeeklySummaryNow(): Promise<FormState> {
   await requireAdmin();
   const { weeklySummary, summaryText } = await import("@/lib/weekly-summary");
   const { sendSummaryEmail } = await import("@/lib/email");
-  const { subject, text } = summaryText(await weeklySummary());
+  const { appBaseUrl } = await import("@/lib/app-url");
+  const { subject, text } = summaryText(await weeklySummary(), await appBaseUrl());
   const result = await sendSummaryEmail(subject, text);
   if (!result.sent) return { error: `Not sent: ${result.reason}` };
   return { message: `Sent "${subject}" to ${process.env.SUMMARY_EMAIL_TO?.trim()}.` };
