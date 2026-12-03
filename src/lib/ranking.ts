@@ -55,7 +55,7 @@ export const SORT_GROUPS: { label: string; keys: SortKey[] }[] = [
 ];
 
 /** The words for the two orders of a sort: dates read newest/oldest, the name reads A to Z. */
-export function sortOrderWords(sort: SortKey): { normal: string; reversed: string; normalShort: string; reversedShort: string } {
+export function sortOrderWords(sort: string): { normal: string; reversed: string; normalShort: string; reversedShort: string } {
   if (sort === "recent" || sort === "added") return { normal: "Newest first", reversed: "Oldest first", normalShort: "newest first", reversedShort: "oldest first" };
   if (sort === "name") return { normal: "A to Z", reversed: "Z to A", normalShort: "A to Z", reversedShort: "Z to A" };
   return { normal: "High to low (top to bottom)", reversed: "Low to high (bottom to top)", normalShort: "high to low", reversedShort: "low to high" };
@@ -78,6 +78,16 @@ export const TIER_ORDER = ["platinum", "gold", "silver", "bronze", "entry"];
 
 type Range = { from: Date; to: Date };
 
+/**
+ * The start (midnight on the team's clock) of the day `offset` days from today: -29 is the first day of "the last
+ * 30 days", 1 is tomorrow. Counted in calendar days (not 24-hour steps), so the edges stay on midnight across a
+ * clock change. A date on or after zoneDayStart(-(n - 1)) is less than n whole days ago by daysAgo.
+ */
+export function zoneDayStart(offset: number, now = new Date()): Date {
+  const today = new Date(`${dayValueInZone(now)}T12:00:00Z`);
+  return parseDayInZone(new Date(today.getTime() + offset * DAY_MS).toISOString().slice(0, 10))!;
+}
+
 /** A period choice as exact boundaries in the app time zone; null for all time. Unknown input means all time. */
 export function rankingRange(key: string | undefined, now = new Date()): { key: RankingPeriodKey; label: string; range: Range | null } {
   if (key === "this-quarter") {
@@ -85,11 +95,8 @@ export function rankingRange(key: string | undefined, now = new Date()): { key: 
     return { key, label: RANKING_PERIODS[key], range: { from: quarter.from, to: quarter.to } };
   }
   if (key === "90-days") {
-    // Today and the 89 days before it, as whole days on the team's clock. Counting in calendar
-    // days (not 90 x 24 hours) keeps the edges on midnight across a clock change.
-    const today = new Date(`${dayValueInZone(now)}T12:00:00Z`);
-    const day = (offset: number) => parseDayInZone(new Date(today.getTime() + offset * DAY_MS).toISOString().slice(0, 10))!;
-    return { key, label: RANKING_PERIODS[key], range: { from: day(-89), to: day(1) } };
+    // Today and the 89 days before it, as whole days on the team's clock.
+    return { key, label: RANKING_PERIODS[key], range: { from: zoneDayStart(-89, now), to: zoneDayStart(1, now) } };
   }
   return { key: "all", label: RANKING_PERIODS.all, range: null };
 }
@@ -299,8 +306,17 @@ export function sortRanking<T extends SortableRow>(rows: T[], sort: SortKey, rev
         return b.content - a.content || (b.rate ?? -1) - (a.rate ?? -1) || b.followers - a.followers;
     }
   };
-  const withFigure = rows.filter((row) => !missingForSort(row, sort)).sort(compare);
-  const without = rows.filter((row) => missingForSort(row, sort)).sort(compare);
+  return sortBlanksLast(rows, compare, (row) => missingForSort(row, sort), reversed);
+}
+
+/**
+ * Sorts rows in place by `compare` (the normal order: biggest, newest or A first). Rows `missing` a figure go
+ * last in both orders: the reversed order reverses only the rows that have one. Shared by the ranking and the
+ * Creators list, so blanks behave the same on both.
+ */
+export function sortBlanksLast<T>(rows: T[], compare: (a: T, b: T) => number, missing: (row: T) => boolean, reversed = false): T[] {
+  const withFigure = rows.filter((row) => !missing(row)).sort(compare);
+  const without = rows.filter((row) => missing(row)).sort(compare);
   if (reversed) withFigure.reverse();
   rows.splice(0, rows.length, ...withFigure, ...without);
   return rows;
@@ -676,7 +692,7 @@ const selected = (value: string) => (value === "any" ? "" : value);
  * The Filter panel's groups and controls, with the current choices filled in. The client component only draws
  * this and turns the choices back into the address; every value it can send is one rankingParams reads.
  */
-export function filterPanel(params: RankingParams, context: PanelContext): PanelGroup[] {
+export function filterPanel(params: RankingParams, context: PanelContext, { period = true }: { period?: boolean } = {}): PanelGroup[] {
   const p = params;
   const tierNames = orderTiers([...context.tiers, ...p.tier.filter((tier) => tier !== "any" && tier !== "none")]);
   const platforms = PLATFORM_KEYS.filter((platform) => context.platforms.includes(platform) || p.platform.includes(platform));
@@ -684,7 +700,7 @@ export function filterPanel(params: RankingParams, context: PanelContext): Panel
   const campaignKnown = !p.campaign || context.campaigns.some((campaign) => campaign.id === p.campaign);
   const usValue = p.us === "yes" ? "1" : p.us === "no" ? "0" : "";
 
-  return [
+  const groups: PanelGroup[] = [
     {
       title: "Period",
       controls: [
@@ -783,6 +799,8 @@ export function filterPanel(params: RankingParams, context: PanelContext): Panel
       ],
     },
   ];
+  // The Creators list shows all-time figures only, so it has no Period choice.
+  return period ? groups : groups.filter((group) => group.title !== "Period");
 }
 
 /* ---------- Loading ---------- */
@@ -799,12 +817,37 @@ export type RankingResult = {
 /** Every creator in view, filtered and sorted as chosen (all pages), plus what the Filter panel can offer in this view. */
 export async function loadRanking(view: BrandScope, params: RankingParams, now = new Date()): Promise<RankingResult> {
   const period = rankingRange(params.period, now);
-  const live = { ...view.influencers, archived: false } satisfies Prisma.InfluencerWhereInput;
+  const [loaded, campaigns] = await Promise.all([
+    loadRankingRows(view, { archived: false }, period.range),
+    db.campaign.findMany({ where: view.campaigns, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+  ]);
+  const { rows: all, tiers, platforms, owners } = loaded;
+  const rows = all.filter((row) => matchesFilters(row, params, now));
+  sortRanking(rows, params.sort, params.reversed);
+  return { rows, total: all.length, tiers, platforms, period, owners, campaigns };
+}
+
+export type RankingRowsResult = {
+  rows: RankingRow[];
+  /** Tier names on file (lowercase, in the portal's order) and platforms among these creators. */
+  tiers: string[];
+  platforms: Platform[];
+  /** The owners of these creators' campaigns in view, A to Z. */
+  owners: { id: string; name: string }[];
+};
+
+/**
+ * A ranking row for every creator in view that `where` picks (always inside the brand scope), unfiltered and
+ * unsorted, with the figures counted over `range` (null: all time). The ranking reads every live creator; the
+ * Creators list reads the ones its database filters left, when a filter or sort needs a ranking figure.
+ */
+export async function loadRankingRows(view: BrandScope, where: Prisma.InfluencerWhereInput, range: Range | null): Promise<RankingRowsResult> {
+  const live = { AND: [view.influencers, where] } satisfies Prisma.InfluencerWhereInput;
   const creators: Prisma.CampaignCreatorWhereInput = { AND: [view.creators, { influencer: live }] };
   const brands = brandsIn(view);
 
   // Posts, gifts and campaign places are read flat (a few fields each) beside the roster, not nested under it.
-  const [influencers, records, posts, gifts, places, campaigns, linksByBrand] = await Promise.all([
+  const [influencers, records, posts, gifts, places, linksByBrand] = await Promise.all([
     db.influencer.findMany({
       where: live,
       select: {
@@ -830,10 +873,10 @@ export async function loadRanking(view: BrandScope, params: RankingParams, now =
     }),
     // Only campaign rows inside the scope, so the stage, owner, campaign, deal and mood filters never see the other brand.
     db.campaignCreator.findMany({ where: creators, select: { influencerId: true, campaignId: true, status: true, ownerId: true, collaborationType: true, replyWarmth: true, owner: { select: { id: true, name: true } } } }),
-    db.campaign.findMany({ where: view.campaigns, select: { id: true, name: true }, orderBy: { name: "asc" } }),
     // One query per brand, so a creator's sales are never added across the two seller accounts.
-    Promise.all(brands.map(async (brand) => [brand.id, await attributionByInfluencer(withinBrand(view, brand.id)?.creators ?? { id: { in: [] } }, period.range ?? undefined)] as const)),
+    Promise.all(brands.map(async (brand) => [brand.id, await attributionByInfluencer(withinBrand(view, brand.id)?.creators ?? { id: { in: [] } }, range ?? undefined)] as const)),
   ]);
+
   const suppressions = await loadSuppressions(influencers.map((row) => ({ email: row.email, profiles: row.profiles })));
 
   const postsOf = new Map<string, { postedAt: Date | null; createdAt: Date }[]>();
@@ -868,7 +911,7 @@ export async function loadRanking(view: BrandScope, params: RankingParams, now =
     // Rachna's verdict reads every live gift, as on the creator card.
     const lastGift = latestDate(ownGifts.map((gift) => gift.shippedAt ?? gift.createdAt));
     // Only gifts that went out count, for every period and every gift filter: a gift waiting for approval may still lose items.
-    const sent = rankingGifts(ownGifts, period.range);
+    const sent = rankingGifts(ownGifts, range);
     const counted = sent.counted;
     const links = new Map<string, AttributionTotals>();
     for (const [brandId, totals] of linksByBrand) {
@@ -886,7 +929,7 @@ export async function loadRanking(view: BrandScope, params: RankingParams, now =
       engagement,
       gifts: counted.length,
       giftsEver: sent.ever,
-      content: period.range ? ownPosts.filter((post) => postInPeriod(post, period.range)).length : contentEver,
+      content: range ? ownPosts.filter((post) => postInPeriod(post, range)).length : contentEver,
       contentEver,
       postsEver: record?.posts ?? 0,
       rate: contentRate({ delivered: record?.delivered ?? 0, noContent: record?.noContent ?? 0 }),
@@ -908,17 +951,7 @@ export async function loadRanking(view: BrandScope, params: RankingParams, now =
     };
   });
 
-  const rows = all.filter((row) => matchesFilters(row, params, now));
-  sortRanking(rows, params.sort, params.reversed);
   const tiers = [...new Set(influencers.map((row) => row.amazonTier?.toLowerCase()).filter((value): value is string => Boolean(value)))].sort((a, b) => tierRank(a) - tierRank(b));
   const platforms = PLATFORM_KEYS.filter((platform) => influencers.some((row) => row.profiles.some((profile) => profile.platform === platform)));
-  return {
-    rows,
-    total: all.length,
-    tiers,
-    platforms,
-    period,
-    owners: [...owners].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)),
-    campaigns,
-  };
+  return { rows: all, tiers, platforms, owners: [...owners].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)) };
 }

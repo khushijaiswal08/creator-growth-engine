@@ -974,3 +974,127 @@ test("ranking gifts: only gifts that went out count, for every gift filter and L
   const later = rankingGifts([shipped], rankingRange("90-days", day("2026-12-03")).range);
   assert.deepEqual([later.ever, later.counted.length], [1, 0], "ever ignores the period, counted does not");
 });
+
+/* ---------- Creators list: Filter and Sort dropdowns (3 Dec) ---------- */
+
+test("creators list: the address round-trips, defaults stay out, and the list keeps its own search, archive and page", async () => {
+  const { creatorsParams, creatorsQuery } = await import("@/lib/creators-list");
+  const empty = creatorsParams({});
+  assert.deepEqual([empty.sort, empty.reversed, empty.archived, empty.q, empty.page], ["name", false, false, "", 1]);
+  assert.deepEqual(Object.values(creatorsQuery(empty)).filter(Boolean), [], "defaults stay out of the address");
+  const choice = creatorsParams({ q: "  Maya Home ", archived: "1", page: "3", sort: "sales", dir: "asc", grade: "star", tier: "gold", stage: "talking", period: "90-days", min: "10000" });
+  assert.equal(choice.q, "Maya Home", "the search is kept as typed (trimmed), not lowercased");
+  assert.equal(choice.filters.q, "", "the ranking's own name/handle/bio search is not used");
+  assert.equal(choice.filters.period, "all", "the list has no period: its figures are all time");
+  assert.deepEqual([choice.sort, choice.reversed, choice.archived, choice.page], ["sales", true, true, 3]);
+  const query = creatorsQuery(choice);
+  assert.equal(query.period, undefined);
+  assert.deepEqual([query.q, query.archived, query.page, query.sort, query.dir, query.grade, query.tier, query.stage, query.min], ["Maya Home", "1", "3", "sales", "asc", "star", "gold", "talking", "10000"]);
+  assert.deepEqual(creatorsParams(query), choice, "a copied link opens the same view");
+  assert.equal(creatorsParams({ sort: "posts" }).sort, "name", "a ranking-only sort falls back to the name");
+  // Old links keep working: ?q=...&archived=1&page=2.
+  const old = creatorsParams({ q: "maya", archived: "1", page: "2" });
+  assert.deepEqual([old.q, old.archived, old.page], ["maya", true, 2]);
+});
+
+test("creators list: database filters stay inside the brand scope, and only ranking figures need the slower path", async () => {
+  const { viewed } = await import("@/lib/brand-scope");
+  const { creatorsParams, creatorsWhere, needsRankingRows } = await import("@/lib/creators-list");
+  const view = viewed({ id: "u1", brandId: "ridhi", viewBrand: null });
+  const now = new Date("2026-12-03T09:00:00Z");
+  const choice = creatorsParams({ q: "maya", worked: "yes", posted: "no", gifts: "none", stage: "talking", owner: "none", campaign: "c1", deal: "none", warmth: "hot", min: "10000", max: "49999", platform: "youtube", tier: "gold,none", gmv: "recent", email: "yes", added: "30-days" });
+  const where = creatorsWhere(view, choice, now);
+  const and = (where.AND as object[]) ?? [];
+  assert.deepEqual(and[0], view.influencers, "the brand scope comes first");
+  assert.deepEqual(and[1], { archived: false });
+  // Every campaign relation filter carries the brand's campaign filter, so the other brand never counts.
+  let relations = 0;
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "campaigns" && value && typeof value === "object" && node !== view.influencers) {
+        const inner = (value as Record<string, { AND?: unknown[] } | undefined>).some;
+        if (inner?.AND) {
+          relations += 1;
+          assert.deepEqual(inner.AND[0], view.creators);
+        }
+      }
+      walk(value);
+    }
+  };
+  walk(where);
+  assert.equal(relations, 4, "worked, never gifted, posted and the campaign filters each read campaigns");
+  assert.equal(needsRankingRows(choice), false, "all of these are answered by the database");
+  for (const extra of [{ grade: "star" }, { rate: "half" }, { gifts: "two" }, { last: "never" }, { links: "sold" }, { us: "1" }, { dnc: "hide" }, { sort: "recent" }]) {
+    assert.equal(needsRankingRows(creatorsParams(extra)), true, JSON.stringify(extra));
+  }
+  for (const extra of [{ sort: "sales" }, { sort: "followers" }, { worked: "no" }, { gifts: "one" }, { email: "no" }, { archived: "1" }]) {
+    assert.equal(needsRankingRows(creatorsParams(extra)), false, JSON.stringify(extra));
+  }
+  // Both brands: no scope filter is added, but the archive choice still is.
+  const both = creatorsWhere(viewed({ id: "u2", brandId: null, viewBrand: null }), creatorsParams({ archived: "1" }), now);
+  assert.deepEqual(both, { AND: [{}, { archived: true }] });
+});
+
+test("creators list: the database day edges match the ranking's whole days on the team clock", async () => {
+  const { daysAgo, zoneDayStart, rankingRange } = await import("@/lib/ranking");
+  const now = new Date("2026-12-03T09:00:00Z");
+  assert.equal(zoneDayStart(-89, now).getTime(), rankingRange("90-days", now).range!.from.getTime(), "the same edge as the ranking's 90 days");
+  for (let hours = 0; hours < 24 * 40; hours += 7) {
+    const day = new Date(now.getTime() - hours * 60 * 60 * 1000);
+    assert.equal(day >= zoneDayStart(-29, now), daysAgo(day, now) < 30, day.toISOString());
+  }
+});
+
+test("creators list: every column sorts, blanks go last in both orders, ties go by name", async () => {
+  const { CREATOR_SORT_GROUPS, CREATOR_SORT_KEYS, sortCreators } = await import("@/lib/creators-list");
+  const listed = CREATOR_SORT_GROUPS.flatMap((group) => group.keys);
+  assert.deepEqual([...listed].sort(), [...CREATOR_SORT_KEYS].sort());
+  assert.equal(listed.length, new Set(listed).size);
+  type Entry = import("@/lib/creators-list").CreatorSortEntry;
+  const figures = (extra: Partial<NonNullable<Entry["figures"]>> = {}) => ({ gifts: 0, giftValueUsd: null, content: 0, views: null, clicks: null, orders: null, salesUsd: null, ...extra });
+  const entry = (id: string, extra: Partial<Entry> = {}): Entry => ({ id, name: id, added: new Date("2026-01-01T00:00:00Z"), followers: 0, campaigns: 0, lastWorked: null, figures: undefined, ...extra });
+  const ids = (rows: Entry[]) => rows.map((row) => row.id);
+  const rows = [entry("Cara", { figures: figures({ salesUsd: 10 }) }), entry("abe"), entry("Bo", { figures: figures({ salesUsd: 99 }) }), entry("dee", { figures: figures({ salesUsd: 10 }) })];
+  assert.deepEqual(ids(sortCreators([...rows], "sales")), ["Bo", "Cara", "dee", "abe"], "no sales figure goes last; equal sales go A to Z");
+  assert.deepEqual(ids(sortCreators([...rows], "sales", true)), ["dee", "Cara", "Bo", "abe"], "and stays last when reversed");
+  assert.deepEqual(ids(sortCreators([...rows], "name")), ["abe", "Bo", "Cara", "dee"], "A to Z, whatever the case");
+  assert.deepEqual(ids(sortCreators([...rows], "name", true)), ["dee", "Cara", "Bo", "abe"]);
+  // Gifts and content show 0, never a dash: a 0 is a real figure.
+  const gifts = [entry("none"), entry("two", { figures: figures({ gifts: 2 }) }), entry("zero", { figures: figures() })];
+  assert.deepEqual(ids(sortCreators([...gifts], "gifts", true)), ["zero", "none", "two"]);
+  // Followers 0 means no figure.
+  const size = [entry("blank"), entry("big", { followers: 90_000 }), entry("small", { followers: 900 })];
+  assert.deepEqual(ids(sortCreators([...size], "followers", true)), ["small", "big", "blank"]);
+  const dates = [entry("never"), entry("old", { lastWorked: new Date("2026-01-01T00:00:00Z") }), entry("new", { lastWorked: new Date("2026-11-01T00:00:00Z") })];
+  assert.deepEqual(ids(sortCreators([...dates], "recent")), ["new", "old", "never"]);
+  assert.deepEqual(ids(sortCreators([...dates], "recent", true)), ["old", "new", "never"]);
+  const added = [entry("jan"), entry("nov", { added: new Date("2026-11-01T00:00:00Z") })];
+  assert.deepEqual(ids(sortCreators([...added], "added")), ["nov", "jan"]);
+  const camps = [entry("one", { campaigns: 1 }), entry("three", { campaigns: 3 }), entry("zero")];
+  assert.deepEqual(ids(sortCreators([...camps], "campaigns")), ["three", "one", "zero"]);
+});
+
+test("creators list: Show archived is a filter with a chip, the panel has no period, Clear all keeps the sort", async () => {
+  const { creatorsActiveCount, creatorsChips, creatorsCleared, creatorsPanel, creatorsParams, creatorsQuery } = await import("@/lib/creators-list");
+  const names = { owners: [{ id: "u1", name: "Aditi" }], campaigns: [{ id: "c1", name: "Ridhi outreach" }] };
+  const choice = creatorsParams({ archived: "1", grade: "star", owner: "u1", q: "rug", sort: "views", dir: "asc", page: "4" });
+  const chips = creatorsChips(choice, names);
+  assert.deepEqual(chips.map((chip) => chip.label), ["Archived creators", "Rachna says: Star", "Owner: Aditi", "Search: rug"]);
+  assert.equal(chips[0].without.archived, false);
+  assert.deepEqual(chips[1].without.filters.grade, []);
+  assert.ok(chips.every((chip) => chip.without.page === 1 && chip.without.sort === "views"), "removing a chip goes back to page 1 and keeps the sort");
+  assert.equal(chips[3].without.q, "");
+  assert.equal(creatorsActiveCount(choice), 3, "archived counts; the search does not");
+  assert.deepEqual(Object.entries(creatorsQuery(creatorsCleared(choice))).filter((entry) => entry[1]), [["sort", "views"], ["dir", "asc"]]);
+  const groups = creatorsPanel(choice, { ...names, tiers: [], platforms: ["instagram"], linksAvailable: true });
+  assert.deepEqual(groups.map((group) => group.title), ["Show", "Track record with us", "Size", "Amazon and sales", "Where they are and how to reach them", "Where they stand in our campaigns"]);
+  const archived = groups[0].controls[0];
+  assert.ok(archived.kind === "select" && archived.param === "archived" && archived.value === "1");
+  const gifts = groups.flatMap((group) => group.controls).find((control) => control.kind === "select" && control.param === "gifts");
+  assert.ok(gifts && gifts.help?.startsWith("Counts gifts that went out"));
+  // Email is a yes/no choice only: the panel never carries an address.
+  const email = groups.flatMap((group) => group.controls).find((control) => control.kind === "select" && control.param === "email");
+  assert.ok(email && email.kind === "select");
+  assert.deepEqual(email.options.map((option) => option.value), ["", "yes", "no"]);
+});

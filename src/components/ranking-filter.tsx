@@ -51,7 +51,7 @@ const isOn = (control: PanelControl, draft: Draft) => {
   return Array.isArray(value) ? value.length > 0 : Boolean(value);
 };
 
-/** The panel's id, also the address bar #hash that opens it before the page's JavaScript has loaded. */
+/** The panel's usual id, also the address bar #hash that opens it before the page's JavaScript has loaded. */
 const PANEL_ID = "ranking-filters";
 const FOCUSABLE = "summary, select:not([disabled]), input:not([disabled]):not([type=hidden]), button:not([disabled]), a[href]";
 
@@ -59,14 +59,28 @@ const FOCUSABLE = "summary, select:not([disabled]), input:not([disabled]):not([t
 let focusAfterApply = false;
 
 /**
- * The "Filter" button on the Creator ranking: every filter in one panel (a pop-over on a laptop, a bottom
+ * The "Filter" button on the Creator ranking and the Creators list: every filter in one panel (a pop-over on a laptop, a bottom
  * sheet on a phone). Nothing changes until Apply, which puts the choices in the address bar (lists
  * comma-joined) so the server filters, the CSV follows and a copied link opens the same view.
  *
- * Before the JavaScript loads (or without it) the button is a link to #ranking-filters, which shows the panel
+ * Before the JavaScript loads (or without it) the button is a link to #<panelId>, which shows the panel
  * through CSS, and the panel is a plain GET form whose fields carry the address bar names, so it still works.
+ * `keep` is what the panel does not change (sort, order, search); the page number is never kept, so applying
+ * filters goes back to page 1.
  */
-export function RankingFilter({ groups, active, keep, path }: { groups: PanelGroup[]; active: number; keep: Record<string, string | undefined>; path: string }) {
+export function RankingFilter({
+  groups,
+  active,
+  keep,
+  path,
+  panelId = PANEL_ID,
+}: {
+  groups: PanelGroup[];
+  active: number;
+  keep: Record<string, string | undefined>;
+  path: string;
+  panelId?: string;
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [wide, setWide] = useState(true);
@@ -93,12 +107,12 @@ export function RankingFilter({ groups, active, keep, path }: { groups: PanelGro
       button.current?.focus();
     }
     // Opened through the #hash before the JavaScript loaded: carry on with it open, and drop the hash so CSS no longer holds it open.
-    if (window.location.hash === `#${PANEL_ID}`) {
+    if (window.location.hash === `#${panelId}`) {
       window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
       setWide(window.matchMedia("(min-width: 768px)").matches);
       setOpen(true);
     }
-  }, []);
+  }, [panelId]);
 
   // Opening moves the keyboard into the panel: its first choice.
   useEffect(() => {
@@ -177,11 +191,11 @@ export function RankingFilter({ groups, active, keep, path }: { groups: PanelGro
         <Button asChild variant="outline" className={cn("w-full max-md:h-11 md:w-auto", active > 0 && "border-primary text-primary-text")}>
           <a
             ref={button}
-            href={`#${PANEL_ID}`}
+            href={`#${panelId}`}
             role="button"
             aria-haspopup="dialog"
             aria-expanded={open}
-            aria-controls={PANEL_ID}
+            aria-controls={panelId}
             onClick={(event) => {
               event.preventDefault();
               toggle();
@@ -201,7 +215,7 @@ export function RankingFilter({ groups, active, keep, path }: { groups: PanelGro
         {/* Always in the page (hidden while closed) so it works as a plain GET form before the JavaScript loads. */}
         <form
           ref={panel}
-          id={PANEL_ID}
+          id={panelId}
           role="dialog"
           aria-label="Filters"
           aria-modal={open && !wide ? true : undefined}

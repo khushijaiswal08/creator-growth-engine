@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { attributionByCampaignCreator } from "@/lib/amazon-stats";
 import type { BrandScope } from "@/lib/brand-scope";
 import { campaignNumbers, contentCount } from "@/lib/creator-card";
@@ -26,10 +27,21 @@ export type CreatorFigures = {
 };
 
 export async function creatorFiguresFor(influencerIds: string[], scope: BrandScope): Promise<Map<string, CreatorFigures>> {
-  const figures = new Map<string, CreatorFigures>();
-  if (influencerIds.length === 0) return figures;
+  if (influencerIds.length === 0) return new Map();
+  return figuresOf({ ...scope.creators, influencerId: { in: influencerIds } });
+}
 
-  const where = { ...scope.creators, influencerId: { in: influencerIds } };
+/**
+ * The same figures for every creator `influencers` picks, in the same four queries however many there are:
+ * for the Creators list when it sorts by one of these figures across all pages.
+ */
+export async function creatorFiguresWhere(influencers: Prisma.InfluencerWhereInput, scope: BrandScope): Promise<Map<string, CreatorFigures>> {
+  return figuresOf({ AND: [scope.creators, { influencer: { AND: [scope.influencers, influencers] } }] });
+}
+
+/** The figures of the campaign places `where` picks (already inside the scope), added up per creator. */
+async function figuresOf(where: Prisma.CampaignCreatorWhereInput): Promise<Map<string, CreatorFigures>> {
+  const figures = new Map<string, CreatorFigures>();
   // Gifts and posts are read flat beside the links, each filtered by the same links, rather than
   // nested under them, so Prisma does not wait for one level before asking for the next.
   const [links, giftRows, postRows, amazon] = await Promise.all([
