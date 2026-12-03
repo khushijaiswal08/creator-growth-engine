@@ -1,12 +1,13 @@
 import { Plus, Search, Trophy, Upload, UserPlus, X } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AutoSubmitSelect } from "@/components/auto-submit-select";
+import { redirect } from "next/navigation";
 import { Avatar } from "@/components/avatar";
 import { CreatorName } from "@/components/creator-card";
 import { EmptyRow, PageHeader, Panel } from "@/components/panel";
 import { ProfileLinks } from "@/components/profile-links";
 import { RankingFilter } from "@/components/ranking-filter";
+import { SortSelects } from "@/components/sort-selects";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -14,11 +15,12 @@ import { viewed } from "@/lib/brand-scope";
 import {
   CREATOR_SORT_GROUPS,
   CREATOR_SORTS,
-  CREATORS_PAGE_SIZE,
   type CreatorsParams,
   creatorsActiveCount,
   creatorsChips,
   creatorsCleared,
+  creatorsEmptyKind,
+  creatorsLastPage,
   creatorsNarrowed,
   creatorsPanel,
   creatorsParams,
@@ -54,8 +56,10 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
 
   const query: Record<string, string | undefined> = { ...creatorsQuery(choice), page: undefined };
   const pageHref = (target: number) => withQuery(PATH, { ...query, page: target > 1 ? String(target) : undefined });
-  const lastPage = Math.max(1, Math.ceil(matched / CREATORS_PAGE_SIZE));
-  /** The other choices as hidden fields, so the search box and the Sort selects keep them (and go back to page 1). */
+  const lastPage = creatorsLastPage(matched);
+  // A page past the end (an old link, or creators archived since) goes to the last page there is.
+  if (page > lastPage) redirect(pageHref(lastPage));
+  /** The other choices as hidden fields, so the search box keeps them (and goes back to page 1). */
   const hidden = (except: string[]) =>
     Object.entries(query)
       .filter((entry): entry is [string, string] => Boolean(entry[1]) && !except.includes(entry[0]))
@@ -64,6 +68,7 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
   const narrowed = creatorsNarrowed(choice);
   const chips = creatorsChips(choice, context);
   const clearAll = firstPageHref(creatorsCleared(choice));
+  const empty = creatorsEmptyKind(choice);
   const kind = showArchived ? "archived" : "active";
   const count = (value: number) => value.toLocaleString("en-US");
   const sortWords = sort === "name" && !reversed ? "" : ` · sorted by ${CREATOR_SORTS[sort]}, ${reversed ? words.reversedShort : words.normalShort}`;
@@ -121,36 +126,19 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
           keep={{ sort: query.sort, dir: query.dir, q: query.q }}
           path={PATH}
           panelId="creators-filters"
+          clearLabel="Clear filters"
         />
-        <form method="get" className="col-span-2 grid gap-2 md:flex md:items-end">
-          {hidden(["sort", "dir"])}
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            Sort by
-            <AutoSubmitSelect name="sort" defaultValue={sort} className="md:w-56">
-              {CREATOR_SORT_GROUPS.map((group) => (
-                <optgroup key={group.label} label={group.label}>
-                  {group.keys.map((key) => (
-                    <option key={key} value={key}>
-                      {CREATOR_SORTS[key]}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </AutoSubmitSelect>
-          </label>
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            Order
-            <AutoSubmitSelect name="dir" defaultValue={reversed ? "asc" : ""} className="md:w-60">
-              <option value="">{words.normal}</option>
-              <option value="asc">{words.reversed}</option>
-            </AutoSubmitSelect>
-          </label>
-          <noscript>
-            <Button type="submit" variant="outline">
-              Sort
-            </Button>
-          </noscript>
-        </form>
+        <SortSelects
+          key={JSON.stringify(query)}
+          path={PATH}
+          keep={Object.fromEntries(Object.entries(query).filter(([name]) => name !== "sort" && name !== "dir"))}
+          sort={sort}
+          defaultSort="name"
+          reversed={reversed}
+          groups={CREATOR_SORT_GROUPS.map((group) => ({ label: group.label, options: group.keys.map((key) => ({ value: key, label: CREATOR_SORTS[key] })) }))}
+          orderWords={words}
+          idPrefix="creators"
+        />
       </div>
 
       {chips.length > 0 ? (
@@ -192,11 +180,18 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
           <TableBody>
             {influencers.length === 0 ? (
               <EmptyRow colSpan={11}>
-                {narrowed ? (
+                {empty === "filters" ? (
                   <>
                     No creators match these filters.{" "}
                     <Link href={clearAll} className="font-semibold text-accent-text hover:underline">
                       Clear all
+                    </Link>
+                  </>
+                ) : empty === "search" ? (
+                  <>
+                    No creators match that search.{" "}
+                    <Link href={clearAll} className="font-semibold text-accent-text hover:underline">
+                      Clear search
                     </Link>
                   </>
                 ) : (

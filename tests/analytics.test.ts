@@ -1116,3 +1116,67 @@ test("creators list: Show archived is a filter with a chip, the panel has no per
   assert.ok(email && email.kind === "select");
   assert.deepEqual(email.options.map((option) => option.value), ["", "yes", "no"]);
 });
+
+test("creators list: one A to Z everywhere (the ranking's), and Date added ties go the same way in every view", async () => {
+  const { sortCreators } = await import("@/lib/creators-list");
+  const { sortRanking } = await import("@/lib/ranking");
+  type Entry = import("@/lib/creators-list").CreatorSortEntry;
+  const day = new Date("2026-11-01T00:00:00Z");
+  const entry = (id: string, name: string, added = day): Entry => ({ id, name, added, followers: 0, campaigns: 0, lastWorked: null, figures: undefined });
+  // Names fall back to the handle, so capitals, lower case, punctuation and emoji all turn up.
+  const names = ["Zara", "aditi", "_the.home.edit", ".zoe", "Émile", "bea", "🌿 leaf", "Bea"];
+  const entries = names.map((name, index) => entry(`id${index}`, name));
+  const listOrder = sortCreators([...entries], "name").map((row) => row.name);
+  const base = { content: 1, rate: 50, followers: 1000, engagement: 1, gifts: 1, gmv: null, tier: null, money: [], lastCollaboration: null, added: day };
+  const rankingOrder = sortRanking(names.map((name) => ({ ...base, name })), "name").map((row) => row.name);
+  // Equal names (Bea and bea) may sit either way on the ranking; every other place must match.
+  const fold = (list: (string | undefined)[]) => list.map((name) => name?.toLowerCase());
+  assert.deepEqual(fold(listOrder), fold(rankingOrder), "the Creators list's A to Z is the ranking's");
+  assert.ok(listOrder.indexOf("aditi") < listOrder.indexOf("Zara"), "lower case is not put after every capital");
+  // Bea and bea tie: the id decides, the same way in every view.
+  assert.deepEqual(sortCreators([entry("b", "bea"), entry("a", "Bea")], "name").map((row) => row.id), ["a", "b"]);
+  assert.deepEqual(sortCreators([entry("a", "Bea"), entry("b", "bea")], "name").map((row) => row.id), ["a", "b"]);
+  // One import batch shares its Date added: the batch goes A to Z whichever order the rows came in.
+  const batch = [entry("3", "Cara"), entry("1", "abe"), entry("2", "Bo"), entry("0", "old", new Date("2026-01-01T00:00:00Z"))];
+  assert.deepEqual(sortCreators([...batch], "added").map((row) => row.name), ["abe", "Bo", "Cara", "old"]);
+  assert.deepEqual(sortCreators([...batch].reverse(), "added").map((row) => row.name), ["abe", "Bo", "Cara", "old"]);
+  assert.deepEqual(sortCreators([...batch], "added", true).map((row) => row.name), ["old", "Cara", "Bo", "abe"]);
+});
+
+test("creators list: a page past the end goes to the last page, and the empty message says what narrowed the list", async () => {
+  const { CREATORS_PAGE_SIZE, creatorsEmptyKind, creatorsLastPage, creatorsParams } = await import("@/lib/creators-list");
+  assert.equal(creatorsLastPage(0), 1);
+  assert.equal(creatorsLastPage(1), 1);
+  assert.equal(creatorsLastPage(CREATORS_PAGE_SIZE), 1);
+  assert.equal(creatorsLastPage(CREATORS_PAGE_SIZE + 1), 2);
+  assert.equal(creatorsLastPage(120), 2);
+  assert.equal(creatorsEmptyKind(creatorsParams({})), "none");
+  assert.equal(creatorsEmptyKind(creatorsParams({ page: "9" })), "none", "an old page number alone is not a filter");
+  assert.equal(creatorsEmptyKind(creatorsParams({ q: "zzz" })), "search", "only a search: the search message, not the filters one");
+  assert.equal(creatorsEmptyKind(creatorsParams({ q: "zzz", grade: "star" })), "filters");
+  assert.equal(creatorsEmptyKind(creatorsParams({ archived: "1" })), "filters");
+});
+
+test("creators list: the Show choice is named for what it picks, and the panel's reset is not called Clear all", async () => {
+  const { creatorsPanel, creatorsParams } = await import("@/lib/creators-list");
+  const groups = creatorsPanel(creatorsParams({}), { owners: [], campaigns: [], tiers: [], platforms: [], linksAvailable: false });
+  const show = groups[0].controls[0];
+  assert.ok(show.kind === "select");
+  assert.equal(show.label, "Which creators");
+  assert.deepEqual(show.options.map((option) => option.label), ["Active creators (default)", "Archived creators"]);
+  const { readFileSync } = await import("node:fs");
+  const page = readFileSync("src/app/(app)/influencers/page.tsx", "utf8");
+  assert.ok(page.includes('clearLabel="Clear filters"'), "the Creators panel's reset keeps the search, so it has its own name");
+  const panel = readFileSync("src/components/ranking-filter.tsx", "utf8");
+  assert.ok(panel.includes('clearLabel = "Clear all"'), "the ranking keeps its label");
+});
+
+test("sort choice: a new Sort by opens in its normal order, Order keeps the sort, both go back to page 1", async () => {
+  const { sortChoiceHref } = await import("@/lib/query-string");
+  const keep = { q: "rug", grade: "star" };
+  const current = { sort: "name", defaultSort: "name" };
+  assert.equal(sortChoiceHref("/influencers", keep, current, { sort: "followers", dir: "asc" }), "/influencers?q=rug&grade=star&sort=followers", "Z to A does not carry over to Followers");
+  assert.equal(sortChoiceHref("/influencers", keep, current, { sort: "name", dir: "asc" }), "/influencers?q=rug&grade=star&dir=asc");
+  assert.equal(sortChoiceHref("/influencers", { ...keep, page: "3" }, { sort: "sales", defaultSort: "name" }, { sort: "sales", dir: "" }), "/influencers?q=rug&grade=star&sort=sales");
+  assert.equal(sortChoiceHref("/influencers", {}, { sort: "sales", defaultSort: "name" }, { sort: "name", dir: "asc" }), "/influencers", "back to the default sort, in its normal order");
+});

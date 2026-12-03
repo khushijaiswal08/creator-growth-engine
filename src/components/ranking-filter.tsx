@@ -66,7 +66,8 @@ let focusAfterApply = false;
  * Before the JavaScript loads (or without it) the button is a link to #<panelId>, which shows the panel
  * through CSS, and the panel is a plain GET form whose fields carry the address bar names, so it still works.
  * `keep` is what the panel does not change (sort, order, search); the page number is never kept, so applying
- * filters goes back to page 1.
+ * filters goes back to page 1. `clearLabel` names the panel's own reset, which clears the panel's choices only
+ * (the Creators list calls it "Clear filters", as its chip row's "Clear all" also drops the search).
  */
 export function RankingFilter({
   groups,
@@ -74,12 +75,14 @@ export function RankingFilter({
   keep,
   path,
   panelId = PANEL_ID,
+  clearLabel = "Clear all",
 }: {
   groups: PanelGroup[];
   active: number;
   keep: Record<string, string | undefined>;
   path: string;
   panelId?: string;
+  clearLabel?: string;
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -276,7 +279,7 @@ export function RankingFilter({
                   setRound((value) => value + 1);
                 }}
               >
-                Clear all
+                {clearLabel}
               </Button>
               <Button type="submit" variant="action" className="max-md:h-11">
                 Apply

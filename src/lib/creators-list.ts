@@ -29,11 +29,13 @@ import { DELIVERED_STATUSES } from "@/lib/status";
  * read and written by the ranking's own helpers) plus Show archived, and a Sort by every column of the table.
  *
  * Kept fast on purpose. Most filters become one database query (brand scope, archive, search, size, platform,
- * tier, own Amazon sales, email, dates added, worked with us, posted, and the campaign filters), and a sort by
- * name or date added is paginated in the database. Only a filter or sort that needs a ranking figure (Rachna
- * says, content rate, 2 or more gifts, last worked with, our links, in the US, do not contact, the Last worked
- * with sort) reads the ranking's figures for the creators the database left, in its fixed set of queries; a
- * sort by a table figure reads those figures for every match in the four queries the table uses.
+ * tier, own Amazon sales, email, dates added, worked with us, posted, and the campaign filters). Only a filter
+ * or sort that needs a ranking figure (Rachna says, content rate, 2 or more gifts, last worked with, our links,
+ * in the US, do not contact, the Last worked with sort) reads the ranking's figures for the creators the
+ * database left, in its fixed set of queries; a sort by a table figure reads those figures for every match in
+ * the four queries the table uses. Every sort, name and date added included, is done here by sortCreators and
+ * never by the database, so the order (and so the pages) is the same whichever filters are on, and A to Z is
+ * the ranking's own A to Z: the database's collation puts capitals or punctuation elsewhere.
  */
 
 export const CREATOR_SORTS = {
@@ -65,6 +67,8 @@ export const CREATOR_SORT_GROUPS: { label: string; keys: CreatorSortKey[] }[] = 
 const FIGURE_SORTS = ["gifts", "giftValue", "content", "views", "clicks", "orders", "sales"] as const satisfies readonly CreatorSortKey[];
 type FigureSort = (typeof FIGURE_SORTS)[number];
 const isFigureSort = (sort: CreatorSortKey): sort is FigureSort => (FIGURE_SORTS as readonly string[]).includes(sort);
+
+export const CREATORS_PAGE_SIZE = 100;
 
 export type CreatorsParams = {
   /** The ranking's filters (its period always all time, its search and sort unused). */
@@ -125,6 +129,17 @@ export function creatorsNarrowed(params: CreatorsParams): boolean {
   return creatorsActiveCount(params) > 0 || Boolean(params.q);
 }
 
+/** The last page for this many matches (1 when there are none). A page past it goes back to it. */
+export function creatorsLastPage(matched: number): number {
+  return Math.max(1, Math.ceil(matched / CREATORS_PAGE_SIZE));
+}
+
+/** Which message an empty table shows: filters (or Show archived) on, only a search, or no creators at all. */
+export function creatorsEmptyKind(params: CreatorsParams): "filters" | "search" | "none" {
+  if (creatorsActiveCount(params) > 0) return "filters";
+  return params.q ? "search" : "none";
+}
+
 /** One chip per active choice, the ranking's words, each with the choices that remain when it is removed. */
 export function creatorsChips(params: CreatorsParams, names: RankingNames): { label: string; without: CreatorsParams }[] {
   const chips: { label: string; without: CreatorsParams }[] = [];
@@ -152,7 +167,7 @@ export function creatorsPanel(params: CreatorsParams, context: PanelContext): Pa
         {
           kind: "select",
           param: "archived",
-          label: "Archived",
+          label: "Which creators",
           value: params.archived ? "1" : "",
           options: [
             { value: "", label: "Active creators (default)" },
@@ -290,8 +305,9 @@ export function creatorSortValue(entry: CreatorSortEntry, sort: CreatorSortKey):
 }
 
 /**
- * Sorts in place: biggest or newest first (A to Z for the name), ties by name. Creators with no figure for the
- * sort stay at the end in both orders, as on the ranking.
+ * Sorts in place: biggest or newest first (A to Z for the name), ties by name, then by id. Creators with no
+ * figure for the sort stay at the end in both orders, as on the ranking. The one sort of the list: every page
+ * of every view goes through it, so a creator never moves between pages when a filter is added.
  */
 export function sortCreators<T extends CreatorSortEntry>(entries: T[], sort: CreatorSortKey, reversed = false): T[] {
   const byName = (a: T, b: T) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -300,7 +316,6 @@ export function sortCreators<T extends CreatorSortEntry>(entries: T[], sort: Cre
   return sortBlanksLast(entries, (a, b) => (value(b) ?? -1) - (value(a) ?? -1) || byName(a, b), (entry) => value(entry) === null, reversed);
 }
 
-export const CREATORS_PAGE_SIZE = 100;
 
 /** Only the columns the table shows: a profile's bio and recent captions are large and unused here. */
 function displaySelect(view: BrandScope) {
@@ -332,19 +347,8 @@ export async function loadCreatorsList(view: BrandScope, params: CreatorsParams,
   const withTotal = creatorsNarrowed(params) ? db.influencer.count({ where: { AND: [view.influencers, { archived: params.archived }] } }) : null;
   const options = panelContext(view);
 
-  // Fast path: the database filters, sorts by name or date added and pages; figures only for the page.
-  if (!needsRankingRows(params) && (params.sort === "name" || params.sort === "added")) {
-    const direction = (normal: "asc" | "desc") => (params.reversed ? (normal === "asc" ? "desc" : "asc") : normal);
-    const orderBy: Prisma.InfluencerOrderByWithRelationInput[] = params.sort === "name" ? [{ name: direction("asc") }, { id: "asc" }] : [{ createdAt: direction("desc") }, { id: "asc" }];
-    const [rows, matched, total, context] = await Promise.all([db.influencer.findMany({ where, orderBy, skip, take: CREATORS_PAGE_SIZE, select }), db.influencer.count({ where }), withTotal, options]);
-    const figures = await creatorFiguresFor(
-      rows.map((row) => row.id),
-      view,
-    );
-    return { rows, figures, matched, total: total ?? matched, context };
-  }
-
-  // Otherwise every match's sort figures, in a fixed handful of queries, then one page of rows.
+  // Every match's sort figures, in a fixed handful of queries, then one page of rows. The database never orders
+  // the list (see the note at the top): its collation is not the ranking's A to Z.
   const rankingNeeded = needsRankingRows(params);
   const [ranking, base, campaignCounts, allFigures] = await Promise.all([
     rankingNeeded ? loadRankingRows(view, where, null) : null,
