@@ -30,7 +30,7 @@ export function ProfileLinks({
   return (
     <ul className="grid gap-0.5">
       {profiles.map((profile) => (
-        <li key={profile.id} className="flex items-baseline gap-1.5">
+        <li key={profile.id} className="flex min-w-0 items-baseline gap-1.5">
           <abbr
             title={PLATFORM_LABELS[profile.platform]}
             className="w-5 text-xs font-semibold text-muted-foreground no-underline"
@@ -41,12 +41,13 @@ export function ProfileLinks({
             href={profileUrl(profile.platform, profile.handle)}
             target="_blank"
             rel="noopener noreferrer"
-            className="link"
+            className="link min-w-0 truncate"
+            title={displayHandle(profile.handle)}
           >
             {displayHandle(profile.handle)}
           </a>
           {profile.followers !== null ? (
-            <span className="text-xs text-muted-foreground tabular-nums">{formatCount(profile.followers)}</span>
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{formatCount(profile.followers)}</span>
           ) : null}
         </li>
       ))}

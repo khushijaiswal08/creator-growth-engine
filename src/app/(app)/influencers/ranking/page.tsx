@@ -1,12 +1,12 @@
 import { Download, UserPlus, Users, X } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AutoSubmitSelect } from "@/components/auto-submit-select";
 import { Avatar } from "@/components/avatar";
 import { CreatorName } from "@/components/creator-card";
 import { EmptyRow, PageHeader } from "@/components/panel";
 import { ProfileLinks } from "@/components/profile-links";
 import { RankingFilter } from "@/components/ranking-filter";
+import { SortSelects } from "@/components/sort-selects";
 import { ReportTabs } from "@/components/report-tabs";
 import { NoAttributionNote, ReportStatus } from "@/components/report-status";
 import { Pill } from "@/components/status-pill";
@@ -121,37 +121,18 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
             Search
           </button>
         </form>
-        <RankingFilter key={JSON.stringify(query)} groups={groups} active={activeFilterCount(choice)} keep={{ sort: query.sort, dir: query.dir, q: query.q }} path={PATH} />
-        <form method="get" className="col-span-2 grid gap-2 md:flex md:items-end">
-          {hidden(["sort", "dir"])}
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            Sort by
-            <AutoSubmitSelect name="sort" defaultValue={sort} className="md:w-64">
-              {SORT_GROUPS.map((group) => (
-                <optgroup key={group.label} label={group.label}>
-                  {group.keys.map((key) => (
-                    <option key={key} value={key}>
-                      {SORTS[key]}
-                      {key === "engagement" ? " (few have it)" : ""}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </AutoSubmitSelect>
-          </label>
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            Order
-            <AutoSubmitSelect name="dir" defaultValue={reversed ? "asc" : ""} className="md:w-60">
-              <option value="">{words.normal}</option>
-              <option value="asc">{words.reversed}</option>
-            </AutoSubmitSelect>
-          </label>
-          <noscript>
-            <Button type="submit" variant="outline">
-              Sort
-            </Button>
-          </noscript>
-        </form>
+        <RankingFilter key={JSON.stringify(query)} groups={groups} active={activeFilterCount(choice)} keep={{ sort: query.sort, dir: query.dir, q: query.q }} path={PATH} clearLabel="Clear filters" />
+        <SortSelects
+          key={JSON.stringify(query)}
+          path={PATH}
+          keep={Object.fromEntries(Object.entries(query).filter(([name]) => name !== "sort" && name !== "dir"))}
+          sort={sort}
+          defaultSort="posts"
+          reversed={reversed}
+          groups={SORT_GROUPS.map((group) => ({ label: group.label, options: group.keys.map((key) => ({ value: key, label: SORTS[key] + (key === "engagement" ? " (few have it)" : "") })) }))}
+          orderWords={words}
+          idPrefix="ranking"
+        />
       </div>
 
       {chips.length > 0 ? (

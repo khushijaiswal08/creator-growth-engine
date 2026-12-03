@@ -210,7 +210,9 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
                       </div>
                     </TableCell>
                     <TableCell>
-                      <ProfileLinks profiles={influencer.profiles} />
+                      <div className="w-44 2xl:w-auto">
+                        <ProfileLinks profiles={influencer.profiles} />
+                      </div>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{influencer._count.campaigns}</TableCell>
                     <TableCell className="text-right tabular-nums">{whole(figure?.gifts ?? 0)}</TableCell>
