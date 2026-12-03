@@ -659,3 +659,252 @@ test("review fixes: the Waiting for content cap keeps the longest waiting by gif
   ];
   assert.deepEqual(longestWaitingIds(creators, 2), ["long-ago-touched-yesterday", "middle"]);
 });
+
+/* ---------- Creator ranking: Filter and Sort dropdowns (3 Dec) ---------- */
+
+type TestRow = import("@/lib/ranking").RankingRow;
+function rankingRow(id: string, extra: Partial<TestRow> = {}): TestRow {
+  return {
+    id,
+    name: id,
+    location: null,
+    profiles: [{ id: `${id}-ig`, platform: "instagram", handle: id.toLowerCase(), followers: 1000, engagementRate: null, country: null, bio: null }],
+    followers: 1000,
+    engagement: 0,
+    gifts: 0,
+    giftsEver: 0,
+    content: 0,
+    contentEver: 0,
+    postsEver: 0,
+    rate: null,
+    record: null,
+    grade: "new",
+    tier: null,
+    gmv: null,
+    gmvAsOf: null,
+    money: [],
+    lastCollaboration: null,
+    added: new Date("2026-01-05T12:00:00Z"),
+    us: false,
+    hasEmail: false,
+    doNotContact: false,
+    campaigns: [],
+    ...extra,
+  };
+}
+
+test("ranking filters: lists read from commas or repeated keys, unknown values are dropped, and the address round-trips", async () => {
+  const { rankingParams, rankingQuery } = await import("@/lib/ranking");
+  const choice = rankingParams({ grade: "good,star,bogus", tier: ["Silver", "gold,none"], stage: "content-in,talking", platform: "youtube,instagram", us: "0", max: "50000", min: "10000", owner: "abc123", campaign: "c_1", posted: "yes", rate: "half", gifts: "two", last: "never", added: "30-days", gmv: "recent", links: "sold", email: "yes", dnc: "hide", deal: "gifted", warmth: "hot" });
+  assert.deepEqual(choice.grade, ["star", "good"], "fixed order, unknown dropped");
+  assert.deepEqual(choice.tier, ["gold", "silver", "none"], "tiers in the portal's order, extras last");
+  assert.deepEqual(choice.stage, ["talking", "content-in"]);
+  assert.deepEqual(choice.platform, ["instagram", "youtube"]);
+  assert.equal(choice.us, "no");
+  assert.deepEqual([choice.minFollowers, choice.maxFollowers], [10000, 50000]);
+  const query = rankingQuery(choice);
+  assert.equal(query.tier, "gold,silver,none", "lists are comma-joined so the CSV route keeps every value");
+  assert.equal(query.us, "0");
+  assert.deepEqual(rankingParams(query), choice, "a copied link opens the same view");
+  // Old links keep working.
+  const old = rankingParams({ tier: "gold", us: "1", min: "5000", worked: "yes" });
+  assert.deepEqual([old.tier, old.us, old.minFollowers, old.maxFollowers, old.worked], [["gold"], "yes", 5000, null, "yes"]);
+  // Defaults stay out of the address.
+  assert.deepEqual(Object.values(rankingQuery(rankingParams({}))).filter(Boolean), []);
+  assert.equal(rankingParams({ owner: "<script>", campaign: "a b" }).owner, "", "ids that are not ids are ignored");
+  assert.equal(rankingParams({ owner: "none" }).owner, "none");
+});
+
+test("ranking filters: every campaign status sits in exactly one Stage group", async () => {
+  const { STAGES, STAGE_KEYS } = await import("@/lib/ranking");
+  const { CREATOR_STATUSES } = await import("@/lib/status");
+  const seen: string[] = STAGE_KEYS.flatMap((key) => [...STAGES[key].statuses]);
+  assert.equal(seen.length, new Set(seen).size, "no status in two groups");
+  assert.deepEqual([...seen].sort(), [...CREATOR_STATUSES].sort(), "every status has a group");
+});
+
+test("ranking filters: AND between filters, OR inside a ticked list", async () => {
+  const { matchesFilters, rankingParams } = await import("@/lib/ranking");
+  const now = new Date("2026-12-03T09:00:00Z");
+  const match = (row: TestRow, params: Record<string, string>) => matchesFilters(row, rankingParams(params), now);
+  const star = rankingRow("Star", { grade: "star", giftsEver: 2, gifts: 2, contentEver: 2, content: 2, rate: 100, tier: "Gold", hasEmail: true, us: true });
+  const risky = rankingRow("Risky", { grade: "risky", giftsEver: 1, gifts: 1, rate: 0 });
+  const fresh = rankingRow("Fresh");
+  assert.equal(match(star, { grade: "star,good" }), true);
+  assert.equal(match(risky, { grade: "star,good" }), false);
+  assert.equal(match(star, { grade: "star", email: "yes", us: "1", tier: "gold" }), true, "several filters at once");
+  assert.equal(match(star, { grade: "star", email: "no" }), false, "AND: one miss is enough");
+  // Posted for us goes by all-time content, whatever the period.
+  assert.equal(match(rankingRow("p", { contentEver: 3, content: 0 }), { posted: "yes" }), true);
+  assert.equal(match(risky, { posted: "no" }), true, "gifted, no content yet");
+  assert.equal(match(fresh, { posted: "no" }), false, "never gifted is not 'gifted, no content'");
+  // Content rate bands only match creators with a rate.
+  assert.equal(match(star, { rate: "full" }), true);
+  assert.equal(match(risky, { rate: "low" }), true);
+  assert.equal(match(fresh, { rate: "low" }), false);
+  assert.equal(match(fresh, { rate: "none" }), true);
+  assert.equal(match(star, { gifts: "two" }), true);
+  assert.equal(match(fresh, { gifts: "none" }), true);
+  // Tiers: named ones, any tier, no tier.
+  assert.equal(match(star, { tier: "silver,any" }), true);
+  assert.equal(match(fresh, { tier: "any" }), false);
+  assert.equal(match(fresh, { tier: "gold,none" }), true);
+  assert.equal(match(star, { tier: "none" }), false);
+  // Followers: bands fill From and To; no figure is left out once a size is chosen.
+  const big = rankingRow("Big", { followers: 60_000 });
+  const blank = rankingRow("Blank", { followers: 0 });
+  assert.equal(match(big, { min: "50000", max: "100000" }), true);
+  assert.equal(match(big, { max: "9999" }), false);
+  assert.equal(match(blank, { max: "9999" }), false, "no follower figure");
+  assert.equal(match(blank, {}), true, "but listed when no size is chosen");
+  // Platform.
+  const youtube = rankingRow("Yt", { profiles: [{ id: "y", platform: "youtube", handle: "yt", followers: 1, engagementRate: null, country: null, bio: null }] });
+  assert.equal(match(youtube, { platform: "instagram,youtube" }), true);
+  assert.equal(match(youtube, { platform: "instagram" }), false);
+  // Search: name, handle or bio.
+  assert.equal(match(rankingRow("Maya", { profiles: [{ id: "m", platform: "instagram", handle: "maya.home", followers: 1, engagementRate: null, country: null, bio: "Rug lover" }] }), { q: "rug" }), true);
+});
+
+test("ranking filters: dates count whole days on the team clock; sheet-only history counts as Never", async () => {
+  const { matchesFilters, rankingParams, daysAgo } = await import("@/lib/ranking");
+  const now = new Date("2026-12-03T09:00:00Z");
+  const ago = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+  assert.equal(daysAgo(ago(10), now), 10);
+  const match = (row: TestRow, params: Record<string, string>) => matchesFilters(row, rankingParams(params), now);
+  const recent = rankingRow("recent", { lastCollaboration: ago(10), added: ago(5) });
+  const old = rankingRow("old", { lastCollaboration: ago(300), added: ago(200) });
+  const never = rankingRow("never");
+  assert.equal(match(recent, { last: "30-days" }), true);
+  assert.equal(match(old, { last: "30-days" }), false);
+  assert.equal(match(old, { last: "older" }), true);
+  assert.equal(match(recent, { last: "older" }), false);
+  assert.equal(match(never, { last: "never" }), true);
+  assert.equal(match(never, { last: "6-months" }), false);
+  assert.equal(match(recent, { added: "30-days" }), true);
+  assert.equal(match(old, { added: "90-days" }), false);
+  // Own Amazon sales "checked lately" needs an as-of date; old-sheet figures have none.
+  assert.equal(match(rankingRow("g", { gmv: 500, gmvAsOf: ago(20) }), { gmv: "recent" }), true);
+  assert.equal(match(rankingRow("g", { gmv: 500, gmvAsOf: null }), { gmv: "recent" }), false);
+  assert.equal(match(rankingRow("g", { gmv: 500, gmvAsOf: null }), { gmv: "yes" }), true);
+  assert.equal(match(rankingRow("g"), { gmv: "none" }), true);
+});
+
+test("ranking filters: link sales are judged brand by brand, campaign filters read only the creator's campaigns in view", async () => {
+  const { matchesFilters, moneyByBrand, rankingParams } = await import("@/lib/ranking");
+  const now = new Date("2026-12-03T09:00:00Z");
+  const match = (row: TestRow, params: Record<string, string>) => matchesFilters(row, rankingParams(params), now);
+  const tracked = rankingRow("t", { money: moneyByBrand([], new Map([["ridhi", { purchases: 0, productSales: 0 }]])) });
+  const sold = rankingRow("s", { money: moneyByBrand([], new Map([["cotton-print-club", { purchases: 2, productSales: 40 }]])) });
+  const giftOnly = rankingRow("g", { money: moneyByBrand([{ brandId: "ridhi", gift: { quantity: 1, product: { price: 20 }, lines: [] } }], new Map()) });
+  assert.equal(match(tracked, { links: "tracked" }), true);
+  assert.equal(match(tracked, { links: "sold" }), false, "a link with figures but no sale");
+  assert.equal(match(sold, { links: "sold" }), true);
+  assert.equal(match(giftOnly, { links: "none" }), true, "a gift without a tracking link has no tracking figures");
+
+  const placed = rankingRow("p", {
+    campaigns: [
+      { campaignId: "camp-a", status: "content_posted", ownerId: "aditi", deal: "gifted", warmth: "hot" },
+      { campaignId: "camp-b", status: "no_reply", ownerId: null, deal: null, warmth: null },
+    ],
+  });
+  const loose = rankingRow("l", { campaigns: [{ campaignId: "camp-b", status: "contacted", ownerId: null, deal: null, warmth: null }] });
+  assert.equal(match(placed, { stage: "content-in" }), true, "any campaign at a ticked stage");
+  assert.equal(match(placed, { stage: "waiting,said-no" }), false);
+  assert.equal(match(loose, { stage: "waiting" }), true);
+  assert.equal(match(placed, { owner: "aditi" }), true);
+  assert.equal(match(placed, { owner: "none" }), false, "someone owns one of the campaigns");
+  assert.equal(match(loose, { owner: "none" }), true);
+  assert.equal(match(placed, { campaign: "camp-a" }), true);
+  assert.equal(match(loose, { campaign: "camp-a" }), false);
+  assert.equal(match(rankingRow("x"), { campaign: "other-brand-campaign" }), false, "an id from outside the view matches nobody");
+  assert.equal(match(placed, { deal: "gifted" }), true);
+  assert.equal(match(loose, { deal: "none" }), true);
+  assert.equal(match(placed, { warmth: "hot" }), true);
+  assert.equal(match(loose, { warmth: "none" }), true);
+  assert.equal(match(rankingRow("d", { doNotContact: true }), { dnc: "hide" }), false);
+  assert.equal(match(rankingRow("d", { doNotContact: true }), { dnc: "only" }), true);
+  assert.equal(match(rankingRow("d"), { dnc: "only" }), false);
+});
+
+test("ranking sorts: blanks go last in both orders, and the new sorts order as promised", async () => {
+  const { sortRanking } = await import("@/lib/ranking");
+  const ids = (rows: TestRow[]) => rows.map((row) => row.id);
+  const followers = [rankingRow("none", { followers: 0 }), rankingRow("small", { followers: 500 }), rankingRow("big", { followers: 90_000 })];
+  assert.deepEqual(ids(sortRanking([...followers], "followers")), ["big", "small", "none"]);
+  assert.deepEqual(ids(sortRanking([...followers], "followers", true)), ["small", "big", "none"], "no figure stays last when reversed");
+  const recent = [rankingRow("never"), rankingRow("old", { lastCollaboration: new Date("2026-01-01T00:00:00Z") }), rankingRow("new", { lastCollaboration: new Date("2026-11-01T00:00:00Z") })];
+  assert.deepEqual(ids(sortRanking([...recent], "recent", true)), ["old", "new", "never"]);
+  const content = [rankingRow("stranger"), rankingRow("zero", { giftsEver: 1 }), rankingRow("two", { giftsEver: 1, content: 2 })];
+  assert.deepEqual(ids(sortRanking([...content], "posts", true)), ["zero", "two", "stranger"], "a real 0 sorts as 0; never gifted goes last");
+  assert.deepEqual(ids(sortRanking([...content], "gifts")).at(-1), "stranger");
+  const grades = [rankingRow("risky", { grade: "risky" }), rankingRow("new", { grade: "new" }), rankingRow("star", { grade: "star" }), rankingRow("mixed", { grade: "mixed" })];
+  assert.deepEqual(ids(sortRanking([...grades], "grade")), ["star", "mixed", "new", "risky"]);
+  const tiers = [rankingRow("none"), rankingRow("silver", { tier: "Silver" }), rankingRow("platinum", { tier: "platinum" }), rankingRow("gold-low", { tier: "Gold", gmv: 10 }), rankingRow("gold-high", { tier: "Gold", gmv: 900 })];
+  assert.deepEqual(ids(sortRanking([...tiers], "tier")), ["platinum", "gold-high", "gold-low", "silver", "none"], "ties broken by own Amazon sales");
+  assert.deepEqual(ids(sortRanking([...tiers], "tier", true)), ["silver", "gold-low", "gold-high", "platinum", "none"]);
+  const names = [rankingRow("bea"), rankingRow("Alma"), rankingRow("carl")];
+  assert.deepEqual(ids(sortRanking([...names], "name")), ["Alma", "bea", "carl"]);
+  assert.deepEqual(ids(sortRanking([...names], "name", true)), ["carl", "bea", "Alma"]);
+});
+
+test("ranking sorts: gift value uses the biggest single brand, never a sum, and blanks go last", async () => {
+  const { moneyByBrand, sortRanking } = await import("@/lib/ranking");
+  const gift = (price: number) => ({ quantity: 1, product: { price }, lines: [] });
+  const both = rankingRow("both", { money: moneyByBrand([{ brandId: "ridhi", gift: gift(30) }, { brandId: "cotton-print-club", gift: gift(30) }], new Map()) });
+  const one = rankingRow("one", { money: moneyByBrand([{ brandId: "ridhi", gift: gift(50) }], new Map()) });
+  const none = rankingRow("none");
+  assert.deepEqual(sortRanking([none, both, one], "giftValue").map((row) => row.id), ["one", "both", "none"], "$50 in one brand beats $30 + $30");
+});
+
+test("ranking sorts: the menu lists every sort once, and the order words fit the sort", async () => {
+  const { SORT_GROUPS, SORT_KEYS, sortOrderWords } = await import("@/lib/ranking");
+  const listed = SORT_GROUPS.flatMap((group) => group.keys);
+  assert.deepEqual([...listed].sort(), [...SORT_KEYS].sort());
+  assert.equal(listed.length, new Set(listed).size);
+  assert.equal(sortOrderWords("followers").normal, "High to low (top to bottom)");
+  assert.equal(sortOrderWords("followers").reversed, "Low to high (bottom to top)");
+  assert.equal(sortOrderWords("added").normal, "Newest first");
+  assert.equal(sortOrderWords("name").reversed, "Z to A");
+});
+
+test("ranking chips: plain words, each removes one value, Clear all keeps the sort", async () => {
+  const { activeFilterCount, clearedParams, filterChips, followerBand, rankingParams, rankingQuery } = await import("@/lib/ranking");
+  const choice = rankingParams({ sort: "followers", dir: "asc", period: "90-days", worked: "yes", grade: "star,good", min: "10000", max: "50000", tier: "gold", us: "1", email: "yes", stage: "content-in", owner: "u1", campaign: "c1", q: "rug" });
+  const names = { owners: [{ id: "u1", name: "Aditi" }], campaigns: [{ id: "c1", name: "Past Outreach 2025-26" }] };
+  const chips = filterChips(choice, names);
+  assert.deepEqual(
+    chips.map((chip) => chip.label),
+    ["Last 90 days", "Worked with before", "Rachna says: Star", "Rachna says: Good bet", "10K to 50K followers", "Amazon: Gold", "In the US", "Has email", "Stage: Content in", "Owner: Aditi", "Campaign: Past Outreach 2025-26", "Search: rug"],
+  );
+  const withoutStar = chips.find((chip) => chip.label === "Rachna says: Star")!.without;
+  assert.deepEqual(withoutStar.grade, ["good"], "removing one grade keeps the other");
+  assert.equal(withoutStar.sort, "followers");
+  assert.equal(activeFilterCount(choice), 9, "search and period are not counted; From and To count once");
+  const cleared = rankingQuery(clearedParams(choice));
+  assert.deepEqual(Object.entries(cleared).filter((entry) => entry[1]), [["sort", "followers"], ["dir", "asc"]]);
+  assert.equal(followerBand(5000, null), "custom", "an old min=5000 link shows as Custom");
+  assert.equal(followerBand(100_000, null), "100k-plus");
+  assert.equal(filterChips(rankingParams({ owner: "someone-else" }), names)[0].label, "Owner: not in this view");
+});
+
+test("ranking panel: only choices with something behind them, and the links filter waits for an Attribution file", async () => {
+  const { filterPanel, rankingParams } = await import("@/lib/ranking");
+  const context = { tiers: ["gold", "platinum"], platforms: ["instagram" as const], owners: [{ id: "u1", name: "Aditi" }], campaigns: [{ id: "c1", name: "Ridhi outreach" }], linksAvailable: false };
+  const groups = filterPanel(rankingParams({ tier: "gold" }), context);
+  const controls = groups.flatMap((group) => group.controls);
+  const byParam = (param: string) => controls.find((control) => control.kind !== "followers" && control.param === param);
+  assert.equal(byParam("platform"), undefined, "one platform in view: no platform choice");
+  const tier = byParam("tier");
+  assert.ok(tier && tier.kind === "checks");
+  assert.deepEqual(tier.options.map((option) => option.value), ["platinum", "gold", "any", "none"]);
+  assert.deepEqual(tier.values, ["gold"]);
+  const links = byParam("links");
+  assert.ok(links && links.kind === "select");
+  assert.equal(links.disabledNote, "Needs an Amazon Attribution file");
+  const owner = byParam("owner");
+  assert.ok(owner && owner.kind === "select");
+  assert.deepEqual(owner.options.map((option) => option.label), ["Anyone (default)", "Aditi", "Nobody assigned"], "only owners in view");
+  const withTwo = filterPanel(rankingParams({}), { ...context, platforms: ["instagram", "youtube"], linksAvailable: true });
+  assert.ok(withTwo.flatMap((group) => group.controls).some((control) => control.kind === "checks" && control.param === "platform"));
+  assert.deepEqual(groups.map((group) => group.title), ["Period", "Track record with us", "Size", "Amazon and sales", "Where they are and how to reach them", "Where they stand in our campaigns"]);
+});

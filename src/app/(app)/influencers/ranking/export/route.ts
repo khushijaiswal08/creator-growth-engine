@@ -4,27 +4,31 @@ import { GRADES } from "@/lib/creator-card";
 import { csvLine, csvResponse } from "@/lib/csv-out";
 import { dayValueInZone } from "@/lib/format";
 import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
-import { type BrandMoney, loadRanking, rankingParams, SORTS } from "@/lib/ranking";
+import { type BrandMoney, filterChips, loadRanking, rankingParams, SORTS, sortOrderWords } from "@/lib/ranking";
 import { requireUser } from "@/lib/session";
 
 const money = (value: number | null) => (value === null ? "" : value.toFixed(2));
 
 /**
  * The Creator ranking as CSV: the same creators, filters, period and order as the page (every page of it).
- * It reads only what this person's view shows (viewed), like the page. Money columns come once per
- * brand in view, so the two seller accounts are never added together. No street addresses.
+ * It reads only what this person's view shows (viewed), like the page. The second line lists the filters on. Money columns come once per
+ * brand in view, so the two seller accounts are never added together. No street addresses and no email addresses.
  */
 export async function GET(request: Request) {
   const view = viewed(await requireUser());
   const search = new URL(request.url).searchParams;
   const choice = rankingParams(Object.fromEntries(search.entries()));
-  const { rows, period } = await loadRanking(view, choice);
+  const { rows, period, owners, campaigns } = await loadRanking(view, choice);
   const brands = brandsIn(view);
   const named = brands.length > 1;
   const head = (text: string, brandId: string) => (named ? `${brandShortName(brandId)}: ${text}` : text);
 
   const span = period.range ? `${period.label}, ${dayValueInZone(period.range.from)} to ${dayValueInZone(new Date(period.range.to.getTime() - 1))}` : period.label;
-  const lines = [csvLine([`Creator ranking, ${brandsLabel(view.brandId, "both brands")}, ${SORTS[choice.sort]}${choice.reversed ? " (reversed)" : ""}, ${span}`])];
+  const order = sortOrderWords(choice.sort);
+  // The same plain words as the chips on the page; the period is already on the first line.
+  const filters = filterChips(choice, { owners, campaigns }).filter((chip) => chip.without.period === choice.period).map((chip) => chip.label);
+  const lines = [csvLine([`Creator ranking, ${brandsLabel(view.brandId, "both brands")}, sorted by ${SORTS[choice.sort]} (${choice.reversed ? order.reversedShort : order.normalShort}), ${span}`])];
+  lines.push(csvLine([`Filters: ${filters.length > 0 ? filters.join("; ") : "none"}`]));
   lines.push(csvLine([`Gifts, gift value, content and link figures count this period; content rate and Rachna's verdict are all time. Gift value: ${GIFT_VALUE_LABEL}.`]), "");
   lines.push(
     csvLine([

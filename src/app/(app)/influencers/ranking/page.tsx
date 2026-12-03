@@ -1,10 +1,12 @@
-import { Download, UserPlus, Users } from "lucide-react";
+import { Download, UserPlus, Users, X } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AutoSubmitSelect } from "@/components/auto-submit-select";
 import { Avatar } from "@/components/avatar";
 import { CreatorName } from "@/components/creator-card";
 import { EmptyRow, PageHeader } from "@/components/panel";
 import { ProfileLinks } from "@/components/profile-links";
+import { RankingFilter } from "@/components/ranking-filter";
 import { ReportTabs } from "@/components/report-tabs";
 import { NoAttributionNote, ReportStatus } from "@/components/report-status";
 import { Pill } from "@/components/status-pill";
@@ -18,13 +20,31 @@ import { formatPlainDay } from "@/lib/creator-connections";
 import { formatCount, formatDay, formatDollars, formatShortDay } from "@/lib/format";
 import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
 import { withQuery } from "@/lib/query-string";
-import { type BrandMoney, loadRanking, RANKING_PERIOD_KEYS, RANKING_PERIODS, rankingParams, rankingQuery, SORT_KEYS, SORTS, WORKED, WORKED_KEYS } from "@/lib/ranking";
+import {
+  activeFilterCount,
+  type BrandMoney,
+  clearedParams,
+  filterChips,
+  filterPanel,
+  loadRanking,
+  type RankingParams,
+  type RawRankingParams,
+  rankingParams,
+  rankingQuery,
+  SORT_GROUPS,
+  SORTS,
+  sortOrderWords,
+} from "@/lib/ranking";
 import { hasAttribution, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Creator ranking" };
 
 const PAGE_SIZE = 100;
+const PATH = "/influencers/ranking";
+
+/** The address for a set of choices, back on page 1. */
+const pageHref = (choice: RankingParams) => withQuery(PATH, { ...rankingQuery(choice), page: undefined });
 
 /**
  * Every creator in view, ranked. The figures come from what the portal has
@@ -32,28 +52,39 @@ const PAGE_SIZE = 100;
  * reports (what the creator's tracking links sold), and the creator's own
  * Amazon tier and monthly sales (with their "as of" date). The work is done in src/lib/ranking.ts, which the
  * CSV (./export) uses too.
+ *
+ * The toolbar is a search box, a Filter button (every filter in one panel) and two Sort selects (what and
+ * which end first). Every choice lives in the address bar, so a copied link opens the same view.
  */
-export default async function RankingPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ sort?: string; dir?: string; worked?: string; us?: string; tier?: string; min?: string; q?: string; page?: string; period?: string }>;
-}) {
+export default async function RankingPage({ searchParams }: { searchParams: Promise<RawRankingParams> }) {
   const view = viewed(await requireUser());
   const choice = rankingParams(await searchParams);
-  const [{ rows, tiers, period }, statuses] = await Promise.all([loadRanking(view, choice), reportStatusFor(view)]);
-  const { sort, reversed, worked, usOnly, tier, minFollowers, q, page } = choice;
+  const [result, statuses] = await Promise.all([loadRanking(view, choice), reportStatusFor(view)]);
+  const { rows, total, tiers, platforms, owners, campaigns, period } = result;
+  const { sort, reversed, q, page } = choice;
 
   const lastPage = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const shown = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  const href = (overrides: Record<string, string | undefined>) => withQuery("/influencers/ranking", { ...rankingQuery(choice), page: undefined, ...overrides });
-  const exportHref = withQuery("/influencers/ranking/export", { ...rankingQuery(choice), page: undefined });
+  const query: Record<string, string | undefined> = { ...rankingQuery(choice), page: undefined };
+  const href = (overrides: Record<string, string | undefined>) => withQuery(PATH, { ...query, ...overrides });
+  const exportHref = withQuery("/influencers/ranking/export", query);
+  /** The other choices as hidden fields, so the search box and the Sort selects keep them (and go back to page 1). */
+  const hidden = (except: string[]) =>
+    Object.entries(query)
+      .filter((entry): entry is [string, string] => Boolean(entry[1]) && !except.includes(entry[0]))
+      .map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />);
   const named = statuses.length > 1;
   const noFile = statuses.filter((status) => !hasAttribution(status));
   const periodWords = period.range ? `${period.label.toLowerCase()} (${formatShortDay(period.range.from)} to ${formatDay(new Date(period.range.to.getTime() - 1))})` : "all time";
+  const words = sortOrderWords(sort);
+  const names = { owners, campaigns };
+  const groups = filterPanel(choice, { ...names, tiers, platforms, linksAvailable: statuses.some(hasAttribution) });
+  const chips = filterChips(choice, names);
+  const clearAll = pageHref(clearedParams(choice));
 
   return (
     <>
-      <PageHeader title="Creator ranking" meta={`${rows.length} creators · ${SORTS[sort].toLowerCase()}${reversed ? ", reversed" : ""} · ${periodWords}`}>
+      <PageHeader title="Creator ranking" meta={`Showing ${rows.length.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} creators · sorted by ${SORTS[sort]}, ${reversed ? words.reversedShort : words.normalShort} · ${periodWords}`}>
         <Button asChild variant="outline">
           <a href={exportHref}>
             <Download strokeWidth={2.4} />
@@ -76,63 +107,66 @@ export default async function RankingPage({
       <ReportTabs current="ranking" />
       <ReportStatus statuses={statuses} />
 
-      <div className="mb-6 grid gap-3">
-        <nav aria-label="Period" className="flex flex-wrap items-center gap-1.5">
-          {RANKING_PERIOD_KEYS.map((key) => (
-            <Link key={key} href={href({ period: key === "all" ? undefined : key })} className="chip" aria-current={period.key === key ? "true" : undefined}>
-              {RANKING_PERIODS[key]}
-            </Link>
-          ))}
-          <span className="text-xs text-muted-foreground">Counts gifts, content and link sales in this period. Content rate and Rachna&apos;s verdict are always all time.</span>
-        </nav>
-        <nav aria-label="Sort" className="flex flex-wrap items-center gap-1.5">
-          {SORT_KEYS.map((key) => (
-            <Link key={key} href={href({ sort: key })} className="chip" aria-current={sort === key ? "true" : undefined}>
-              {SORTS[key]}
-            </Link>
-          ))}
-          <span className="mx-1 text-muted-foreground">·</span>
-          <Link href={href({ dir: reversed ? undefined : "asc" })} className="chip" aria-current={reversed ? "true" : undefined} title="Oldest or smallest first">
-            {reversed ? "↑ Reverse order" : "↓ Reverse order"}
-          </Link>
-        </nav>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {WORKED_KEYS.map((key) => (
-            <Link key={key} href={href({ worked: key })} className="chip" aria-current={worked === key ? "true" : undefined}>
-              {WORKED[key]}
-            </Link>
-          ))}
-          <span className="mx-1 text-muted-foreground">·</span>
-          <Link href={href({ us: usOnly ? undefined : "1" })} className="chip" aria-current={usOnly ? "true" : undefined}>
-            US based
-          </Link>
-          {tiers.length > 0 ? <span className="mx-1 text-muted-foreground">·</span> : null}
-          {tiers.map((value) => (
-            <Link key={value} href={href({ tier: tier === value ? undefined : value })} className="chip capitalize" aria-current={tier === value ? "true" : undefined}>
-              Amazon {value}
-            </Link>
-          ))}
-        </div>
-        <form method="get" className="flex flex-wrap items-end gap-2">
-          <input type="hidden" name="sort" value={sort} />
-          {reversed ? <input type="hidden" name="dir" value="asc" /> : null}
-          <input type="hidden" name="worked" value={worked} />
-          {usOnly ? <input type="hidden" name="us" value="1" /> : null}
-          {tier ? <input type="hidden" name="tier" value={tier} /> : null}
-          {period.key !== "all" ? <input type="hidden" name="period" value={period.key} /> : null}
+      {/* The Filter panel opens under this whole row (relative), so it never runs off the right edge. */}
+      <div className="relative mb-3 grid grid-cols-2 items-end gap-2 md:flex md:flex-wrap">
+        <form method="get" role="search" className="col-span-2 md:w-64">
+          {hidden(["q"])}
           <label className="grid gap-1 text-xs text-muted-foreground">
             Search name, handle or bio
-            <Input name="q" type="search" defaultValue={q} className="h-9 w-64 max-w-full max-md:h-11" />
+            <Input name="q" type="search" defaultValue={q} className="h-[42px] w-full max-md:h-11" />
+          </label>
+          <button type="submit" className="sr-only">
+            Search
+          </button>
+        </form>
+        <RankingFilter key={JSON.stringify(query)} groups={groups} active={activeFilterCount(choice)} keep={{ sort: query.sort, dir: query.dir, q: query.q }} path={PATH} />
+        <form method="get" className="grid gap-2 md:flex md:items-end">
+          {hidden(["sort", "dir"])}
+          <label className="grid gap-1 text-xs text-muted-foreground">
+            Sort by
+            <AutoSubmitSelect name="sort" defaultValue={sort} className="md:w-64">
+              {SORT_GROUPS.map((group) => (
+                <optgroup key={group.label} label={group.label}>
+                  {group.keys.map((key) => (
+                    <option key={key} value={key}>
+                      {SORTS[key]}
+                      {key === "engagement" ? " (few have it)" : ""}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </AutoSubmitSelect>
           </label>
           <label className="grid gap-1 text-xs text-muted-foreground">
-            Followers at least
-            <Input name="min" type="number" min={0} step={1000} defaultValue={minFollowers || ""} className="h-9 w-32 max-md:h-11" />
+            Order
+            <AutoSubmitSelect name="dir" defaultValue={reversed ? "asc" : ""} className="md:w-60">
+              <option value="">{words.normal}</option>
+              <option value="asc">{words.reversed}</option>
+            </AutoSubmitSelect>
           </label>
-          <Button type="submit" size="sm" variant="outline">
-            Apply
-          </Button>
+          <noscript>
+            <Button type="submit" variant="outline">
+              Sort
+            </Button>
+          </noscript>
         </form>
       </div>
+
+      {chips.length > 0 ? (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5" aria-label="Filters on">
+          {chips.map((chip) => (
+            <Link key={chip.label} href={pageHref(chip.without)} className="chip max-w-full" title={`Remove ${chip.label}`} aria-label={`Remove ${chip.label}`}>
+              <span className="truncate">{chip.label}</span>
+              <X className="size-3 shrink-0" strokeWidth={2.6} />
+            </Link>
+          ))}
+          <Link href={clearAll} className="ml-1 text-xs font-semibold text-accent-text hover:text-foreground hover:underline">
+            Clear all
+          </Link>
+        </div>
+      ) : (
+        <div className="mb-4" />
+      )}
 
       {noFile.length > 0 ? (
         <div className="mb-4 grid gap-2">
@@ -169,7 +203,12 @@ export default async function RankingPage({
         </TableHeader>
         <TableBody>
           {shown.length === 0 ? (
-            <EmptyRow colSpan={12}>No creators match these filters.</EmptyRow>
+            <EmptyRow colSpan={12}>
+              No creators match these filters.{" "}
+              <Link href={clearAll} className="font-semibold text-accent-text hover:underline">
+                Clear all
+              </Link>
+            </EmptyRow>
           ) : (
             shown.map((row, index) => (
               <TableRow key={row.id}>
@@ -229,7 +268,7 @@ export default async function RankingPage({
         </TableBody>
       </Table>
       <p className="mt-2 text-xs text-muted-foreground">
-        Gift value is the {GIFT_VALUE_LABEL.charAt(0).toLowerCase() + GIFT_VALUE_LABEL.slice(1)}; * means an older gift valued at today&apos;s price. Orders and sales come from the Amazon Attribution files; an empty cell means the creator has no tracking link with figures yet. Sales per $ gifted is also empty when no gift was sent in the period chosen. A creator who worked with both brands gets one line per brand.
+        Gift value is the {GIFT_VALUE_LABEL.charAt(0).toLowerCase() + GIFT_VALUE_LABEL.slice(1)}; * means an older gift valued at today&apos;s price. Orders and sales come from the Amazon Attribution files; an empty cell means the creator has no tracking link with figures yet. Sales per $ gifted is also empty when no gift was sent in the period chosen. A creator who worked with both brands gets one line per brand. Creators with no figure for this sort are listed last.
       </p>
 
       {lastPage > 1 ? (
