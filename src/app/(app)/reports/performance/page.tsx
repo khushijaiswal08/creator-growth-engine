@@ -425,9 +425,8 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
                 <TableHead className="text-right">Followers</TableHead>
                 <TableHead className="text-right">Engagement</TableHead>
                 <TableHead>Amazon tier</TableHead>
-                <TableHead className="text-right leading-snug whitespace-normal">
-                  Monthly sales
-                  <span className="block text-[11px] font-normal text-muted-foreground">creator&apos;s own Amazon sales, as typed on the creator page</span>
+                <TableHead className="text-right" title="The creator&apos;s own monthly Amazon sales, as typed on the creator page">
+                  Own Amazon sales / mo
                 </TableHead>
                 <TableHead className="text-right">Amazon orders</TableHead>
                 <TableHead>Last contacted</TableHead>

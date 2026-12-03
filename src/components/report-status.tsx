@@ -5,7 +5,7 @@ import { type BrandDataStatus, tagCoverage } from "@/lib/report-status";
 
 /** The sentence shown in place of Amazon figures when a brand has no Attribution upload, so nobody reads a $0 as "no sales". */
 export const NO_ATTRIBUTION_TEXT =
-  "No Amazon Attribution report uploaded yet. Needs a tag per creator in the Amazon Ads console (console access to be confirmed by Khushi)";
+  "No Amazon Attribution report uploaded yet. Each creator needs a tracking tag made in Amazon Attribution (Amazon Ads console), then the report is uploaded here";
 
 // Business Report months are stored as plain dates (the first day at midnight UTC), so they are read in UTC.
 const monthOf = (date: Date) => date.toLocaleString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });

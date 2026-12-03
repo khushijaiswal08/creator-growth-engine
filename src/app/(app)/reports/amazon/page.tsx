@@ -30,7 +30,7 @@ const IMPORTS_SHOWN = 6;
 const QUIET_NAMES_SHOWN = 8;
 
 // Business Report months are stored as plain dates (the first day at midnight UTC), so they are read in UTC.
-const monthLabel = (date: Date) => date.toLocaleString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" });
+const monthLabel = (date: Date) => date.toLocaleString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
 const count = (value: number) => value.toLocaleString("en-US");
 const plural = (value: number, one: string, many: string) => `${count(value)} ${value === 1 ? one : many}`;
 

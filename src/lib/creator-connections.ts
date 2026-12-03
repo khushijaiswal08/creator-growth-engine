@@ -14,7 +14,7 @@ import { BRANDS } from "@/lib/brands";
  */
 
 /** The label every Creator Connections block carries, so nobody adds it to the Attribution figures. */
-export const CONNECTIONS_LABEL = "Creator Connections, about 24-hour window, not comparable with Attribution (window: needs verification)";
+export const CONNECTIONS_LABEL = "Creator Connections: typed in from Seller Central, kept apart from link sales";
 /** The same in plain words, for the line under the label. */
 export const CONNECTIONS_EXPLAINED = "Typed in by hand from Seller Central. Amazon counts these sales its own way, so they are kept apart from the sales from our Attribution links and never added to them. Commission is what the brand pays the creator: a cost, like the gift value.";
 

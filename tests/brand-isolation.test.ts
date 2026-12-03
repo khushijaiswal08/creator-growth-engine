@@ -269,12 +269,12 @@ for (const [mine, theirs] of [
     assert.match(await (await get(cookie, "/reports/amazon")).text(), new RegExp(`${mine} amazon storefront`), "the Amazon page lists the own brand's Creator Connections month");
     assert.doesNotMatch(await (await get(cookie, "/reports/amazon")).text(), new RegExp(`${theirs} amazon storefront`), "never the other brand's");
     const performancePage = await (await get(cookie, "/reports/performance?period=this-month")).text();
-    assert.match(performancePage, new RegExp(mine === "ridhi" ? "\$7,771" : "\$8,882"), "Performance shows the own brand's Creator Connections sales");
-    assert.doesNotMatch(performancePage, new RegExp(theirs === "ridhi" ? "\$7,771" : "\$8,882"), "never the other brand's");
+    assert.match(performancePage, new RegExp(mine === "ridhi" ? "\\$7,771" : "\\$8,882"), "Performance shows the own brand's Creator Connections sales");
+    assert.doesNotMatch(performancePage, new RegExp(theirs === "ridhi" ? "\\$7,771" : "\\$8,882"), "never the other brand's");
     // A brand in the Performance link (the weekly email's report link) narrows the report; naming the other brand never widens it.
     const askedOther = await (await get(cookie, `/reports/performance?period=this-month&brand=${theirs}`)).text();
-    assert.match(askedOther, new RegExp(mine === "ridhi" ? "\$7,771" : "\$8,882"), "a link naming the other brand still shows only the own brand");
-    assert.doesNotMatch(askedOther, new RegExp(theirs === "ridhi" ? "\$7,771" : "\$8,882"), "and never the other brand's figures");
+    assert.match(askedOther, new RegExp(mine === "ridhi" ? "\\$7,771" : "\\$8,882"), "a link naming the other brand still shows only the own brand");
+    assert.doesNotMatch(askedOther, new RegExp(theirs === "ridhi" ? "\\$7,771" : "\\$8,882"), "and never the other brand's figures");
     const performanceCsv = await get(cookie, `/reports/performance/export?period=this-month&brand=${theirs}`);
     assert.equal(performanceCsv.status, 200);
     // The Amazon columns are per brand: a one-brand person gets only their own brand's set, never the other brand's.
