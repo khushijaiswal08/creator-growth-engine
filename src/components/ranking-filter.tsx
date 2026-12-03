@@ -3,7 +3,7 @@
 import { cn } from "cn";
 import { Filter, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { NativeSelect } from "@/components/native-select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,10 +51,20 @@ const isOn = (control: PanelControl, draft: Draft) => {
   return Array.isArray(value) ? value.length > 0 : Boolean(value);
 };
 
+/** The panel's id, also the address bar #hash that opens it before the page's JavaScript has loaded. */
+const PANEL_ID = "ranking-filters";
+const FOCUSABLE = "summary, select:not([disabled]), input:not([disabled]):not([type=hidden]), button:not([disabled]), a[href]";
+
+/** Set by Apply: the panel remounts after the new address loads, and the new Filter button takes the focus back. */
+let focusAfterApply = false;
+
 /**
  * The "Filter" button on the Creator ranking: every filter in one panel (a pop-over on a laptop, a bottom
  * sheet on a phone). Nothing changes until Apply, which puts the choices in the address bar (lists
  * comma-joined) so the server filters, the CSV follows and a copied link opens the same view.
+ *
+ * Before the JavaScript loads (or without it) the button is a link to #ranking-filters, which shows the panel
+ * through CSS, and the panel is a plain GET form whose fields carry the address bar names, so it still works.
  */
 export function RankingFilter({ groups, active, keep, path }: { groups: PanelGroup[]; active: number; keep: Record<string, string | undefined>; path: string }) {
   const router = useRouter();
@@ -64,15 +74,46 @@ export function RankingFilter({ groups, active, keep, path }: { groups: PanelGro
   const [draft, setDraft] = useState<Draft>(applied);
   // Bumped by Clear all, so the size picker forgets a Custom choice too.
   const [round, setRound] = useState(0);
-  const box = useDismiss(open, setOpen, false);
-  const button = useRef<HTMLButtonElement>(null);
-  const panelId = useId();
+  const button = useRef<HTMLAnchorElement>(null);
+  // A tap on the dimmed page closes the bottom sheet and hands the keyboard back to the button. On a laptop
+  // the click goes where it was aimed, so the focus is left alone.
+  const dismiss = useCallback(
+    (value: boolean) => {
+      setOpen(value);
+      if (!value && !wide) button.current?.focus();
+    },
+    [wide],
+  );
+  const box = useDismiss(open, dismiss, false);
   const panel = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    if (focusAfterApply) {
+      focusAfterApply = false;
+      button.current?.focus();
+    }
+    // Opened through the #hash before the JavaScript loaded: carry on with it open, and drop the hash so CSS no longer holds it open.
+    if (window.location.hash === `#${PANEL_ID}`) {
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+      setWide(window.matchMedia("(min-width: 768px)").matches);
+      setOpen(true);
+    }
+  }, []);
 
   // Opening moves the keyboard into the panel: its first choice.
   useEffect(() => {
-    if (open) panel.current?.querySelector<HTMLElement>("summary, select, input")?.focus();
+    if (open) panel.current?.querySelector<HTMLElement>("summary, select, input:not([type=hidden])")?.focus();
   }, [open]);
+
+  // The bottom sheet covers the page on a phone: the page behind does not scroll with it.
+  useEffect(() => {
+    if (!open || wide) return;
+    const before = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = before;
+    };
+  }, [open, wide]);
 
   function toggle() {
     if (!open) {
@@ -93,7 +134,26 @@ export function RankingFilter({ groups, active, keep, path }: { groups: PanelGro
     const query: Record<string, string | undefined> = { ...keep };
     for (const [key, value] of Object.entries(draft)) query[key] = (Array.isArray(value) ? value.join(",") : value) || undefined;
     setOpen(false);
+    button.current?.focus();
+    focusAfterApply = true;
     router.push(withQuery(path, query));
+  }
+
+  /** The phone sheet is modal: Tab and Shift+Tab go round inside it. */
+  function trapTab(event: React.KeyboardEvent<HTMLFormElement>) {
+    if (event.key !== "Tab" || wide || !panel.current) return;
+    const items = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((item) => item.getClientRects().length > 0);
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const here = document.activeElement;
+    if (event.shiftKey && (here === first || here === panel.current)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && here === last) {
+      event.preventDefault();
+      first.focus();
+    }
   }
 
   const set = (param: string, value: string | string[]) => setDraft((current) => ({ ...current, [param]: value }));
@@ -108,39 +168,75 @@ export function RankingFilter({ groups, active, keep, path }: { groups: PanelGro
             close();
           }
         }}
+        onBlur={(event) => {
+          // The pop-over on a laptop closes once the keyboard leaves it (Tab past Apply), instead of floating over the rows being read.
+          const next = event.relatedTarget as Node | null;
+          if (open && wide && next && !event.currentTarget.contains(next)) setOpen(false);
+        }}
       >
-        <Button
-          ref={button}
-          type="button"
-          variant="outline"
-          aria-expanded={open}
-          aria-controls={open ? panelId : undefined}
-          onClick={toggle}
-          className={cn("w-full max-md:h-11 md:w-auto", active > 0 && "border-primary text-primary-text")}
-        >
-          <Filter className="size-4" strokeWidth={2} />
-          Filter{active > 0 ? ` (${active})` : ""}
-        </Button>
-        {open ? (
-          <form
-            ref={panel}
-            id={panelId}
-            role="dialog"
-            aria-label="Filters"
-            onSubmit={apply}
-            className={cn(
-              "z-50 flex flex-col border bg-surface shadow-lg",
-              "max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[85vh] max-md:rounded-t-2xl",
-              "md:absolute md:top-full md:left-0 md:mt-2 md:max-h-[70vh] md:w-[min(44rem,100%)] md:rounded-2xl",
-            )}
+        <Button asChild variant="outline" className={cn("w-full max-md:h-11 md:w-auto", active > 0 && "border-primary text-primary-text")}>
+          <a
+            ref={button}
+            href={`#${PANEL_ID}`}
+            role="button"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            aria-controls={PANEL_ID}
+            onClick={(event) => {
+              event.preventDefault();
+              toggle();
+            }}
+            onKeyDown={(event) => {
+              // A link answers only Enter; as a button it answers Space too.
+              if (event.key === " ") {
+                event.preventDefault();
+                toggle();
+              }
+            }}
           >
+            <Filter className="size-4" strokeWidth={2} />
+            Filter{active > 0 ? ` (${active})` : ""}
+          </a>
+        </Button>
+        {/* Always in the page (hidden while closed) so it works as a plain GET form before the JavaScript loads. */}
+        <form
+          ref={panel}
+          id={PANEL_ID}
+          role="dialog"
+          aria-label="Filters"
+          aria-modal={open && !wide ? true : undefined}
+          method="get"
+          action={path}
+          // Focusable, so a click on blank space inside keeps the focus in the panel and Escape still closes it.
+          tabIndex={-1}
+          onSubmit={apply}
+          onKeyDown={trapTab}
+          className={cn(
+            "z-50 flex-col border bg-surface shadow-lg outline-none",
+            open ? "flex" : "hidden target:flex",
+            "max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[85vh] max-md:rounded-t-2xl",
+            "md:absolute md:top-full md:left-0 md:mt-2 md:max-h-[70vh] md:w-[min(44rem,100%)] md:rounded-2xl",
+          )}
+        >
+            {Object.entries(keep).map(([name, value]) => (value ? <input key={name} type="hidden" name={name} value={value} /> : null))}
             <div className="flex items-center justify-between border-b px-4 py-2 md:hidden">
               <span className="font-bold">Filters</span>
-              <Button type="button" variant="ghost" size="icon-sm" aria-label="Close filters" onClick={close} className="size-11">
-                <X className="size-5" />
+              {/* A link to the page without the #hash, so it also closes the panel before the JavaScript loads. */}
+              <Button asChild variant="ghost" size="icon-sm" className="size-11">
+                <a
+                  href="#"
+                  role="button"
+                  aria-label="Close filters"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    close();
+                  }}
+                >
+                  <X className="size-5" />
+                </a>
               </Button>
             </div>
-            <div key={round} className="min-h-0 flex-1 overflow-y-auto p-4 md:columns-2 md:gap-6">
+            <div key={round} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 md:columns-2 md:gap-6">
               {groups.map((group) => {
                 const on = group.controls.filter((control) => isOn(control, draft)).length;
                 // Open on a laptop, and on a phone for groups that already had a choice applied. It goes by what the page shows, not the draft, so a group never snaps shut while being edited.
@@ -172,8 +268,7 @@ export function RankingFilter({ groups, active, keep, path }: { groups: PanelGro
                 Apply
               </Button>
             </div>
-          </form>
-        ) : null}
+        </form>
       </div>
       {/* The dimmed page behind the bottom sheet on a phone; a tap on it closes the sheet (it sits outside the box). */}
       {open ? <div aria-hidden className="fixed inset-0 z-40 bg-black/30 md:hidden" /> : null}
@@ -192,7 +287,7 @@ function Control({ control, draft, set }: { control: PanelControl; draft: Draft;
         <label htmlFor={id} className="text-sm font-semibold">
           {control.label}
         </label>
-        <NativeSelect id={id} value={value} disabled={Boolean(control.disabledNote)} onChange={(event) => set(control.param, event.target.value)}>
+        <NativeSelect id={id} name={control.param} value={value} disabled={Boolean(control.disabledNote)} onChange={(event) => set(control.param, event.target.value)}>
           {control.options.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
@@ -213,6 +308,8 @@ function Control({ control, draft, set }: { control: PanelControl; draft: Draft;
           <label key={option.value} className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm md:min-h-8">
             <input
               type="checkbox"
+              name={control.param}
+              value={option.value}
               className="size-4"
               checked={values.includes(option.value)}
               onChange={(event) => set(control.param, event.target.checked ? [...values, option.value] : values.filter((value) => value !== option.value))}
@@ -244,6 +341,8 @@ function FollowersControl({ control, draft, set }: { control: Extract<PanelContr
       </label>
       <NativeSelect
         id={id}
+        // Read only when the panel is sent without JavaScript: the address then names the band, not From and To.
+        name="band"
         value={band}
         onChange={(event) => {
           const choice = event.target.value;
@@ -269,11 +368,11 @@ function FollowersControl({ control, draft, set }: { control: Extract<PanelContr
         <div className="grid grid-cols-2 gap-2">
           <label className="grid gap-1 text-xs text-muted-foreground">
             From
-            <Input type="number" inputMode="numeric" min={0} step={1000} value={min} onChange={(event) => set("min", event.target.value)} className="h-9 max-md:h-11" />
+            <Input type="number" inputMode="numeric" min={0} step={1000} name="min" value={min} onChange={(event) => set("min", event.target.value)} className="h-9 max-md:h-11" />
           </label>
           <label className="grid gap-1 text-xs text-muted-foreground">
             To
-            <Input type="number" inputMode="numeric" min={0} step={1000} value={max} onChange={(event) => set("max", event.target.value)} className="h-9 max-md:h-11" />
+            <Input type="number" inputMode="numeric" min={0} step={1000} name="max" value={max} onChange={(event) => set("max", event.target.value)} className="h-9 max-md:h-11" />
           </label>
         </div>
       ) : null}

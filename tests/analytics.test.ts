@@ -812,7 +812,8 @@ test("ranking filters: link sales are judged brand by brand, campaign filters re
   assert.equal(match(placed, { stage: "waiting,said-no" }), false);
   assert.equal(match(loose, { stage: "waiting" }), true);
   assert.equal(match(placed, { owner: "aditi" }), true);
-  assert.equal(match(placed, { owner: "none" }), false, "someone owns one of the campaigns");
+  assert.equal(match(placed, { owner: "none" }), true, "camp-b has nobody assigned");
+  assert.equal(match(placed, { owner: "none", campaign: "camp-a" }), false, "but camp-a has an owner");
   assert.equal(match(loose, { owner: "none" }), true);
   assert.equal(match(placed, { campaign: "camp-a" }), true);
   assert.equal(match(loose, { campaign: "camp-a" }), false);
@@ -869,7 +870,7 @@ test("ranking sorts: the menu lists every sort once, and the order words fit the
 
 test("ranking chips: plain words, each removes one value, Clear all keeps the sort", async () => {
   const { activeFilterCount, clearedParams, filterChips, followerBand, rankingParams, rankingQuery } = await import("@/lib/ranking");
-  const choice = rankingParams({ sort: "followers", dir: "asc", period: "90-days", worked: "yes", grade: "star,good", min: "10000", max: "50000", tier: "gold", us: "1", email: "yes", stage: "content-in", owner: "u1", campaign: "c1", q: "rug" });
+  const choice = rankingParams({ sort: "followers", dir: "asc", period: "90-days", worked: "yes", grade: "star,good", min: "10000", max: "49999", tier: "gold", us: "1", email: "yes", stage: "content-in", owner: "u1", campaign: "c1", q: "rug" });
   const names = { owners: [{ id: "u1", name: "Aditi" }], campaigns: [{ id: "c1", name: "Past Outreach 2025-26" }] };
   const chips = filterChips(choice, names);
   assert.deepEqual(
@@ -907,4 +908,69 @@ test("ranking panel: only choices with something behind them, and the links filt
   const withTwo = filterPanel(rankingParams({}), { ...context, platforms: ["instagram", "youtube"], linksAvailable: true });
   assert.ok(withTwo.flatMap((group) => group.controls).some((control) => control.kind === "checks" && control.param === "platform"));
   assert.deepEqual(groups.map((group) => group.title), ["Period", "Track record with us", "Size", "Amazon and sales", "Where they are and how to reach them", "Where they stand in our campaigns"]);
+});
+
+/* ---------- Creator ranking review fixes (3 Dec) ---------- */
+
+test("ranking filters: stage, owner, campaign, deal and reply mood must all match in the same campaign", async () => {
+  const { matchesFilters, rankingParams } = await import("@/lib/ranking");
+  const now = new Date("2026-12-03T09:00:00Z");
+  const match = (row: TestRow, params: Record<string, string>) => matchesFilters(row, rankingParams(params), now);
+  const split = rankingRow("split", {
+    campaigns: [
+      { campaignId: "camp-a", status: "replied", ownerId: "yahika", deal: "gifted", warmth: "hot" },
+      { campaignId: "camp-b", status: "no_content", ownerId: "aditi", deal: null, warmth: null },
+    ],
+  });
+  assert.equal(match(split, { campaign: "camp-b", stage: "talking", owner: "yahika" }), false, "no single campaign is B, Talking and Yahika's");
+  assert.equal(match(split, { campaign: "camp-a", stage: "talking", owner: "yahika" }), true);
+  assert.equal(match(split, { stage: "on-the-way", owner: "aditi" }), false, "Aditi's campaign is not at Gift on its way");
+  assert.equal(match(split, { stage: "no-content", owner: "aditi" }), true);
+  assert.equal(match(split, { deal: "gifted", warmth: "hot", campaign: "camp-a" }), true);
+  assert.equal(match(split, { deal: "gifted", campaign: "camp-b" }), false);
+  assert.equal(match(split, { deal: "none", owner: "yahika" }), false, "Yahika's campaign has a deal");
+  assert.equal(match(split, { warmth: "none", stage: "no-content" }), true);
+  assert.equal(match(rankingRow("nowhere"), { stage: "talking" }), false, "no campaign, no stage");
+  assert.equal(match(rankingRow("nowhere"), {}), true, "no campaign filter, everyone listed");
+});
+
+test("ranking filters: follower bands do not overlap, and a band named by a form sent without JavaScript fills From and To", async () => {
+  const { FOLLOWER_BANDS, followerBand, matchesFilters, rankingParams } = await import("@/lib/ranking");
+  const now = new Date("2026-12-03T09:00:00Z");
+  const bandsFor = (followers: number) =>
+    (Object.keys(FOLLOWER_BANDS) as (keyof typeof FOLLOWER_BANDS)[]).filter((key) => {
+      const band = FOLLOWER_BANDS[key];
+      return matchesFilters(rankingRow("x", { followers }), rankingParams({ min: String(band.min), ...(band.max !== null ? { max: String(band.max) } : {}) }), now);
+    });
+  assert.deepEqual(bandsFor(9_999), ["under-10k"]);
+  assert.deepEqual(bandsFor(10_000), ["10k-50k"]);
+  assert.deepEqual(bandsFor(50_000), ["50k-100k"], "exactly 50,000 is in one band only");
+  assert.deepEqual(bandsFor(99_999), ["50k-100k"]);
+  assert.deepEqual(bandsFor(100_000), ["100k-plus"], "exactly 100,000 is in one band only");
+  assert.equal(followerBand(10_000, 49_999), "10k-50k");
+  const fromBand = rankingParams({ band: "50k-100k" });
+  assert.deepEqual([fromBand.minFollowers, fromBand.maxFollowers], [50_000, 99_999]);
+  const plus = rankingParams({ band: "100k-plus" });
+  assert.deepEqual([plus.minFollowers, plus.maxFollowers], [100_000, null]);
+  const typed = rankingParams({ band: "custom", min: "2000", max: "" });
+  assert.deepEqual([typed.minFollowers, typed.maxFollowers], [2000, null], "typed numbers win; Custom is not a band");
+  assert.deepEqual([rankingParams({ band: "bogus" }).minFollowers, rankingParams({ band: "bogus" }).maxFollowers], [0, null]);
+});
+
+test("ranking gifts: only gifts that went out count, for every gift filter and Last worked with", async () => {
+  const { rankingGifts, rankingRange } = await import("@/lib/ranking");
+  const day = (text: string) => new Date(`${text}T12:00:00Z`);
+  const waiting = { status: "needs_approval" as const, shippedAt: null, deliveredAt: null, createdAt: day("2026-12-01") };
+  const shipped = { status: "shipped" as const, shippedAt: day("2026-06-01"), deliveredAt: null, createdAt: day("2026-05-30") };
+  const deliveredOnly = { status: "delivered" as const, shippedAt: null, deliveredAt: day("2026-07-10"), createdAt: day("2026-07-01") };
+  const onlyWaiting = rankingGifts([waiting], null);
+  assert.deepEqual([onlyWaiting.ever, onlyWaiting.counted.length, onlyWaiting.lastSent], [0, 0, null], "a gift waiting for approval is not worked with");
+  const both = rankingGifts([waiting, shipped, deliveredOnly], null);
+  assert.equal(both.ever, 2);
+  assert.equal(both.counted.length, 2);
+  assert.equal(both.lastSent?.toISOString(), day("2026-07-10").toISOString(), "the delivered day when no ship day is known");
+  const recent = rankingGifts([waiting, shipped, deliveredOnly], rankingRange("90-days", day("2026-08-01")).range);
+  assert.deepEqual([recent.ever, recent.counted.length], [2, 2]);
+  const later = rankingGifts([shipped], rankingRange("90-days", day("2026-12-03")).range);
+  assert.deepEqual([later.ever, later.counted.length], [1, 0], "ever ignores the period, counted does not");
 });

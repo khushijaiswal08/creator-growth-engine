@@ -107,9 +107,11 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
       <ReportTabs current="ranking" />
       <ReportStatus statuses={statuses} />
 
-      {/* The Filter panel opens under this whole row (relative), so it never runs off the right edge. */}
+      {/* The Filter panel opens under this whole row (relative), so it never runs off the right edge. On a phone the
+          search and the Filter button share the first row, and Sort by and Order each get the full width so their
+          words are not cut off. */}
       <div className="relative mb-3 grid grid-cols-2 items-end gap-2 md:flex md:flex-wrap">
-        <form method="get" role="search" className="col-span-2 md:w-64">
+        <form method="get" role="search" className="min-w-0 md:w-64">
           {hidden(["q"])}
           <label className="grid gap-1 text-xs text-muted-foreground">
             Search name, handle or bio
@@ -120,7 +122,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
           </button>
         </form>
         <RankingFilter key={JSON.stringify(query)} groups={groups} active={activeFilterCount(choice)} keep={{ sort: query.sort, dir: query.dir, q: query.q }} path={PATH} />
-        <form method="get" className="grid gap-2 md:flex md:items-end">
+        <form method="get" className="col-span-2 grid gap-2 md:flex md:items-end">
           {hidden(["sort", "dir"])}
           <label className="grid gap-1 text-xs text-muted-foreground">
             Sort by
@@ -153,14 +155,15 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
       </div>
 
       {chips.length > 0 ? (
-        <div className="mb-4 flex flex-wrap items-center gap-1.5" aria-label="Filters on">
+        // A phone gets 44px chips with room between them: they are the one-tap way to drop a single filter there.
+        <div role="group" aria-label="Filters on" className="mb-4 flex flex-wrap items-center gap-1.5 max-md:gap-2">
           {chips.map((chip) => (
-            <Link key={chip.label} href={pageHref(chip.without)} className="chip max-w-full" title={`Remove ${chip.label}`} aria-label={`Remove ${chip.label}`}>
+            <Link key={chip.label} href={pageHref(chip.without)} className="chip max-w-full max-md:h-11 max-md:px-4 max-md:text-sm" title={`Remove ${chip.label}`} aria-label={`Remove ${chip.label}`}>
               <span className="truncate">{chip.label}</span>
-              <X className="size-3 shrink-0" strokeWidth={2.6} />
+              <X className="size-3 shrink-0 max-md:size-4" strokeWidth={2.6} />
             </Link>
           ))}
-          <Link href={clearAll} className="ml-1 text-xs font-semibold text-accent-text hover:text-foreground hover:underline">
+          <Link href={clearAll} className="ml-1 inline-flex items-center px-1 text-xs font-semibold text-accent-text hover:text-foreground hover:underline max-md:min-h-11 max-md:px-3 max-md:text-sm">
             Clear all
           </Link>
         </div>

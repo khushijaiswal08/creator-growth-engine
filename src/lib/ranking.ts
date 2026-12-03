@@ -1,4 +1,4 @@
-import type { CollaborationType, CreatorStatus, Platform, Prisma } from "@prisma/client";
+import type { CollaborationType, CreatorStatus, GiftOrderStatus, Platform, Prisma } from "@prisma/client";
 import { type AttributionTotals, attributionByInfluencer } from "@/lib/amazon-stats";
 import { type BrandScope, brandsIn, withinBrand } from "@/lib/brand-scope";
 import { BRANDS } from "@/lib/brands";
@@ -111,6 +111,21 @@ export function postInPeriod(post: { postedAt: Date | null; createdAt: Date }, r
   return inRange(post.postedAt ?? post.createdAt, range);
 }
 
+/**
+ * A creator's gifts as the ranking counts them: only gifts that went out (shipped or delivered), so a gift
+ * still waiting for approval or ordering never makes someone "worked with". `counted` is the ones in the
+ * period, `ever` every one that went out, `lastSent` the newest day one went out (shipped, else delivered,
+ * else the day it was added when its status says it left without a date).
+ */
+export function rankingGifts<G extends { status: GiftOrderStatus; shippedAt: Date | null; deliveredAt: Date | null; createdAt: Date }>(gifts: readonly G[], range: Range | null): { counted: G[]; ever: number; lastSent: Date | null } {
+  const out = gifts.filter((gift) => giftWentOut(gift));
+  return {
+    counted: out.filter((gift) => giftInPeriod(gift, range)),
+    ever: out.length,
+    lastSent: latestDate(out.map((gift) => gift.shippedAt ?? gift.deliveredAt ?? gift.createdAt)),
+  };
+}
+
 /** One brand's money for one creator. */
 export type BrandMoney = {
   brandId: string;
@@ -175,7 +190,7 @@ export type RankingRow = {
   engagement: number;
   /** Gifts that went out (shipped or delivered) counted in the period; for all time, every one that went out. */
   gifts: number;
-  /** Live gifts ever, inside the scope: what "Worked with before" goes by. */
+  /** Gifts that went out ever (any period), inside the scope: what "Worked with before" goes by. A gift still waiting for approval is not counted, as in `gifts`. */
   giftsEver: number;
   /** All time: posts or delivered collaborations, whichever is more. In a period: posts that went up in it. */
   content: number;
@@ -310,11 +325,14 @@ export const DNC = { any: "Show everyone", hide: "Hide do-not-contact", only: "O
 export const DEALS = { any: "Any", gifted: "Gifted", affiliate: "Affiliate", paid: "Paid", none: "Not recorded" } as const;
 export const WARMTHS = { any: "Any", hot: "Hot", warm: "Warm", cold: "Cold", none: "No reply logged" } as const;
 
-/** Follower bands: they only fill From and To. The cut-offs are the team's choice, not a platform rule. */
+/**
+ * Follower bands: they only fill From and To. The cut-offs are the team's choice, not a platform rule. Both
+ * ends count, so each band stops one short of the next one's start: 50,000 is in one band only.
+ */
 export const FOLLOWER_BANDS = {
   "under-10k": { label: "Under 10K", min: 0, max: 9_999 },
-  "10k-50k": { label: "10K to 50K", min: 10_000, max: 50_000 },
-  "50k-100k": { label: "50K to 100K", min: 50_000, max: 100_000 },
+  "10k-50k": { label: "10K to 50K", min: 10_000, max: 49_999 },
+  "50k-100k": { label: "50K to 100K", min: 50_000, max: 99_999 },
   "100k-plus": { label: "100K and over", min: 100_000, max: null },
 } as const;
 export type FollowerBand = keyof typeof FOLLOWER_BANDS;
@@ -412,7 +430,10 @@ function orderTiers(values: string[]): string[] {
 /** The page's address bar choices, cleaned; anything unknown falls back to the default. */
 export function rankingParams(params: RawRankingParams): RankingParams {
   const us = firstOf(params, "us");
-  const max = whole(firstOf(params, "max"));
+  // The Filter panel sent without JavaScript names a size band instead of From and To; typed numbers win.
+  const bandKey = firstOf(params, "band");
+  const band = bandKey && !firstOf(params, "min") && !firstOf(params, "max") && bandKey in FOLLOWER_BANDS ? FOLLOWER_BANDS[bandKey as FollowerBand] : null;
+  const max = band ? (band.max ?? 0) : whole(firstOf(params, "max"));
   const owner = firstOf(params, "owner") ?? "";
   const campaign = firstOf(params, "campaign") ?? "";
   return {
@@ -425,7 +446,7 @@ export function rankingParams(params: RawRankingParams): RankingParams {
     gifts: oneOf(keysOf(GIFT_COUNTS), firstOf(params, "gifts"), "any"),
     last: oneOf(keysOf(LAST_WORKED), firstOf(params, "last"), "any"),
     added: oneOf(keysOf(ADDED), firstOf(params, "added"), "any"),
-    minFollowers: whole(firstOf(params, "min")),
+    minFollowers: band ? band.min : whole(firstOf(params, "min")),
     maxFollowers: max > 0 ? max : null,
     platform: someOf(PLATFORM_KEYS, listOf(params, "platform")),
     tier: orderTiers(listOf(params, "tier")),
@@ -503,6 +524,24 @@ export function daysAgo(day: Date, now = new Date()): number {
 /** Six months, in days, for the "Last worked with" choices. */
 const HALF_YEAR_DAYS = 182;
 
+/** Whether any of the per-campaign filters (stage, owner, campaign, deal, reply mood) is on. */
+function campaignFiltersOn(p: RankingParams): boolean {
+  return p.stage.length > 0 || Boolean(p.owner) || Boolean(p.campaign) || p.deal !== "any" || p.warmth !== "any";
+}
+
+/**
+ * Whether one campaign place meets every per-campaign filter chosen. They are judged on the same place, so
+ * "Campaign B + Talking + Owner Yahika" needs a campaign where all three are true, not three different ones.
+ */
+export function linkMatches(link: RankingCampaignLink, p: RankingParams): boolean {
+  if (p.stage.length > 0 && !p.stage.some((stage) => (STAGES[stage].statuses as readonly CreatorStatus[]).includes(link.status))) return false;
+  if (p.owner === "none" ? link.ownerId !== null : p.owner && link.ownerId !== p.owner) return false;
+  if (p.campaign && link.campaignId !== p.campaign) return false;
+  if (p.deal === "none" ? link.deal !== null : p.deal !== "any" && link.deal !== p.deal) return false;
+  if (p.warmth === "none" ? Boolean(link.warmth) : p.warmth !== "any" && link.warmth !== p.warmth) return false;
+  return true;
+}
+
 /**
  * Whether a creator passes every filter chosen (AND between filters, OR inside a ticked list).
  * Rows are already inside the brand scope, so the campaign checks only see campaigns in view.
@@ -554,17 +593,7 @@ export function matchesFilters(row: RankingRow, params: RankingParams, now = new
   if (p.email === "no" && row.hasEmail) return false;
   if (p.dnc === "hide" && row.doNotContact) return false;
   if (p.dnc === "only" && !row.doNotContact) return false;
-  if (p.stage.length > 0) {
-    const statuses = new Set<CreatorStatus>(p.stage.flatMap((stage) => STAGES[stage].statuses));
-    if (!row.campaigns.some((link) => statuses.has(link.status))) return false;
-  }
-  if (p.owner === "none" && row.campaigns.some((link) => link.ownerId)) return false;
-  if (p.owner && p.owner !== "none" && !row.campaigns.some((link) => link.ownerId === p.owner)) return false;
-  if (p.campaign && !row.campaigns.some((link) => link.campaignId === p.campaign)) return false;
-  if (p.deal === "none" && row.campaigns.some((link) => link.deal)) return false;
-  if (p.deal !== "any" && p.deal !== "none" && !row.campaigns.some((link) => link.deal === p.deal)) return false;
-  if (p.warmth === "none" && row.campaigns.some((link) => link.warmth)) return false;
-  if (p.warmth !== "any" && p.warmth !== "none" && !row.campaigns.some((link) => link.warmth === p.warmth)) return false;
+  if (campaignFiltersOn(p) && !row.campaigns.some((link) => linkMatches(link, p))) return false;
   if (p.q && !(row.name.toLowerCase().includes(p.q) || row.profiles.some((profile) => profile.handle.toLowerCase().includes(p.q) || (profile.bio ?? "").toLowerCase().includes(p.q)))) return false;
   return true;
 }
@@ -729,7 +758,7 @@ export function filterPanel(params: RankingParams, context: PanelContext): Panel
     {
       title: "Where they stand in our campaigns",
       controls: [
-        { kind: "checks", param: "stage", label: "Stage", help: "Shows a creator when any of their campaigns is at a ticked stage.", values: p.stage, options: STAGE_KEYS.map((stage) => ({ value: stage, label: STAGES[stage].label })) },
+        { kind: "checks", param: "stage", label: "Stage", help: "Stage, owner, campaign, deal and reply mood are checked together: one of the creator's campaigns has to match them all.", values: p.stage, options: STAGE_KEYS.map((stage) => ({ value: stage, label: STAGES[stage].label })) },
         {
           kind: "select",
           param: "owner",
@@ -836,9 +865,11 @@ export async function loadRanking(view: BrandScope, params: RankingParams, now =
     const ownGifts = giftsOf.get(row.id) ?? [];
     const ownPlaces = placesOf.get(row.id) ?? [];
     const lastPost = lastPostDay(ownPosts);
+    // Rachna's verdict reads every live gift, as on the creator card.
     const lastGift = latestDate(ownGifts.map((gift) => gift.shippedAt ?? gift.createdAt));
-    // Only gifts that went out count, for every period: a gift waiting for approval may still lose items.
-    const counted = ownGifts.filter((gift) => giftWentOut(gift) && giftInPeriod(gift, period.range));
+    // Only gifts that went out count, for every period and every gift filter: a gift waiting for approval may still lose items.
+    const sent = rankingGifts(ownGifts, period.range);
+    const counted = sent.counted;
     const links = new Map<string, AttributionTotals>();
     for (const [brandId, totals] of linksByBrand) {
       const found = totals.get(row.id);
@@ -854,7 +885,7 @@ export async function loadRanking(view: BrandScope, params: RankingParams, now =
       followers,
       engagement,
       gifts: counted.length,
-      giftsEver: record?.gifts ?? 0,
+      giftsEver: sent.ever,
       content: period.range ? ownPosts.filter((post) => postInPeriod(post, period.range)).length : contentEver,
       contentEver,
       postsEver: record?.posts ?? 0,
@@ -868,7 +899,7 @@ export async function loadRanking(view: BrandScope, params: RankingParams, now =
         counted.map((gift) => ({ brandId: gift.campaignCreator.campaign.brandId, gift })),
         links,
       ),
-      lastCollaboration: latestDate([lastPost, lastGift]),
+      lastCollaboration: latestDate([lastPost, sent.lastSent]),
       added: row.createdAt,
       us,
       hasEmail: Boolean(row.email?.trim()),
