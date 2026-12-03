@@ -1,3 +1,4 @@
+import { adGroupKey } from "@/lib/amazon-reports";
 import { type BrandScope, brandsIn, withinBrand } from "@/lib/brand-scope";
 import { db } from "@/lib/db";
 import { DAY_MS, dayValueInZone } from "@/lib/format";
@@ -24,7 +25,7 @@ export type BrandDataStatus = {
   deliveredCreators: number;
   /** Of those, how many have a live tracking tag in this brand. */
   taggedDelivered: number;
-  /** Ad group names in the latest Attribution upload that matched no creator's tag. */
+  /** Names (campaigns or ad groups) in the latest Campaigns upload and the ad group uploads since that match no creator's link and are not marked "not a creator". */
   unmatchedAdGroups: string[];
   /** Creators with at least one post in this brand and no live tag, first names alphabetically. */
   needsTag: { id: string; name: string }[];
@@ -44,6 +45,70 @@ export function unmatchedAdGroupNames(stored: unknown): string[] {
     if (typeof name === "string" && name.trim() && !names.includes(name.trim())) names.push(name.trim());
   }
   return names;
+}
+
+export type StoredUnmatchedName = { adGroup: string; campaign: string; clicks: number; purchases: number };
+
+/** The not-matched entries stored on an Attribution import, in the stored order; anything malformed is skipped. */
+export function storedUnmatched(stored: unknown): StoredUnmatchedName[] {
+  if (!Array.isArray(stored)) return [];
+  return stored.flatMap((entry) => {
+    if (typeof entry === "string") return entry.trim() ? [{ adGroup: entry.trim(), campaign: "", clicks: 0, purchases: 0 }] : [];
+    if (!entry || typeof entry !== "object" || typeof (entry as { adGroup?: unknown }).adGroup !== "string") return [];
+    const row = entry as Partial<StoredUnmatchedName>;
+    return [{ adGroup: String(row.adGroup), campaign: typeof row.campaign === "string" ? row.campaign : "", clicks: Number(row.clicks) || 0, purchases: Number(row.purchases) || 0 }];
+  });
+}
+
+/**
+ * The Attribution uploads a brand's not-matched list is built from: the latest Campaigns file, and the ad group
+ * files (a campaign's Ad groups tab, or a daily report; older imports with no level were ad groups) uploaded since
+ * it, or the latest one when none came after. So uploading one campaign's Ad groups file after the Campaigns file
+ * never hides the campaign names still to link, and several campaigns' Ad groups files add up. Newest first.
+ */
+export async function namesUploads(brandId: string): Promise<{ id: string; level: string | null; periodStart: Date; periodEnd: Date; createdAt: Date; unmatched: unknown }[]> {
+  const select = { id: true, level: true, periodStart: true, periodEnd: true, createdAt: true, unmatched: true } as const;
+  const adGroupLevel = { OR: [{ level: { not: "campaign" } }, { level: null }] };
+  const campaign = await db.reportImport.findFirst({ where: { brandId, kind: "attribution", level: "campaign" }, orderBy: { createdAt: "desc" }, select });
+  const since = campaign ? await db.reportImport.findMany({ where: { brandId, kind: "attribution", ...adGroupLevel, createdAt: { gt: campaign.createdAt } }, orderBy: { createdAt: "desc" }, take: 20, select }) : [];
+  const adGroups = since.length ? since : await db.reportImport.findMany({ where: { brandId, kind: "attribution", ...adGroupLevel }, orderBy: { createdAt: "desc" }, take: 1, select });
+  return [...(campaign ? [campaign] : []), ...adGroups].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+}
+
+/**
+ * A brand's not-matched names from those uploads (see namesUploads), one entry per name (the newest upload's),
+ * each with the import it came from, most clicks first. Linked and marked names are not taken out here.
+ */
+export async function unmatchedFromUploads(brandId: string): Promise<(StoredUnmatchedName & { importId: string })[]> {
+  const uploads = await namesUploads(brandId);
+  // Names kept from those uploads too: a name already marked Not a creator at upload time is not in the stored
+  // list, so once its mark is taken off (Undo) it still shows, ready to link, with no new upload.
+  const kept = uploads.length
+    ? await db.attributionNameStat.findMany({ where: { brandId, importId: { in: uploads.map((upload) => upload.id) } }, select: { importId: true, name: true, nameKey: true, clicks: true, purchases: true } })
+    : [];
+  const seen = new Set<string>();
+  const list: (StoredUnmatchedName & { importId: string })[] = [];
+  for (const upload of uploads) {
+    for (const row of storedUnmatched(upload.unmatched)) {
+      const key = adGroupKey(row.adGroup);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      list.push({ ...row, importId: upload.id });
+    }
+    const extra = new Map<string, StoredUnmatchedName & { importId: string }>();
+    for (const row of kept) {
+      if (row.importId !== upload.id || !row.nameKey || seen.has(row.nameKey)) continue;
+      const entry = extra.get(row.nameKey) ?? { adGroup: row.name, campaign: "", clicks: 0, purchases: 0, importId: upload.id };
+      entry.clicks += row.clicks;
+      entry.purchases += row.purchases;
+      extra.set(row.nameKey, entry);
+    }
+    for (const [key, entry] of extra) {
+      seen.add(key);
+      list.push(entry);
+    }
+  }
+  return list.sort((a, b) => b.clicks - a.clicks);
 }
 
 /** Whether an Amazon Attribution file was ever uploaded for this brand. */
@@ -139,14 +204,20 @@ async function statusOf(scope: BrandScope, brand: { id: string; name: string }):
   const noTag = { NOT: { campaigns: { some: { ...scope.creators, ...liveTag } } } };
   const postedNoTag = { ...live, campaigns: { some: { ...scope.creators, ...withPost } }, ...noTag };
 
-  const [attribution, business, deliveredCreators, taggedDelivered, needsTag, needsTagCount] = await Promise.all([
-    db.reportImport.findFirst({ where: { brandId: brand.id, kind: "attribution" }, orderBy: { createdAt: "desc" }, select: { periodStart: true, periodEnd: true, createdAt: true, unmatched: true } }),
+  const [attribution, business, deliveredCreators, taggedDelivered, needsTag, needsTagCount, marks, links, unmatched] = await Promise.all([
+    db.reportImport.findFirst({ where: { brandId: brand.id, kind: "attribution" }, orderBy: { createdAt: "desc" }, select: { periodStart: true, periodEnd: true, createdAt: true } }),
     db.reportImport.findFirst({ where: { brandId: brand.id, kind: "business" }, orderBy: { createdAt: "desc" }, select: { periodStart: true, createdAt: true } }),
     db.influencer.count({ where: { ...live, campaigns: { some: { ...scope.creators, ...deliveredGift } } } }),
     db.influencer.count({ where: { ...live, AND: [{ campaigns: { some: { ...scope.creators, ...deliveredGift } } }, { campaigns: { some: { ...scope.creators, ...liveTag } } }] } }),
     db.influencer.findMany({ where: postedNoTag, orderBy: { name: "asc" }, take: MAKE_A_TAG_SHOWN, select: { id: true, name: true } }),
     db.influencer.count({ where: postedNoTag }),
+    // Names marked "not a creator", and names linked to a creator since the upload, are no longer "not matched".
+    db.attributionNotCreator.findMany({ where: { brandId: brand.id, removedAt: null }, select: { nameKey: true } }),
+    db.attributionLink.findMany({ where: { campaignCreator: { campaign: { brandId: brand.id } } }, select: { adGroupName: true } }),
+    // From the latest Campaigns file and the ad group files since, so one campaign's Ad groups file never hides the rest.
+    unmatchedFromUploads(brand.id),
   ]);
+  const settled = new Set([...marks.map((mark) => mark.nameKey), ...links.map((link) => adGroupKey(link.adGroupName))]);
 
   return {
     brandId: brand.id,
@@ -155,7 +226,7 @@ async function statusOf(scope: BrandScope, brand: { id: string; name: string }):
     business: business ? { month: business.periodStart, uploadedAt: business.createdAt } : null,
     deliveredCreators,
     taggedDelivered,
-    unmatchedAdGroups: attribution ? unmatchedAdGroupNames(attribution.unmatched) : [],
+    unmatchedAdGroups: unmatched.map((row) => row.adGroup.trim()).filter((name) => !settled.has(adGroupKey(name))),
     needsTag,
     needsTagCount,
   };

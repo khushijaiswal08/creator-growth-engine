@@ -101,8 +101,8 @@ export async function checkMessageAllowed(campaignCreatorId: string, initialType
   const wantedType = typeof initialType === "string" && initialType.trim() ? initialType : null;
   const [settings, amazonLink, types, selectionUrl, uploadUrl, wantedProducts, gift] = await Promise.all([
     db.brandSettings.findUnique({ where: { brandId }, select: { creatorConnectionsUrl: true } }),
-    // The newest live link, when a creator has more than one.
-    db.attributionLink.findFirst({ where: { campaignCreatorId, archived: false }, orderBy: { createdAt: "desc" }, select: { url: true } }),
+    // The newest live link, when a creator has more than one (a link saved by name only has no address to send).
+    db.attributionLink.findFirst({ where: { campaignCreatorId, archived: false, url: { not: null } }, orderBy: { createdAt: "desc" }, select: { url: true } }),
     // Only this brand's products that can be gifted and are live on Amazon.
     db.product.groupBy({ by: ["title"], where: { brandId, giftable: true, archived: false }, _count: { title: true }, orderBy: [{ _count: { title: "desc" } }, { title: "asc" }] }),
     ensureSelectionUrl(campaignCreatorId, now, sendable.creator),

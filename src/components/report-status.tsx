@@ -90,8 +90,12 @@ export function ReportStatus({ statuses }: { statuses: BrandDataStatus[] }) {
             </div>
             {status.unmatchedAdGroups.length > 0 ? (
               <p className="text-warning-text">
-                <span className="font-semibold">Not matched to a creator in the last Attribution upload:</span> {status.unmatchedAdGroups.slice(0, 10).join(", ")}
-                {status.unmatchedAdGroups.length > 10 ? ` and ${status.unmatchedAdGroups.length - 10} more` : ""}. Check the ad group name on the creator&apos;s tracking link.
+                <span className="font-semibold">Not matched to a creator in the last Attribution uploads:</span> {status.unmatchedAdGroups.slice(0, 10).join(", ")}
+                {status.unmatchedAdGroups.length > 10 ? ` and ${status.unmatchedAdGroups.length - 10} more` : ""}.{" "}
+                <Link href={`/reports/amazon#unmatched-${status.brandId}`} className="link">
+                  Link each to a creator, or mark it Not a creator
+                </Link>
+                .
               </p>
             ) : null}
             {status.needsTag.length > 0 ? (

@@ -590,7 +590,7 @@ export default async function InfluencerPage({
                     suggestedName={suggestedAdGroupName(influencer.profiles[0]?.platform ?? null, influencer.profiles[0]?.handle ?? null, active.id)}
                     links={active.attributionLinks.map((link) => {
                       const totals = linkStats.get(link.id) ?? { clicks: 0, purchases: 0, sales: 0 };
-                      return { id: link.id, url: link.url, adGroupName: link.adGroupName, landing: link.asin ? `Product page ${link.asin}` : "Amazon page", ...totals, conversion: conversionRate(totals) };
+                      return { id: link.id, url: link.url, adGroupName: link.adGroupName, landing: link.asin ? `Product page ${link.asin}` : link.url ? "Amazon page" : "Linked by its Attribution name (no tracking link to copy)", ...totals, conversion: conversionRate(totals) };
                     })}
                   />
                 ) : null}

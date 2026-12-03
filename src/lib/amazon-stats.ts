@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { adGroupKey } from "@/lib/amazon-reports";
 import { db } from "@/lib/db";
 import { DAY_MS, dayValueInZone } from "@/lib/format";
 
@@ -240,10 +241,19 @@ export function creatorLinkShare(linkSalesUsd: number, amazonSalesUsd: number | 
   return Math.round((linkSalesUsd / amazonSalesUsd) * 1000) / 10;
 }
 
+/** The product key of a link saved by its Attribution name only (no tag link, so no product page is known). */
+const NAME_ONLY = "?name";
+
 /** The key of one creator's links to one product; a link with no ASIN (a Store page) has an empty ASIN. */
 export const creatorProductKey = (influencerId: string, asin: string | null) => `${influencerId}|${(asin ?? "").toUpperCase()}`;
 
-export type GroupableRow = StatRow & { asin: string | null; influencerId: string };
+/**
+ * A stat row with the creator and product page it belongs to. `productKey` overrides the per-product key:
+ * null leaves the row out of the per-product sums (its products come from a Products file instead).
+ * `productShare` (0 to 1, default 1) is the part of the row's days in the period that goes into the per-product
+ * sums: the rest of its days are covered by a Products file, which shows those days' products instead.
+ */
+export type GroupableRow = StatRow & { asin: string | null; influencerId: string; productKey?: string | null; productShare?: number };
 
 /**
  * Adds up one brand's Attribution rows for a period, from one fetch: the total, per creator, per creator and
@@ -260,8 +270,9 @@ export function groupAttribution(rows: GroupableRow[], fromDay: Date, toDay: Dat
     if (share <= 0) continue;
     totals = addRow(totals, row, share);
     byInfluencer.set(row.influencerId, addRow(byInfluencer.get(row.influencerId) ?? { ...EMPTY_TOTALS }, row, share));
-    const key = creatorProductKey(row.influencerId, row.asin);
-    byInfluencerAsin.set(key, addRow(byInfluencerAsin.get(key) ?? { ...EMPTY_TOTALS }, row, share));
+    const key = row.productKey === undefined ? creatorProductKey(row.influencerId, row.asin) : row.productKey;
+    const productShare = row.productShare ?? 1;
+    if (key !== null && productShare > 0) byInfluencerAsin.set(key, addRow(byInfluencerAsin.get(key) ?? { ...EMPTY_TOTALS }, row, share * productShare));
     buckets.forEach((bucket, at) => {
       const part = shareInside(row, bucket.from, bucket.to);
       if (part <= 0) return;
@@ -292,8 +303,12 @@ export type AmazonBrandReport = {
   totals: AttributionTotals;
   /** Every creator with a tracking link in this brand, best first. */
   creators: { influencerId: string; name: string; links: number; campaigns: string[]; totals: AttributionTotals }[];
-  /** Per creator and product page, only where the links counted something. Store page links have no ASIN. */
-  byProduct: { influencerId: string; name: string; asin: string | null; product: ProductLabel | null; totals: AttributionTotals }[];
+  /**
+   * Per creator and product, only where something was counted. "link": the product page the link sends people to
+   * (no ASIN for a Store page); "productFile": a campaign's Products file, per product bought (no clicks or units
+   * in that file); "nameOnly": a link saved by its Attribution name only, whose products are not known.
+   */
+  byProduct: { influencerId: string; name: string; asin: string | null; product: ProductLabel | null; totals: AttributionTotals; source: "link" | "productFile" | "nameOnly" }[];
   /** Per week (or month, for a quarter or longer) of the period, oldest first. */
   buckets: { label: string; unit: "week" | "month"; from: Date; purchases: number; productSales: number }[];
 };
@@ -310,21 +325,56 @@ export async function amazonBrandReport(brandId: string, creators: Prisma.Campai
     // Live links, and removed ones that still have numbers.
     db.attributionLink.findMany({
       where: { campaignCreator: scoped, OR: [{ archived: false }, { stats: { some: {} } }] },
-      select: { asin: true, campaignCreator: { select: { influencerId: true, campaign: { select: { name: true } }, influencer: { select: { name: true } } } } },
+      select: { asin: true, adGroupName: true, campaignCreator: { select: { influencerId: true, campaign: { select: { name: true } }, influencer: { select: { name: true } } } } },
     }),
     // Bounded by the period: rows that end on or after its first day and start before the day after its last.
     db.attributionStat.findMany({
       where: { link: { campaignCreator: scoped }, periodStart: { lt: toDay }, periodEnd: { gte: fromDay } },
-      select: { ...STAT_SELECT, link: { select: { asin: true, campaignCreator: { select: { influencerId: true } } } } },
+      select: { ...STAT_SELECT, link: { select: { asin: true, url: true, adGroupName: true, campaignCreator: { select: { influencerId: true } } } } },
     }),
   ]);
-  const asins = [...new Set(links.map((link) => link.asin).filter((asin): asin is string => Boolean(asin)))];
+  // This brand's Products files for the names on these links, touching the period.
+  const influencerByName = new Map<string, string>();
+  for (const link of links) if (!influencerByName.has(adGroupKey(link.adGroupName))) influencerByName.set(adGroupKey(link.adGroupName), link.campaignCreator.influencerId);
+  const productRows = influencerByName.size
+    ? await db.attributionProductStat.findMany({
+        where: { brandId, nameKey: { in: [...influencerByName.keys()] }, periodStart: { lt: toDay }, periodEnd: { gte: fromDay } },
+        select: { nameKey: true, asin: true, periodStart: true, periodEnd: true, detailPageViews: true, addToCarts: true, purchases: true, productSales: true },
+      })
+    : [];
+  // The days of the period each name's Products files cover: on those days its products come from the files.
+  const fileDays = new Map<string, Set<number>>();
+  for (const row of productRows) {
+    const days = fileDays.get(row.nameKey) ?? new Set<number>();
+    for (let day = Math.max(row.periodStart.getTime(), fromDay.getTime()); day <= Math.min(row.periodEnd.getTime(), toDay.getTime() - DAY_MS); day += DAY_MS) days.add(day);
+    fileDays.set(row.nameKey, days);
+  }
+  /** The part of a stat row's days in the period that no Products file of its name covers (1 when none does). */
+  const uncoveredShare = (nameKey: string, row: { periodStart: Date; periodEnd: Date }) => {
+    const covered = fileDays.get(nameKey);
+    if (!covered) return 1;
+    let inside = 0;
+    let open = 0;
+    for (let day = Math.max(row.periodStart.getTime(), fromDay.getTime()); day <= Math.min(row.periodEnd.getTime(), toDay.getTime() - DAY_MS); day += DAY_MS) {
+      inside += 1;
+      if (!covered.has(day)) open += 1;
+    }
+    return inside > 0 ? open / inside : 0;
+  };
+  const asins = [...new Set([...links.map((link) => link.asin), ...productRows.map((row) => row.asin)].filter((asin): asin is string => Boolean(asin)))];
   const products = asins.length ? await db.product.findMany({ where: { brandId, asin: { in: asins } }, orderBy: { sku: "asc" }, select: PRODUCT_LABEL_SELECT }) : [];
   const productByAsin = new Map<string, ProductLabel>();
   for (const product of products) if (product.asin && !productByAsin.has(product.asin.toUpperCase())) productByAsin.set(product.asin.toUpperCase(), product);
 
   const grouped = groupAttribution(
-    stats.map((row) => ({ ...row, asin: row.link.asin, influencerId: row.link.campaignCreator.influencerId })),
+    stats.map((row) => {
+      const influencerId = row.link.campaignCreator.influencerId;
+      // On the days a Products file covers, that file's products show instead; the other days stay with the link's
+      // product page (or "products not known" for a name-only link), so the table still adds up to the creator's total.
+      const productShare = uncoveredShare(adGroupKey(row.link.adGroupName), row);
+      const productKey = productShare <= 0 ? null : row.link.url === null && row.link.asin === null ? `${influencerId}|${NAME_ONLY}` : undefined;
+      return { ...row, asin: row.link.asin, influencerId, productKey, productShare };
+    }),
     fromDay,
     toDay,
     buckets.map((bucket) => ({ from: zoneDay(bucket.from), to: zoneDay(bucket.to) })),
@@ -343,14 +393,31 @@ export async function amazonBrandReport(brandId: string, creators: Prisma.Campai
   const creatorRows = [...people.values()]
     .map((row) => ({ influencerId: row.influencerId, name: row.name, links: row.links, campaigns: [...row.campaigns], totals: grouped.byInfluencer.get(row.influencerId) ?? EMPTY_TOTALS }))
     .sort((a, b) => b.totals.productSales - a.totals.productSales || b.totals.clicks - a.totals.clicks || a.name.localeCompare(b.name));
-  const byProduct = [...grouped.byInfluencerAsin]
+  const fromLinks: AmazonBrandReport["byProduct"] = [...grouped.byInfluencerAsin]
     .filter(([, totals]) => !isAllZero(totals))
     .map(([key, totals]) => {
       const [influencerId, upperAsin] = key.split("|");
+      const name = people.get(influencerId)?.name ?? "Creator";
+      if (upperAsin === NAME_ONLY) return { influencerId, name, asin: null, product: null, totals, source: "nameOnly" as const };
       const asin = asinOf.get(key) ?? (upperAsin || null);
-      return { influencerId, name: people.get(influencerId)?.name ?? "Creator", asin, product: asin ? (productByAsin.get(asin.toUpperCase()) ?? null) : null, totals };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name) || b.totals.productSales - a.totals.productSales);
+      return { influencerId, name, asin, product: asin ? (productByAsin.get(asin.toUpperCase()) ?? null) : null, totals, source: "link" as const };
+    });
+  // Products files: per product bought, spread over their days like any summary.
+  const fileSums = new Map<string, { influencerId: string; asin: string; totals: AttributionTotals }>();
+  for (const row of productRows) {
+    const influencerId = influencerByName.get(row.nameKey);
+    const share = shareInside(row, fromDay, toDay);
+    if (!influencerId || share <= 0) continue;
+    const key = `${influencerId}|${row.asin.toUpperCase()}`;
+    const sum = fileSums.get(key) ?? { influencerId, asin: row.asin, totals: { ...EMPTY_TOTALS } };
+    sum.totals = addRow(sum.totals, { ...row, clicks: 0, unitsSold: 0, brandReferralBonus: null }, share);
+    fileSums.set(key, sum);
+  }
+  const fromFiles: AmazonBrandReport["byProduct"] = [...fileSums.values()]
+    .map((sum) => ({ ...sum, totals: rounded(sum.totals) }))
+    .filter((sum) => !isAllZero(sum.totals))
+    .map((sum) => ({ influencerId: sum.influencerId, name: people.get(sum.influencerId)?.name ?? "Creator", asin: sum.asin, product: productByAsin.get(sum.asin.toUpperCase()) ?? null, totals: sum.totals, source: "productFile" as const }));
+  const byProduct = [...fromLinks, ...fromFiles].sort((a, b) => a.name.localeCompare(b.name) || b.totals.productSales - a.totals.productSales);
   return {
     brandId,
     totals: grouped.totals,

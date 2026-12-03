@@ -11,7 +11,8 @@ import { formatDollars } from "@/lib/format";
 
 type SavedLink = {
   id: string;
-  url: string;
+  /** Null for a link saved by its Attribution name only (from the Amazon sales page). */
+  url: string | null;
   adGroupName: string;
   landing: string;
   clicks: number;
@@ -89,7 +90,7 @@ export function AttributionLinkCard({ campaignCreatorId, campaignName, suggested
                 <p className="min-w-0 flex-1 truncate text-sm font-bold" title={link.adGroupName}>
                   {link.adGroupName}
                 </p>
-                <CopyText text={link.url} label="Copy the link" />
+                {link.url ? <CopyText text={link.url} label="Copy the link" /> : null}
                 <button
                   type="button"
                   title="Remove this link (its numbers are kept)"
@@ -127,10 +128,11 @@ export function AttributionLinkCard({ campaignCreatorId, campaignName, suggested
       {adding ? (
         <div className="grid gap-3">
           <ol className="list-decimal space-y-1 pl-4 text-xs text-muted-foreground">
-            <li>In Amazon Ads open Amazon Attribution and add an ad group to the brand&apos;s creator campaign.</li>
+            <li>In Amazon Ads open Amazon Attribution and make this creator&apos;s own campaign (the team names it &quot;Creator name- Product&quot;), or an ad group for them in the brand&apos;s creator campaign. Amazon&apos;s screens may look different: ask the Amazon team if unsure.</li>
             <li className="flex flex-wrap items-center gap-1">
               Name it <span className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[11px] text-foreground">{suggestedName}</span>
-              <CopyText text={suggestedName} label="Copy the ad group name" />
+              <CopyText text={suggestedName} label="Copy the suggested name" />
+              (or, if it already has a name such as &quot;Creator name- Product&quot;, type that name in the box below)
             </li>
             <li>Point it at the product page, copy its tag and paste it here.</li>
           </ol>
@@ -141,7 +143,7 @@ export function AttributionLinkCard({ campaignCreatorId, campaignName, suggested
               <Input id={`aa-url-${campaignCreatorId}`} placeholder="https://www.amazon.com/dp/...?maas=...&ref_=aa_maas&tag=maas" value={url} onChange={(event) => setUrl(event.target.value)} disabled={pending} />
             </div>
             <div className="grid min-w-0 gap-1.5">
-              <Label htmlFor={`aa-group-${campaignCreatorId}`}>Ad group name, as in Amazon</Label>
+              <Label htmlFor={`aa-group-${campaignCreatorId}`}>Campaign or ad group name, exactly as in Amazon</Label>
               <Input id={`aa-group-${campaignCreatorId}`} value={adGroup} onChange={(event) => setAdGroup(event.target.value)} disabled={pending} />
             </div>
           </div>

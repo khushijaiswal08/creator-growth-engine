@@ -1,4 +1,5 @@
-import { amazonBrandReport, conversionRate, productLabel, unitsByAsin } from "@/lib/amazon-stats";
+import { amazonBrandReport, conversionRate, isAllZero, productLabel, unitsByAsin } from "@/lib/amazon-stats";
+import { otherCampaigns } from "@/lib/attribution-names";
 import { allowed } from "@/lib/brand-scope";
 import { BRANDS, brandName, isBrandId } from "@/lib/brands";
 import { csvLine, csvResponse } from "@/lib/csv-out";
@@ -25,10 +26,11 @@ export async function GET(request: Request) {
 
   const period = resolvePeriod(params.get("period") ?? "this-month", params.get("from") ?? undefined, params.get("to") ?? undefined);
   const creators = { AND: [brandScope.creators, { campaign: { brandId: asked } }] };
-  const [report, units, uploads] = await Promise.all([
+  const [report, units, uploads, others] = await Promise.all([
     amazonBrandReport(asked, creators, period, bucketRanges(period)),
     unitsByAsin(asked, creators, period),
     db.reportImport.count({ where: { brandId: asked, kind: "attribution" } }),
+    otherCampaigns(asked, period),
   ]);
   const lastDay = dayValueInZone(new Date(period.to.getTime() - 1));
 
@@ -44,10 +46,25 @@ export async function GET(request: Request) {
   const total = report.totals;
   lines.push(csvLine(["Total", "", report.creators.reduce((sum, row) => sum + row.links, 0), total.clicks, total.detailPageViews, total.addToCarts, total.purchases, total.unitsSold, money(total.productSales), money(total.brandReferralBonus), conversionRate(total) ?? ""]), "");
 
+  // Campaigns marked "not a creator" (ads, other creator tools): shown apart, never part of the creator total above.
+  if (others.names.length > 0 && !isAllZero(others.totals)) {
+    lines.push(csvLine(["Other Attribution campaigns (ads, other tools), not creator sales"]));
+    lines.push(csvLine(["Campaign", "", "", "Clicks", "Page views", "Add to cart", "Orders", "Units", "Sales ($)", "Brand Referral Bonus ($)", ""]));
+    for (const row of others.names) {
+      const { totals } = row;
+      lines.push(csvLine([row.name, "", "", totals.clicks, totals.detailPageViews, totals.addToCarts, totals.purchases, totals.unitsSold, money(totals.productSales), money(totals.brandReferralBonus), ""]));
+    }
+    const sum = others.totals;
+    lines.push(csvLine(["Total, other campaigns", "", "", sum.clicks, sum.detailPageViews, sum.addToCarts, sum.purchases, sum.unitsSold, money(sum.productSales), money(sum.brandReferralBonus), ""]), "");
+  }
+
   lines.push(csvLine(["Creator by product"]));
   lines.push(csvLine(["Creator", "ASIN", "SKU", "Product", "Clicks", "Orders", "Units", "Sales ($)"]));
   for (const row of report.byProduct) {
-    lines.push(csvLine([row.name, row.asin ?? "Store page", row.product?.sku ?? "", row.asin === null ? "Store page" : row.product ? productLabel(row.product) : "Not in our product list", row.totals.clicks, row.totals.purchases, row.totals.unitsSold, money(row.totals.productSales)]));
+    // A Products file has no clicks or units; a link saved by name only does not say which products sold.
+    const fromFile = row.source === "productFile";
+    const product = row.source === "nameOnly" ? "Products not known (upload this campaign's Products file)" : row.asin === null ? "Store page" : row.product ? productLabel(row.product) : "Not in our product list";
+    lines.push(csvLine([row.name, row.source === "nameOnly" ? "" : (row.asin ?? "Store page"), row.product?.sku ?? "", product, fromFile ? "" : row.totals.clicks, row.totals.purchases, fromFile ? "" : row.totals.unitsSold, money(row.totals.productSales)]));
   }
   lines.push("");
 

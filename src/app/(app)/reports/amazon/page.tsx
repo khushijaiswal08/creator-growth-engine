@@ -2,7 +2,8 @@ import { cn } from "cn";
 import { Download } from "lucide-react";
 import type { Metadata } from "next";
 import { Avatar } from "@/components/avatar";
-import { AttributionUpload, BusinessUpload } from "@/components/amazon-upload";
+import { AttributionUpload, BusinessUpload, RemoveUploadButton } from "@/components/amazon-upload";
+import { AttributionNames } from "@/components/attribution-names";
 import { CreatorName } from "@/components/creator-card";
 import { ConnectionsMonthForm } from "@/components/creator-connections-form";
 import { EmptyRow, PageHeader } from "@/components/panel";
@@ -12,7 +13,8 @@ import { ReportTabs } from "@/components/report-tabs";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { type AmazonBrandReport, amazonBrandReport, type AsinUnitsTable, type AttributionTotals, attributionTotals, conversionRate, isAllZero, productLabel, unitsByAsin } from "@/lib/amazon-stats";
-import { brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
+import { type BrandNames, brandNames, type OtherCampaigns, otherCampaigns, productFileOptions } from "@/lib/attribution-names";
+import { allowed, brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
 import { BRANDS, brandName, brandsLabel } from "@/lib/brands";
 import { CONNECTIONS_EXPLAINED, CONNECTIONS_LABEL, formatPlainMonth } from "@/lib/creator-connections";
 import { type ConnectionsRow, recentConnectionsRows } from "@/lib/creator-connections-data";
@@ -72,27 +74,34 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
   // Someone with one brand imports for it; someone with both picks.
   const uploadBrands = (user.brandId ? BRANDS.filter((brand) => brand.id === user.brandId) : BRANDS).map((brand) => ({ id: brand.id, name: brand.name }));
 
-  const [statuses, imports, perBrand, connections] = await Promise.all([
+  const [statuses, imports, perBrand, connections, productOptions] = await Promise.all([
     reportStatusFor(view),
-    db.reportImport.findMany({ where: { brandId: { in: brandIds } }, orderBy: { createdAt: "desc" }, take: IMPORTS_SHOWN, select: { id: true, brandId: true, kind: true, periodStart: true, periodEnd: true, rows: true, matched: true, createdAt: true, importedBy: { select: { name: true } } } }),
+    db.reportImport.findMany({ where: { brandId: { in: brandIds } }, orderBy: { createdAt: "desc" }, take: IMPORTS_SHOWN, select: { id: true, brandId: true, kind: true, level: true, noDataRows: true, periodStart: true, periodEnd: true, rows: true, matched: true, createdAt: true, importedBy: { select: { name: true } } } }),
     Promise.all(
       brands.map(async (brand) => {
         const creators = withinBrand(view, brand.id)?.creators ?? { id: { in: [] } };
-        const [report, before, units, coverage, coverageBefore] = await Promise.all([
+        const [report, before, units, coverage, coverageBefore, names, others] = await Promise.all([
           amazonBrandReport(brand.id, creators, period, buckets),
           attributionTotals(creators, earlier),
           unitsByAsin(brand.id, creators, period),
           // How much of this period, and of the one before, this brand's Attribution files reach.
           attributionCoverage(brand.id, period),
           attributionCoverage(brand.id, earlier),
+          // Names in the uploads no creator link uses yet, and the campaigns marked "not a creator".
+          brandNames(brand.id, creators),
+          otherCampaigns(brand.id, period),
         ]);
-        return { brand, report, before, units, coverage, coverageBefore };
+        return { brand, report, before, units, coverage, coverageBefore, names, others };
       }),
     ),
     // Creator Connections months typed in by hand, newest first.
     recentConnectionsRows(brandIds),
+    // Per brand the person may upload for: the campaigns a Products file can belong to.
+    Promise.all(uploadBrands.map(async (brand) => [brand.id, await productFileOptions(brand.id, withinBrand(allowed(user), brand.id)?.creators ?? { id: { in: [] } })] as const)).then((entries) => Object.fromEntries(entries)),
   ]);
   const named = brands.length > 1;
+  // Brands whose uploads this person may change (the remove action checks this again).
+  const removable = new Set<string>(brandsIn(allowed(user)).map((brand) => brand.id));
   const linkCount = perBrand.reduce((sum, row) => sum + row.report.creators.length, 0);
   const exportHref = (brandId: string) => withQuery("/reports/amazon/export", { brand: brandId, period: period.key, from: params.from, to: params.to });
 
@@ -118,8 +127,24 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
       <div className="mb-6 grid gap-5 lg:grid-cols-2">
         <section className="card p-5" aria-labelledby="aa-title">
           <h2 id="aa-title">Attribution report</h2>
-          <p className="mt-1 mb-4 text-sm text-muted-foreground">Amazon Ads › Amazon Attribution › Reports › Campaign report, daily. Rows find each creator by the ad group name on their tracking link.</p>
-          <AttributionUpload brands={uploadBrands} />
+          {/* Needs verification: where these tabs sit in the Amazon Ads console, taken from the files the Amazon team sent in December 2026, not from Amazon's own guide. The visible text says "in our files from the Amazon team" and "may look different" until someone checks it in the console. */}
+          <div className="mt-1 mb-4 grid gap-1.5 text-sm text-muted-foreground">
+            <p>Choose below what you downloaded from Amazon Attribution (CSV; the Amazon team can send these too):</p>
+            <ol className="ml-5 list-decimal">
+              <li>
+                <span className="font-semibold text-foreground">Campaigns, or one campaign&apos;s ad groups</span>: the Campaigns list (every campaign, one row each, best for the team&apos;s one-campaign-per-creator names), or the Ad groups list inside one campaign. No dates in the file: you type the dates that were picked in Amazon, and for ad groups you say which campaign.
+              </li>
+              <li>
+                <span className="font-semibold text-foreground">Products in one campaign</span>: the Products list inside one campaign, what each product sold. No dates in the file: you type them and say which campaign.
+              </li>
+              <li>
+                <span className="font-semibold text-foreground">Daily Campaign report</span>: a report with its own Date column, so there are no dates to type.
+              </li>
+            </ol>
+            <p>In our files from the Amazon team these were the Campaigns tab and, after opening a campaign, its Ad groups and Products tabs. Amazon&apos;s screens may look different: if you cannot find a download, ask the Amazon team.</p>
+            <p>Each row finds its creator by the name saved on their link (campaign or ad group name).</p>
+          </div>
+          <AttributionUpload brands={uploadBrands} productOptions={productOptions} />
         </section>
         <section className="card p-5" aria-labelledby="br-title">
           <h2 id="br-title">Business Report</h2>
@@ -140,10 +165,12 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
 
       <PeriodPicker path="/reports/amazon" period={period} from={params.from} to={params.to} />
 
-      {perBrand.map(({ brand, report, before, units, coverage, coverageBefore }) => (
+      {perBrand.map(({ brand, report, before, units, coverage, coverageBefore, names, others }) => (
         <BrandSection
           key={brand.id}
           brandName={named ? brand.name : undefined}
+          names={names}
+          others={others}
           report={report}
           before={before}
           units={units}
@@ -163,13 +190,16 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
           <ul className="divide-y">
             {imports.map((entry) => (
               <li key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-3 text-sm">
-                <span className="font-bold">{entry.kind === "attribution" ? "Attribution" : "Business Report"}</span>
+                <span className="font-bold">{importLabel(entry.kind, entry.level)}</span>
                 <span className="text-muted-foreground">
-                  {brandName(entry.brandId)} · {isoDay(entry.periodStart)} to {isoDay(entry.periodEnd)} · {entry.matched} of {entry.rows} rows matched
+                  {brandName(entry.brandId)} · {isoDay(entry.periodStart)} to {isoDay(entry.periodEnd)} · {entry.matched} of {entry.rows} {entry.kind === "attribution_products" ? "products in our list" : "rows matched"}
+                  {entry.noDataRows ? ` · ${entry.noDataRows} with no data` : ""}
                 </span>
                 <span className="ml-auto text-xs text-muted-foreground">
                   {entry.importedBy.name}, {formatDateTime(entry.createdAt)}
                 </span>
+                {/* An Attribution upload with wrong dates or under the wrong choice can be taken back out (the person confirms). */}
+                {entry.kind !== "business" && removable.has(entry.brandId) ? <RemoveUploadButton importId={entry.id} label={`this ${importLabel(entry.kind, entry.level)} upload (${isoDay(entry.periodStart)} to ${isoDay(entry.periodEnd)})`} /> : null}
               </li>
             ))}
           </ul>
@@ -179,9 +209,20 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
   );
 }
 
+/** What a Recent imports line calls the file. */
+function importLabel(kind: string, level: string | null): string {
+  if (kind === "business") return "Business Report";
+  if (kind === "attribution_products") return "Attribution, products in one campaign";
+  if (level === "campaign") return "Attribution, campaigns";
+  if (level === "adGroup") return "Attribution, ad groups";
+  return "Attribution";
+}
+
 /** One brand's figures: the headline with the change against the previous period, then the four tables. */
 function BrandSection({
   brandName: name,
+  names,
+  others,
   report,
   before,
   units,
@@ -190,6 +231,8 @@ function BrandSection({
   beforeCovered,
 }: {
   brandName?: string;
+  names: BrandNames;
+  others: OtherCampaigns;
   report: AmazonBrandReport;
   before: AttributionTotals;
   units: AsinUnitsTable;
@@ -252,9 +295,11 @@ function BrandSection({
 
           <SalesChart title={title("Sales and orders by week")} buckets={report.buckets} />
           <CreatorsTable title={title("Creators on Amazon")} report={report} />
+          <OtherCampaignsTable title={title("Other Attribution campaigns (ads, other tools)")} others={others} creatorSales={totals.productSales} />
           <ByProductTable title={title("Creator by product")} report={report} />
         </>
       )}
+      <AttributionNames brandId={report.brandId} title={title("Attribution names not matched to a creator")} unmatched={names.unmatched} marked={names.notCreator.map((mark) => mark.name)} />
       <UnitsTable title={title("Units sold by month")} units={units} />
     </div>
   );
@@ -350,7 +395,9 @@ function ByProductTable({ title, report }: { title: string; report: AmazonBrandR
     <section className="card mb-6 overflow-hidden" aria-label={title}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-5 py-4">
         <h2>{title}</h2>
-        <span className="text-sm text-muted-foreground">Which product page each creator&apos;s link sends people to, and what it sold. A Store page link opens the brand&apos;s Amazon store, not one product.</span>
+        <span className="text-sm text-muted-foreground">
+          Which products each creator sold. Where a campaign&apos;s Products file was uploaded, its products are shown (that file has no clicks or units); otherwise the product page the link sends people to. A Store page link opens the brand&apos;s Amazon store, not one product.
+        </span>
       </div>
       <Table>
         <TableHeader>
@@ -368,12 +415,17 @@ function ByProductTable({ title, report }: { title: string; report: AmazonBrandR
             <EmptyRow colSpan={6}>No clicks or orders on creator links in this period.</EmptyRow>
           ) : (
             report.byProduct.map((row) => (
-              <TableRow key={`${row.influencerId}-${row.asin ?? "store"}`}>
+              <TableRow key={`${row.influencerId}-${row.source}-${row.asin ?? "store"}`}>
                 <TableCell>
                   <CreatorName id={row.influencerId} name={row.name} className="font-bold text-foreground hover:text-primary-text" />
                 </TableCell>
                 <TableCell>
-                  {row.asin === null ? (
+                  {row.source === "nameOnly" ? (
+                    <div className="min-w-0">
+                      <div className="font-semibold">Products not known</div>
+                      <div className="text-xs text-muted-foreground">Linked by its Attribution name: upload this campaign&apos;s Products file to see them</div>
+                    </div>
+                  ) : row.asin === null ? (
                     <span className="font-semibold">Store page</span>
                   ) : row.product ? (
                     <div className="min-w-0">
@@ -387,15 +439,55 @@ function ByProductTable({ title, report }: { title: string; report: AmazonBrandR
                     </div>
                   )}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{count(row.totals.clicks)}</TableCell>
+                <TableCell className="text-right tabular-nums">{row.source === "productFile" ? <span className="text-muted-foreground">–</span> : count(row.totals.clicks)}</TableCell>
                 <TableCell className="text-right font-bold tabular-nums">{count(row.totals.purchases)}</TableCell>
-                <TableCell className="text-right tabular-nums">{count(row.totals.unitsSold)}</TableCell>
+                <TableCell className="text-right tabular-nums">{row.source === "productFile" ? <span className="text-muted-foreground">–</span> : count(row.totals.unitsSold)}</TableCell>
                 <TableCell className="text-right font-bold tabular-nums">{formatDollars(row.totals.productSales)}</TableCell>
               </TableRow>
             ))
           )}
         </TableBody>
       </Table>
+    </section>
+  );
+}
+
+/**
+ * Campaigns a person marked "not a creator" (ads, discounts, other creator tools), added up apart so the
+ * brand's Attribution total is honest. Never part of the creator figures above it.
+ */
+function OtherCampaignsTable({ title, others, creatorSales }: { title: string; others: OtherCampaigns; creatorSales: number }) {
+  if (others.names.length === 0) return null;
+  const { totals } = others;
+  return (
+    <section className="card mb-6 overflow-hidden" aria-label={title}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-5 py-4">
+        <h2>{title}</h2>
+        <span className="text-sm text-muted-foreground">
+          {count(totals.clicks)} clicks · {count(totals.purchases)} orders · {formatDollars(totals.productSales)} · not creator sales. With creator links: {formatDollars(Math.round((creatorSales + totals.productSales) * 100) / 100)} for linked and marked campaigns. Names still in the not-matched list are in neither figure, so this can be lower than Amazon&apos;s total.
+        </span>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Campaign</TableHead>
+            <TableHead className="text-right">Clicks</TableHead>
+            <TableHead className="text-right">Orders</TableHead>
+            <TableHead className="text-right">Sales</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {others.names.map((row) => (
+            <TableRow key={row.name}>
+              <TableCell className="break-all font-mono text-sm">{row.name}</TableCell>
+              <TableCell className="text-right tabular-nums">{count(row.totals.clicks)}</TableCell>
+              <TableCell className="text-right tabular-nums">{count(row.totals.purchases)}</TableCell>
+              <TableCell className="text-right tabular-nums">{formatDollars(row.totals.productSales)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <p className="border-t px-5 py-3 text-xs text-muted-foreground">Names marked Not a creator on this page, from the Campaigns uploads. To count one for a creator instead, take the mark off and link it.</p>
     </section>
   );
 }

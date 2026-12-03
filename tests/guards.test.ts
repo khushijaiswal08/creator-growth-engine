@@ -2196,7 +2196,7 @@ test("Attribution imports find each creator by their ad group, never count a day
 
   // A summary file has no dates of its own, so the person must say which days it covers.
   const summaryGrid = [["Ad group", "Purchases", "Product sales"], ["Nora reel", "4", "$120"]];
-  assert.deepEqual(await importAttribution({ brandId, userId: user.id, fileName: "summary.csv", grid: summaryGrid }), { ok: false, error: "This report has no dates, so choose the first and last day it covers." });
+  assert.deepEqual(await importAttribution({ brandId, userId: user.id, fileName: "summary.csv", grid: summaryGrid }), { ok: false, error: `This file has no dates in it (no Date column), so they need typing in. Choose "Campaigns, or one campaign's ad groups" above and type the first and last day that were picked in Amazon.` });
   const dated = await importAttribution({ brandId, userId: user.id, fileName: "summary.csv", grid: summaryGrid, from: new Date("2026-09-01T00:00:00Z"), to: new Date("2026-09-30T00:00:00Z") });
   assert.ok(dated.ok && dated.matchedRows === 1);
   assert.equal(await db.reportImport.count({ where: { brandId: "test", kind: "attribution" } }), 3);
@@ -2205,9 +2205,16 @@ test("Attribution imports find each creator by their ad group, never count a day
   // The summary is spread over its 30 days: half of September holds half of it.
   assert.equal(shareInside({ periodStart: new Date("2026-09-01T00:00:00Z"), periodEnd: new Date("2026-09-30T00:00:00Z") }, new Date("2026-09-01T00:00:00Z"), new Date("2026-09-16T00:00:00Z")), 0.5);
   assert.equal((await attributionByInfluencer(creators, { from: new Date("2026-09-01T00:00:00Z"), to: new Date("2026-09-16T00:00:00Z") })).get(nora.influencerId)?.purchases, 2);
-  // A daily file inside that summary would cut it in two, losing the days it does not cover: refused.
+  // A daily file inside that summary cuts it in two: the summary keeps the days outside the file with their share
+  // (as the pages spread it), the file's day replaces its own, so no day counts twice and none is dropped.
   const inside = await importAttribution({ brandId, userId: user.id, fileName: "mid-september.csv", grid: [header, ["2026-09-15", "Q4", "Nora reel", "10", "1", "1", "$30.00"]] });
-  assert.match((inside as { error: string }).error, /holds one total for 2026-09-01 to 2026-09-30/);
+  assert.ok(inside.ok && inside.trimmed === 1 && inside.matchedRows === 1);
+  const september = { from: new Date("2026-09-01T00:00:00Z"), to: new Date("2026-10-01T00:00:00Z") };
+  const noraSeptember = (await attributionByInfluencer(creators, september)).get(nora.influencerId);
+  // 4 orders and $120 over 30 days: 14 days before (2 orders, $56), 15 days after (2 orders, $60), plus the day itself (1, $30).
+  assert.deepEqual([noraSeptember?.purchases, noraSeptember?.productSales], [5, 146]);
+  const noraRows = await db.attributionStat.findMany({ where: { link: { adGroupName: "Nora reel" }, periodEnd: { lt: new Date("2026-10-01T00:00:00Z") } }, orderBy: { periodStart: "asc" }, select: { periodStart: true, periodEnd: true } });
+  assert.deepEqual(noraRows.map((row) => [row.periodStart.toISOString().slice(0, 10), row.periodEnd.toISOString().slice(0, 10)]), [["2026-09-01", "2026-09-14"], ["2026-09-15", "2026-09-15"], ["2026-09-16", "2026-09-30"]]);
 
   // Two links sharing a name name nobody; their rows are listed, never merged.
   const third = await makeCreator(campaign.id, "aa_third", { status: "content_posted" });
@@ -2225,6 +2232,419 @@ test("Attribution imports find each creator by their ad group, never count a day
     rows.push(["2026-11-02", "Ridhi Q4", `IG_@${name}_${creatorCode(other.id)}`, "9", "1", "1", "$40.00"]);
   }
   assert.match((await importAttribution({ brandId, userId: user.id, fileName: "ridhi.csv", grid: rows }) as { error: string }).error, /belong to Ridhi Block Print/);
+});
+
+// Synthetic copies of the three Amazon Attribution downloads the Amazon team sent (Campaigns tab, one campaign's Ad groups
+// tab, one campaign's Products tab): the same headers and quirks, invented names and figures.
+const CAMPAIGNS_FILE = [
+  ["﻿Campaigns", "Click-throughs", "Total DPV", "Total ATC", "Total purchases", "Total product sales", "Brand Referral Bonus"],
+  ["Marisol Vance- Ruffle Tablecloth", "1,204", "2,310", "41", "6", "$1,046.50", "$104.65"],
+  ["lv_Zq8NoTrEaL1d", "", "", "", "", "", ""], // no data for this campaign: skipped, not zero
+  ["wyrd_0a1b2c3d4e5f607_5", "480", "900", "20", "3", "$210.00", "$21.00"],
+  ["marisol vance- ruffle tablecloth  ", "100", "200", "4", "1", "$53.50", "$5.35"], // the same name again, other case and spaces: added up
+  ["Quiet Creator- Napkins", "0", "0", "0", "0", "$0.00", "$0.00"], // zero is a figure, kept
+  ["Holiday Sale", "9,321", "18,402", "312", "27", "$2,418.37", "$241.84"],
+];
+const AD_GROUPS_FILE = [
+  ["﻿Ad group", "Channel", "Publisher", "Click-throughs", "Total DPV", "Total ATC", "Total purchases", "Total product sales", "Brand Referral Bonus"],
+  ["wyrd_aaaa1111bbbb222_5", "Display", "Display - Other", "37", "51", "3", "1", "$64.00", "$6.40"],
+  ["wyrd_cccc3333dddd444_5", "", "", "", "", "", "", "", ""],
+  ["wyrd_eeee5555ffff666_5", "Display", "Display - Other", "0", "0", "0", "0", "$0.00", "$0.00"],
+];
+const PRODUCTS_FILE = [
+  ["﻿Product", "SKU/ASIN", "Total DPV", "Total ATC", "Total purchases", "Total product sales"],
+  ["Invented Tablecloth 60x90 Inch | Long Title, With Commas, Boho", "B0TESTAAA1", "1,020", "30", "4", "$600.00"],
+  ["Invented Napkins", "b0testaaa2", "20", "2", "3", "$500.00"],
+  ["Invented Runner", "B0TESTAAA3", "", "", "", ""],
+  ["Invented Tablecloth, second row", "B0TESTAAA1", "5", "0", "0", "$0.00"],
+];
+
+test("Amazon Attribution: the Campaigns, Ad groups and Products downloads are read with their quirks", async () => {
+  const { readAttributionReport, readAttributionProducts, compactGrid } = await import("@/lib/amazon-reports");
+  const { toolHint, namePrefix, suggestCreators, matchByTotals } = await import("@/lib/attribution-match");
+
+  // The Campaigns tab: no date and no ad group column, so each row's name is the campaign.
+  const campaigns = readAttributionReport(CAMPAIGNS_FILE);
+  assert.ok(campaigns.ok);
+  if (!campaigns.ok) return;
+  assert.deepEqual([campaigns.level, campaigns.daily, campaigns.rows.length, campaigns.noData, campaigns.merged], ["campaign", false, 4, 1, 1]);
+  const marisol = campaigns.rows.find((row) => row.name === "Marisol Vance- Ruffle Tablecloth")!;
+  assert.deepEqual([marisol.clicks, marisol.detailPageViews, marisol.addToCarts, marisol.purchases, marisol.productSales, marisol.brandReferralBonus], [1304, 2510, 45, 7, 1100, 110], "the two spellings add up");
+  const sale = campaigns.rows.find((row) => row.name === "Holiday Sale")!;
+  assert.deepEqual([sale.clicks, sale.detailPageViews, sale.productSales], [9321, 18402, 2418.37], "commas and $ are read");
+  assert.equal(campaigns.rows.find((row) => row.name === "Quiet Creator- Napkins")?.purchases, 0, "a zero row is kept");
+  assert.ok(!campaigns.rows.some((row) => row.name.startsWith("lv_")), "a row with every figure empty is no data, not zero");
+  const compacted = readAttributionReport(compactGrid(CAMPAIGNS_FILE, "attribution"));
+  assert.ok(compacted.ok && compacted.level === "campaign" && compacted.rows.length === 4, "the browser's compacted copy reads the same");
+
+  // One campaign's Ad groups tab: the empty ad group row is skipped the same way.
+  const adGroups = readAttributionReport(AD_GROUPS_FILE);
+  assert.ok(adGroups.ok && adGroups.level === "adGroup" && !adGroups.daily && adGroups.rows.length === 2 && adGroups.noData === 1);
+  // A file that is all "no data" says so rather than importing nothing.
+  assert.match((readAttributionReport([AD_GROUPS_FILE[0], AD_GROUPS_FILE[2]]) as { error: string }).error, /no data/);
+
+  // One campaign's Products tab: per ASIN, the same ASIN on two rows adds up, an empty row is skipped.
+  const products = readAttributionProducts(PRODUCTS_FILE);
+  assert.ok(products.ok);
+  if (!products.ok) return;
+  assert.deepEqual(products.rows.map((row) => [row.asin, row.purchases, row.productSales]), [["B0TESTAAA1", 4, 600], ["B0TESTAAA2", 3, 500]]);
+  assert.deepEqual([products.noData, products.merged, products.totals], [1, 1, { detailPageViews: 1045, addToCarts: 32, purchases: 7, productSales: 1100 }]);
+  assert.ok(readAttributionProducts(compactGrid(PRODUCTS_FILE, "attributionProducts")).ok);
+  // Uploaded under the wrong choice, a Products file says where it belongs.
+  assert.match((readAttributionReport(PRODUCTS_FILE) as { error: string }).error, /Products in one campaign/);
+
+  // The Products file's totals equal exactly one campaign row: that one is suggested; a tie or nothing sold suggests none.
+  const options = [
+    { name: "Marisol Vance- Ruffle Tablecloth", purchases: 7, productSales: 1100 },
+    { name: "Holiday Sale", purchases: 27, productSales: 2418.37 },
+    { name: "Saved link only", purchases: null, productSales: null },
+  ];
+  assert.equal(matchByTotals(options, products.totals), "Marisol Vance- Ruffle Tablecloth");
+  assert.equal(matchByTotals([...options, { name: "Twin", purchases: 7, productSales: 1100.0 }], products.totals), null, "two equal totals: no suggestion");
+  assert.equal(matchByTotals([{ name: "Off by a cent", purchases: 7, productSales: 1099.99 }], products.totals), null);
+  assert.equal(matchByTotals([{ name: "Empty", purchases: 0, productSales: 0 }], { purchases: 0, productSales: 0 }), null);
+
+  // Names made by other creator tools get a plain hint; the part before "-" suggests a creator, never links one.
+  assert.match(toolHint("wyrd_0a1b2c3d4e5f607_5") ?? "", /^Made by another creator tool \(Wayward\): link it to the creator if you know who it is$/);
+  assert.match(toolHint(" LV_Zq8NoTrEaL1d") ?? "", /^Made by another creator tool: link it/);
+  assert.equal(toolHint("Holiday Sale"), null);
+  assert.equal(namePrefix("Marisol Vance- Ruffle Tablecloth"), "Marisol Vance");
+  assert.equal(namePrefix("Holiday Sale"), null);
+  const people = [
+    { campaignCreatorId: "c1", influencerId: "i1", name: "Marisol Vance", handle: "marisol.v", campaign: "Q4" },
+    { campaignCreatorId: "c2", influencerId: "i2", name: "Marisol Okafor", handle: null, campaign: "Q4" },
+    { campaignCreatorId: "c3", influencerId: "i3", name: "Tamsin Reed", handle: null, campaign: "Q4" },
+  ];
+  assert.deepEqual(suggestCreators("Marisol Vance- Ruffle Tablecloth", people).map((row) => row.campaignCreatorId), ["c1"]);
+  assert.deepEqual(suggestCreators("Marisol- Napkins", people), [], "a first name two people share suggests nobody");
+  assert.deepEqual(suggestCreators("tamsin- Napkins", people).map((row) => row.campaignCreatorId), ["c3"]);
+  assert.deepEqual(suggestCreators("Banner promo", people), []);
+});
+
+test("Amazon Attribution: campaign names find creators, names marked Not a creator stay apart, a name linked later brings its figures", async () => {
+  const { importAttribution, importAttributionProducts, reattachName } = await import("@/lib/amazon-import");
+  const { adGroupKey, creatorCode } = await import("@/lib/amazon-reports");
+  const { attributionTotals, attributionByInfluencer, amazonBrandReport } = await import("@/lib/amazon-stats");
+  const { brandNames, otherCampaigns, productFileOptions } = await import("@/lib/attribution-names");
+  const { resolvePeriod, bucketRanges } = await import("@/lib/report-period");
+  const { user, campaign } = await makeUserAndCampaign("attribution-campaigns", ["home decor"]);
+  const brandId = "test" as never;
+  const creators = { campaignId: campaign.id };
+  const marisol = await makeCreator(campaign.id, "aa_marisol", { status: "content_posted" });
+  const quiet = await makeCreator(campaign.id, "aa_quiet", { status: "content_posted" });
+  // The team saves the campaign name as "the name in Amazon Attribution" on the creator's link.
+  await db.attributionLink.create({ data: { campaignCreatorId: marisol.id, url: "https://www.amazon.com/dp/B0TESTLINK?maas=m_marisol&ref_=aa_maas", maas: "m_marisol", asin: "B0TESTLINK", adGroupName: "Marisol Vance- Ruffle Tablecloth", addedById: user.id } });
+  const from = new Date("2026-11-01T00:00:00Z");
+  const to = new Date("2026-11-30T00:00:00Z");
+
+  // A campaign-level file has no dates: the person must say which.
+  assert.match((await importAttribution({ brandId, userId: user.id, fileName: "campaigns.csv", grid: CAMPAIGNS_FILE }) as { error: string }).error, /no dates/);
+  const first = await importAttribution({ brandId, userId: user.id, fileName: "campaigns.csv", grid: CAMPAIGNS_FILE, from, to });
+  assert.ok(first.ok);
+  if (!first.ok) return;
+  assert.deepEqual([first.level, first.rows, first.matchedRows, first.creators, first.noData, first.merged, first.otherCampaigns], ["campaign", 4, 1, 1, 1, 1, 0]);
+  assert.deepEqual(first.unmatched.map((row) => row.adGroup).sort(), ["Holiday Sale", "Quiet Creator- Napkins", "wyrd_0a1b2c3d4e5f607_5"]);
+  const record = await db.reportImport.findFirstOrThrow({ where: { brandId: "test", fileName: "campaigns.csv" }, orderBy: { createdAt: "desc" } });
+  assert.deepEqual([record.kind, record.level, record.noDataRows], ["attribution", "campaign", 1], "the import says which level the file was");
+  assert.deepEqual(await attributionTotals(creators), { clicks: 1304, detailPageViews: 2510, addToCarts: 45, purchases: 7, unitsSold: 0, productSales: 1100, brandReferralBonus: 110 });
+  // Rows that matched nobody are kept by name for later, never as creator sales.
+  assert.equal(await db.attributionNameStat.count({ where: { brandId: "test", importId: record.id } }), 3);
+
+  // "Not a creator": the name leaves the not-matched list and is added up apart.
+  await db.attributionNotCreator.create({ data: { brandId: "test", name: "Holiday Sale", nameKey: adGroupKey("Holiday Sale"), markedById: user.id } });
+  const names = await brandNames("test", creators);
+  assert.deepEqual(names.unmatched.map((row) => row.name).sort(), ["Quiet Creator- Napkins", "wyrd_0a1b2c3d4e5f607_5"]);
+  assert.match(names.unmatched.find((row) => row.name.startsWith("wyrd_"))?.hint ?? "", /Wayward/);
+  assert.deepEqual(names.notCreator.map((row) => row.name), ["Holiday Sale"]);
+  const period = resolvePeriod("custom", "2026-11-01", "2026-11-30");
+  const others = await otherCampaigns("test", period);
+  assert.deepEqual([others.totals.purchases, others.totals.productSales, others.names.map((row) => row.name)], [27, 2418.37, ["Holiday Sale"]]);
+  // The same file again: the mark holds, nothing counts twice, and the creator total never includes the other campaigns.
+  const again = await importAttribution({ brandId, userId: user.id, fileName: "campaigns.csv", grid: CAMPAIGNS_FILE, from, to });
+  assert.ok(again.ok && again.otherCampaigns === 1 && !again.unmatched.some((row) => row.adGroup === "Holiday Sale"));
+  assert.equal((await otherCampaigns("test", period)).totals.productSales, 2418.37);
+  assert.equal((await attributionTotals(creators)).productSales, 1100);
+
+  // Link to a creator without a tag link: a link holding only the name. Two such links may exist (no tag, no clash),
+  // and the figures already uploaded for the name are attached at once (the name typed in another case still matches).
+  const attached = await db.$transaction(async (tx) => {
+    const link = await tx.attributionLink.create({ data: { campaignCreatorId: quiet.id, url: null, maas: null, asin: null, adGroupName: "WYRD_0a1b2c3d4e5f607_5", addedById: user.id } });
+    return reattachName(tx, { brandId: "test", linkId: link.id, nameKey: adGroupKey("WYRD_0a1b2c3d4e5f607_5") });
+  });
+  assert.deepEqual(attached, { rows: 1, purchases: 3, productSales: 210 });
+  await db.attributionLink.create({ data: { campaignCreatorId: quiet.id, url: null, maas: null, adGroupName: "Quiet Creator- Napkins", addedById: user.id } });
+  assert.equal(await db.attributionLink.count({ where: { campaignCreatorId: quiet.id, maas: null } }), 2);
+  assert.equal((await attributionByInfluencer(creators)).get(quiet.influencerId)?.purchases, 3, "the linked name's orders count for the creator without a new upload");
+  assert.deepEqual((await brandNames("test", creators)).unmatched, [], "linked names are no longer listed");
+  // The next upload matches the name itself and replaces those days instead of adding to them.
+  const third = await importAttribution({ brandId, userId: user.id, fileName: "campaigns.csv", grid: CAMPAIGNS_FILE, from, to });
+  assert.ok(third.ok && third.matchedRows === 3 && third.creators === 2);
+  assert.equal((await attributionByInfluencer(creators)).get(quiet.influencerId)?.purchases, 3);
+
+  // Products in one campaign: the campaign is suggested by its totals and the products show per creator.
+  const options = await productFileOptions("test", creators);
+  const marisolOption = options.find((option) => option.name === "Marisol Vance- Ruffle Tablecloth");
+  assert.deepEqual([marisolOption?.purchases, marisolOption?.productSales, marisolOption?.from, marisolOption?.to], [7, 1100, "2026-11-01", "2026-11-30"]);
+  assert.ok(options.some((option) => option.name === "Holiday Sale"), "names from the latest Campaigns upload are offered too");
+  await db.product.create({ data: { brandId: "test", sku: "TEST-TC-01", asin: "B0TESTAAA1", title: "Invented Tablecloth" } });
+  const productImport = await importAttributionProducts({ brandId, userId: user.id, fileName: "products.csv", grid: PRODUCTS_FILE, name: "Marisol Vance- Ruffle Tablecloth", from, to });
+  assert.ok(productImport.ok);
+  if (!productImport.ok) return;
+  assert.deepEqual([productImport.products, productImport.matched, productImport.purchases, productImport.sales, productImport.noData, productImport.unmatched], [2, 1, 7, 1100, 1, ["B0TESTAAA2"]]);
+  // Uploaded again for the same campaign and dates: replaced, not added.
+  assert.ok((await importAttributionProducts({ brandId, userId: user.id, fileName: "products.csv", grid: PRODUCTS_FILE, name: "marisol vance- ruffle tablecloth", from, to })).ok);
+  assert.equal(await db.attributionProductStat.count({ where: { brandId: "test" } }), 2);
+  const report = await amazonBrandReport("test", creators, period, bucketRanges(period));
+  const marisolProducts = report.byProduct.filter((row) => row.influencerId === marisol.influencerId);
+  assert.deepEqual(marisolProducts.map((row) => [row.source, row.asin, row.totals.purchases, row.product?.sku ?? null]).sort(), [["productFile", "B0TESTAAA1", 4, "TEST-TC-01"], ["productFile", "B0TESTAAA2", 3, null]], "the Products file replaces the link's single product page");
+  const quietProducts = report.byProduct.filter((row) => row.influencerId === quiet.influencerId);
+  assert.deepEqual(quietProducts.map((row) => [row.source, row.totals.purchases]), [["nameOnly", 3]], "a name-only link's products are not known");
+  assert.equal(report.totals.productSales, 1310, "creator totals: Marisol and the linked name, never the Holiday Sale");
+
+  // Brand separation as before: a Campaigns file that is mostly the other brand's names is refused.
+  const elsewhere = await db.campaign.create({ data: { name: "elsewhere-campaigns", brandId: "ridhi", brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const rows: string[][] = [CAMPAIGNS_FILE[0]];
+  for (const name of ["rc_one", "rc_two", "rc_three"]) {
+    const other = await makeCreator(elsewhere.id, name);
+    await db.attributionLink.create({ data: { campaignCreatorId: other.id, url: null, maas: null, adGroupName: `Person ${name}- Quilt ${creatorCode(other.id)}`, addedById: user.id } });
+    rows.push([`Person ${name}- Quilt ${creatorCode(other.id)}`, "9", "9", "1", "1", "$40.00", ""]);
+  }
+  assert.match((await importAttribution({ brandId, userId: user.id, fileName: "ridhi-campaigns.csv", grid: rows, from, to }) as { error: string }).error, /belong to Ridhi Block Print/);
+  // A Products file of the other brand's products is refused too.
+  for (const [index, asin] of ["B0RIDHIPF1", "B0RIDHIPF2", "B0RIDHIPF3"].entries()) await db.product.create({ data: { brandId: "ridhi", sku: `RB-PF-${index}`, asin, title: "Quilt" } });
+  const ridhiProducts = [PRODUCTS_FILE[0], ...["B0RIDHIPF1", "B0RIDHIPF2", "B0RIDHIPF3"].map((asin) => ["Quilt", asin, "1", "1", "1", "$10.00"])];
+  assert.match((await importAttributionProducts({ brandId, userId: user.id, fileName: "ridhi-products.csv", grid: ridhiProducts, name: "Holiday Sale", from, to }) as { error: string }).error, /belong to Ridhi Block Print/);
+});
+
+test("Amazon Attribution: an earlier summary cut by a new file keeps its other days with their share, rounded so the parts never exceed the whole", async () => {
+  const { partsOutside } = await import("@/lib/amazon-import");
+  const day = (value: string) => new Date(`${value}T00:00:00Z`);
+  const iso = (date: Date) => date.toISOString().slice(0, 10);
+  const row = { periodStart: day("2026-11-01"), periodEnd: day("2026-11-30"), clicks: 31, purchases: 1, unitsSold: 1, productSales: 100.01, brandReferralBonus: null };
+  // A rolling range: the new file starts mid-way and runs past the end, so only the days before are left.
+  const before = partsOutside(row, day("2026-11-16"), day("2026-12-15"));
+  assert.deepEqual(before.map((part) => [iso(part.periodStart), iso(part.periodEnd), part.clicks, part.purchases, part.productSales, part.brandReferralBonus]), [["2026-11-01", "2026-11-15", 16, 1, 50.01, null]]);
+  // A file inside the summary: the days before and after, together never more than the whole.
+  const both = partsOutside(row, day("2026-11-11"), day("2026-11-20"));
+  assert.deepEqual(both.map((part) => [iso(part.periodStart), iso(part.periodEnd)]), [["2026-11-01", "2026-11-10"], ["2026-11-21", "2026-11-30"]]);
+  assert.equal(both.reduce((sum, part) => sum + (part.clicks ?? 0), 0), Math.round((31 * 20) / 30));
+  assert.equal(Math.round(both.reduce((sum, part) => sum + (part.productSales ?? 0), 0) * 100), Math.round((10001 * 20) / 30));
+  // A Products row has no clicks or units: none are made up.
+  assert.ok(!("clicks" in partsOutside({ periodStart: row.periodStart, periodEnd: row.periodEnd, purchases: 3, productSales: 30 }, day("2026-11-16"), day("2026-12-15"))[0]));
+  // A file that covers the whole summary leaves nothing of it.
+  assert.deepEqual(partsOutside(row, day("2026-10-01"), day("2026-12-31")), []);
+});
+
+test("Amazon Attribution review fixes: names from every level stay listed, no figure counts twice, overlapping and wrong uploads are handled", async () => {
+  const { importAttribution, importAttributionProducts, reattachName, countedAtOtherLevel, removeAttributionImport } = await import("@/lib/amazon-import");
+  const { adGroupKey } = await import("@/lib/amazon-reports");
+  const { amazonBrandReport, attributionByInfluencer } = await import("@/lib/amazon-stats");
+  const { brandNames, productFileOptions } = await import("@/lib/attribution-names");
+  const { unmatchedFromUploads } = await import("@/lib/report-status");
+  const { matchByTotals } = await import("@/lib/attribution-match");
+  const { resolvePeriod, bucketRanges } = await import("@/lib/report-period");
+  // Its own brand, so earlier tests' uploads do not show in its lists.
+  const brandId = "cotton-print-club" as const;
+  const user = await db.user.create({ data: { name: "review fixes admin", email: "review-fixes@example.com", passwordHash: "x", role: "admin" } });
+  const campaign = await db.campaign.create({ data: { name: "review-fixes", brandId, brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const creators = { campaignId: campaign.id };
+  const ava = await makeCreator(campaign.id, "rf_ava", { status: "content_posted" });
+  const ben = await makeCreator(campaign.id, "rf_ben", { status: "content_posted" });
+  const cal = await makeCreator(campaign.id, "rf_cal", { status: "content_posted" });
+  // Ava's tag link is an ad group inside her campaign; Cal's link uses his campaign's name.
+  await db.attributionLink.create({ data: { campaignCreatorId: ava.id, url: "https://www.amazon.com/dp/B0CPCREVA1?maas=m_rf_ava&ref_=aa_maas", maas: "m_rf_ava", asin: "B0CPCREVA1", adGroupName: "IG_@rf_ava_q1", addedById: user.id } });
+  await db.attributionLink.create({ data: { campaignCreatorId: cal.id, url: "https://www.amazon.com/dp/B0CPCREVC1?maas=m_rf_cal&ref_=aa_maas", maas: "m_rf_cal", asin: "B0CPCREVC1", adGroupName: "Cal Moss- Throw", addedById: user.id } });
+  const day = (value: string) => new Date(`${value}T00:00:00Z`);
+  const campaignsHeader = ["Campaigns", "Click-throughs", "Total DPV", "Total ATC", "Total purchases", "Total product sales", "Brand Referral Bonus"];
+  const campaigns = [
+    campaignsHeader,
+    ["Ava Stone- Quilt", "300", "500", "20", "5", "$310.00", ""],
+    ["Ben Hart- Runner", "1,020", "900", "30", "4", "$287.40", ""],
+    ["Cal Moss- Throw", "200", "300", "10", "6", "$600.00", ""],
+    ["wyrd_0f0f0f0f0f0f_5", "50", "60", "2", "1", "$10.00", ""],
+    ["Promo Ads", "3,000", "4,000", "90", "2", "$50.00", ""],
+  ];
+  const adGroups = [
+    ["Ad group", "Channel", "Publisher", "Click-throughs", "Total DPV", "Total ATC", "Total purchases", "Total product sales", "Brand Referral Bonus"],
+    ["IG_@rf_ava_q1", "Social", "Instagram", "120", "200", "8", "2", "$124.00", ""],
+    ["wyrd_ag00ag00ag00_5", "Display", "Display - Other", "10", "10", "1", "1", "$20.00", ""],
+  ];
+
+  // Cal's October, then the Campaigns file and one campaign's Ad groups file for November.
+  assert.ok((await importAttribution({ brandId, userId: user.id, fileName: "october.csv", grid: [campaignsHeader, ["Cal Moss- Throw", "100", "100", "5", "3", "$300.00", ""]], from: day("2026-10-01"), to: day("2026-10-31") })).ok);
+  const november = await importAttribution({ brandId, userId: user.id, fileName: "campaigns.csv", grid: campaigns, from: day("2026-11-01"), to: day("2026-11-30") });
+  assert.ok(november.ok && november.level === "campaign" && november.matchedRows === 1);
+  assert.ok((await importAttribution({ brandId, userId: user.id, fileName: "adgroups.csv", grid: adGroups, from: day("2026-11-01"), to: day("2026-11-30") })).ok);
+
+  // The Ad groups file does not hide the Campaigns file's names: both lists show, on the Amazon page and in the status strip.
+  const listed = ["Ava Stone- Quilt", "Ben Hart- Runner", "Promo Ads", "wyrd_0f0f0f0f0f0f_5", "wyrd_ag00ag00ag00_5"];
+  assert.deepEqual((await brandNames(brandId, creators)).unmatched.map((row) => row.name).sort(), listed);
+  assert.deepEqual((await unmatchedFromUploads(brandId)).map((row) => row.adGroup).sort(), listed);
+  assert.equal((await brandNames(brandId, creators)).unmatched.find((row) => row.name === "Ben Hart- Runner")?.productSales, 287.4, "sales come from the upload the name is listed from");
+
+  // Linking a campaign name to a creator whose ad group inside it already counts the same days: flagged, never silent.
+  assert.equal(await db.$transaction((tx) => countedAtOtherLevel(tx, brandId, ava.influencerId, adGroupKey("Ava Stone- Quilt"))), "IG_@rf_ava_q1");
+  assert.equal(await db.$transaction((tx) => countedAtOtherLevel(tx, brandId, ben.influencerId, adGroupKey("Ben Hart- Runner"))), null, "nothing else counted for Ben");
+
+  // Ben's campaign linked by name: the Products picker shows its figures once, so the file's totals still pick it.
+  await db.$transaction(async (tx) => {
+    const link = await tx.attributionLink.create({ data: { campaignCreatorId: ben.id, url: null, maas: null, asin: null, adGroupName: "Ben Hart- Runner", addedById: user.id } });
+    return reattachName(tx, { brandId, linkId: link.id, nameKey: adGroupKey("Ben Hart- Runner") });
+  });
+  const options = await productFileOptions(brandId, creators);
+  const benOption = options.find((option) => adGroupKey(option.name) === adGroupKey("Ben Hart- Runner"));
+  assert.deepEqual([benOption?.purchases, benOption?.productSales], [4, 287.4], "not doubled by the kept rows");
+  assert.equal(matchByTotals(options, { purchases: 4, productSales: 287.4 }), "Ben Hart- Runner");
+  assert.ok(!(await brandNames(brandId, creators)).unmatched.some((row) => row.name === "Ben Hart- Runner"));
+
+  // A name already copied onto a link, now removed, is never copied again onto a second link.
+  const first = await db.$transaction(async (tx) => {
+    const link = await tx.attributionLink.create({ data: { campaignCreatorId: ava.id, url: null, maas: null, adGroupName: "Promo Ads", addedById: user.id } });
+    return { link, attached: await reattachName(tx, { brandId, linkId: link.id, nameKey: adGroupKey("Promo Ads") }) };
+  });
+  assert.equal(first.attached.rows, 1);
+  await db.attributionLink.update({ where: { id: first.link.id }, data: { archived: true } });
+  const second = await db.$transaction(async (tx) => {
+    const link = await tx.attributionLink.create({ data: { campaignCreatorId: ben.id, url: null, maas: null, adGroupName: "promo ads", addedById: user.id } });
+    return { link, attached: await reattachName(tx, { brandId, linkId: link.id, nameKey: adGroupKey("promo ads") }) };
+  });
+  assert.deepEqual(second.attached, { rows: 0, purchases: 0, productSales: 0 });
+  assert.equal(await db.attributionStat.count({ where: { linkId: second.link.id } }), 0);
+  await db.attributionLink.delete({ where: { id: second.link.id } });
+
+  // A rolling range (15 Nov to 14 Dec after 1 to 30 Nov) is taken, not refused: November's totals keep 1 to 14 Nov.
+  const rolling = await importAttribution({ brandId, userId: user.id, fileName: "campaigns-rolling.csv", grid: campaigns, from: day("2026-11-15"), to: day("2026-12-14") });
+  assert.ok(rolling.ok && rolling.trimmed > 0);
+  const covering = async (where: { nameKey?: string; linkId?: string }, at: string) =>
+    where.linkId ? db.attributionStat.count({ where: { linkId: where.linkId, periodStart: { lte: day(at) }, periodEnd: { gte: day(at) } } }) : db.attributionNameStat.count({ where: { brandId, nameKey: where.nameKey, periodStart: { lte: day(at) }, periodEnd: { gte: day(at) } } });
+  assert.equal(await covering({ nameKey: adGroupKey("wyrd_0f0f0f0f0f0f_5") }, "2026-11-20"), 1, "one total per day for a kept name");
+  assert.equal(await covering({ nameKey: adGroupKey("wyrd_0f0f0f0f0f0f_5") }, "2026-11-05"), 1, "the earlier days are kept");
+  const calLink = await db.attributionLink.findFirstOrThrow({ where: { maas: "m_rf_cal" } });
+  assert.equal(await covering({ linkId: calLink.id }, "2026-11-20"), 1, "one total per day for a creator link");
+
+  // Products files for overlapping dates: the earlier one keeps only its other days, so none counts twice.
+  const productsHeader = ["Product", "SKU/ASIN", "Total DPV", "Total ATC", "Total purchases", "Total product sales"];
+  const products = [productsHeader, ["Invented Throw", "B0CPCREVC1", "100", "5", "4", "$400.00"], ["Invented Pillow", "B0CPCREVC2", "50", "2", "2", "$200.00"]];
+  assert.ok((await importAttributionProducts({ brandId, userId: user.id, fileName: "cal-products.csv", grid: products, name: "Cal Moss- Throw", from: day("2026-11-01"), to: day("2026-11-30") })).ok);
+  assert.ok((await importAttributionProducts({ brandId, userId: user.id, fileName: "cal-products-rolling.csv", grid: products, name: "Cal Moss- Throw", from: day("2026-11-15"), to: day("2026-12-14") })).ok);
+  for (const at of ["2026-11-05", "2026-11-20", "2026-12-10"]) {
+    assert.equal(await db.attributionProductStat.count({ where: { brandId, nameKey: adGroupKey("Cal Moss- Throw"), asin: "B0CPCREVC1", periodStart: { lte: day(at) }, periodEnd: { gte: day(at) } } }), 1, `one Products total covers ${at}`);
+  }
+
+  // Creator by product keeps the days no Products file covers (Cal's October) on the link's product page, so it adds up.
+  const period = resolvePeriod("custom", "2026-10-01", "2026-11-30");
+  const report = await amazonBrandReport(brandId, creators, period, bucketRanges(period));
+  const calRows = report.byProduct.filter((row) => row.influencerId === cal.influencerId);
+  assert.ok(calRows.some((row) => row.source === "link" && row.asin === "B0CPCREVC1" && row.totals.productSales >= 299), "October's sales stay on the link's product");
+  assert.ok(calRows.some((row) => row.source === "productFile"), "November shows the file's products");
+  const calTotal = report.creators.find((row) => row.influencerId === cal.influencerId)?.totals;
+  // The file's figures are its own (Amazon's per-product split), so only the link's October part is compared exactly.
+  assert.ok(calTotal && calTotal.productSales >= 300);
+
+  // An upload with the wrong dates is taken back out; the other brand cannot remove it.
+  const octoberImport = await db.reportImport.findFirstOrThrow({ where: { brandId, fileName: "october.csv" } });
+  assert.equal(await removeAttributionImport({ importId: octoberImport.id, brandId: "ridhi", userId: user.id }), null);
+  assert.ok(await db.reportImport.findUnique({ where: { id: octoberImport.id } }));
+  assert.ok(await removeAttributionImport({ importId: octoberImport.id, brandId, userId: user.id }));
+  assert.equal(await db.reportImport.findUnique({ where: { id: octoberImport.id } }), null);
+  assert.equal(await db.attributionStat.count({ where: { importId: octoberImport.id } }), 0);
+  assert.equal((await attributionByInfluencer(creators, { from: day("2026-10-01"), to: day("2026-11-01") })).get(cal.influencerId)?.productSales ?? 0, 0, "October's figures are gone");
+
+  // The lock the link actions take works on this database.
+  await db.$transaction((tx) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"attribution-names:test"}))`);
+});
+
+test("Amazon Attribution review fixes 2: Undo keeps a name linkable, a linked name never counts as Other, a campaign and its own ad groups never both count", async () => {
+  const { importAttribution, nestedCounted, campaignWithLinkedAdGroup, parentCounted } = await import("@/lib/amazon-import");
+  const { adGroupKey } = await import("@/lib/amazon-reports");
+  const { brandNames, otherCampaigns } = await import("@/lib/attribution-names");
+  const { resolvePeriod } = await import("@/lib/report-period");
+  const brandId = "cotton-print-club" as const;
+  const user = await db.user.create({ data: { name: "review fixes 2 admin", email: "review-fixes-2@example.com", passwordHash: "x", role: "admin" } });
+  const campaign = await db.campaign.create({ data: { name: "review-fixes-2", brandId, brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const creators = { campaignId: campaign.id };
+  const nia = await makeCreator(campaign.id, "nx_nia", { status: "content_posted" });
+  const omar = await makeCreator(campaign.id, "nx_omar", { status: "content_posted" });
+  const day = (value: string) => new Date(`${value}T00:00:00Z`);
+  const from = day("2026-09-01");
+  const to = day("2026-09-30");
+  const campaigns = [
+    ["Campaigns", "Click-throughs", "Total DPV", "Total ATC", "Total purchases", "Total product sales", "Brand Referral Bonus"],
+    ["Nia Pole- Quilt", "410", "520", "12", "3", "$187.25", ""],
+    ["Banner Promo NX", "2,150", "3,005", "70", "4", "$96.10", ""],
+    ["wyrd_9a9a9a9a9a9a_5", "35", "40", "1", "1", "$22.40", ""],
+  ];
+
+  // Marked before an upload, then the mark taken off: the name is listed again, ready to link, with no new upload.
+  await db.attributionNotCreator.create({ data: { brandId, name: "wyrd_9a9a9a9a9a9a_5", nameKey: adGroupKey("wyrd_9a9a9a9a9a9a_5"), markedById: user.id } });
+  const first = await importAttribution({ brandId, userId: user.id, fileName: "nx-campaigns.csv", grid: campaigns, from, to });
+  assert.ok(first.ok && !first.unmatched.some((row) => row.adGroup.startsWith("wyrd_")), "a marked name is not in the stored not-matched list");
+  await db.attributionNotCreator.updateMany({ where: { brandId, nameKey: adGroupKey("wyrd_9a9a9a9a9a9a_5") }, data: { removedAt: new Date() } });
+  const listed = (await brandNames(brandId, creators)).unmatched.find((row) => row.name === "wyrd_9a9a9a9a9a9a_5");
+  assert.ok(listed, "after Undo the name shows in the not-matched list again");
+  assert.deepEqual([listed?.clicks, listed?.purchases, listed?.productSales], [35, 1, 22.4]);
+
+  // A name marked Not a creator and then used by a link (a saved tag renamed to it) counts for the creator only.
+  await db.attributionNotCreator.create({ data: { brandId, name: "Banner Promo NX", nameKey: adGroupKey("Banner Promo NX"), markedById: user.id } });
+  const period = resolvePeriod("custom", "2026-09-01", "2026-09-30");
+  assert.equal((await otherCampaigns(brandId, period)).totals.productSales, 96.1);
+  const omarLink = await db.attributionLink.create({ data: { campaignCreatorId: omar.id, url: "https://www.amazon.com/dp/B0NXOMAR01?maas=m_nx_omar&ref_=aa_maas", maas: "m_nx_omar", asin: "B0NXOMAR01", adGroupName: "Omar old name", addedById: user.id } });
+  await db.attributionLink.update({ where: { id: omarLink.id }, data: { adGroupName: "Banner Promo NX" } });
+  assert.equal((await otherCampaigns(brandId, period)).totals.productSales, 0, "a linked name is never added up under Other as well");
+  // The rename in saveAttributionLink takes the mark off and attaches the kept figures, as for a new link.
+  const source = readFileSync("src/actions/amazon.ts", "utf8");
+  const save = source.slice(source.indexOf("export async function saveAttributionLink("), source.indexOf("export async function archiveAttributionLink("));
+  assert.match(save, /if \(!taken \|\| adGroupKey\(taken\.adGroupName\) !== nameKey\) \{\s*await reattachName\(tx, \{ brandId, linkId: linkId!, nameKey \}\);\s*await tx\.attributionNotCreator\.updateMany/);
+
+  // One campaign's Ad groups file, with the campaign it came from: its ad groups and the campaign never both count unseen.
+  await db.attributionLink.create({ data: { campaignCreatorId: nia.id, url: null, maas: null, adGroupName: "Nia Pole- Quilt", addedById: user.id } });
+  const adGroups = [
+    ["Ad group", "Channel", "Publisher", "Click-throughs", "Total DPV", "Total ATC", "Total purchases", "Total product sales", "Brand Referral Bonus"],
+    ["IG_nx_omar_side", "Social", "Instagram", "60", "70", "3", "1", "$61.00", ""],
+    ["wyrd_8b8b8b8b8b8b_5", "Display", "Display - Other", "12", "14", "1", "1", "$31.50", ""],
+  ];
+  await db.attributionLink.create({ data: { campaignCreatorId: omar.id, url: null, maas: null, adGroupName: "IG_nx_omar_side", addedById: user.id } });
+  const withParent = await importAttribution({ brandId, userId: user.id, fileName: "nx-adgroups.csv", grid: adGroups, from, to, parent: "Nia Pole- Quilt" });
+  assert.ok(withParent.ok && withParent.level === "adGroup" && withParent.parent === "Nia Pole- Quilt");
+  assert.match(withParent.ok ? (withParent.warning ?? "") : "", /already counts for .* twice/s, "the upload warns that the campaign and its linked ad group both count");
+  const record = await db.reportImport.findFirstOrThrow({ where: { brandId, fileName: "nx-adgroups.csv" } });
+  assert.deepEqual([record.parentName, record.parentKey], ["Nia Pole- Quilt", adGroupKey("Nia Pole- Quilt")]);
+  assert.match((await parentCounted(db, brandId, adGroupKey("Nia Pole- Quilt"))) ?? "", /counts for/);
+  // Linking an ad group of a linked campaign, or marking a campaign whose ad group is linked, is flagged.
+  assert.match((await nestedCounted(db, brandId, adGroupKey("wyrd_8b8b8b8b8b8b_5"))) ?? "", /ad group inside the campaign "Nia Pole- Quilt"/);
+  assert.match((await campaignWithLinkedAdGroup(db, brandId, adGroupKey("Nia Pole- Quilt"))) ?? "", /IG_nx_omar_side/);
+  assert.equal(await campaignWithLinkedAdGroup(db, brandId, adGroupKey("Banner Promo NX")), null, "a campaign with no Ad groups upload is never flagged");
+  // An Ad groups file uploaded with no campaign still works (older uploads, the daily report): nothing is flagged.
+  const noParent = await importAttribution({ brandId, userId: user.id, fileName: "nx-adgroups-2.csv", grid: adGroups, from: day("2026-08-01"), to: day("2026-08-31") });
+  assert.ok(noParent.ok && noParent.parent === null && noParent.warning === null);
+});
+
+test("Amazon Attribution actions: signed in, inside the brand, a person always confirms, nothing linked by itself", () => {
+  const source = readFileSync("src/actions/amazon.ts", "utf8");
+  for (const name of ["searchAttributionCreators", "linkAttributionName", "markNotCreator", "uploadAttributionProducts"]) {
+    const start = source.indexOf(`export async function ${name}(`);
+    assert.ok(start > 0, `${name} exists`);
+    const body = source.slice(start, source.indexOf("\nexport ", start + 10) > 0 ? source.indexOf("\nexport ", start + 10) : undefined);
+    assert.ok(body.indexOf("requireUser()") > 0 && body.indexOf("namesBrand(user,") > body.indexOf("requireUser()"), `${name}: signed in, then the brand checked`);
+  }
+  assert.match(source, /function namesBrand[\s\S]*?withinBrand\(allowed\(user\), brandId\)/, "the brand must be one the person may change");
+  const link = source.slice(source.indexOf("export async function linkAttributionName("));
+  assert.ok(link.indexOf("...scope.creators") > 0 && link.indexOf("knownBrandName(brandId, nameKey)") > 0, "only a creator and a name of that brand");
+  // The "name already used" checks run inside the transaction, under the brand's lock, so two people at once cannot both pass;
+  // a removed link's name counts as used; a creator already counted at the other level needs the person's Link anyway.
+  const save = source.slice(source.indexOf("export async function saveAttributionLink("), source.indexOf("export async function archiveAttributionLink("));
+  assert.ok(save.indexOf("lockBrandNames(tx, brandId)") > 0 && save.indexOf("lockBrandNames(tx, brandId)") < save.indexOf("reattachName("), "save: locked before the name check");
+  assert.match(save, /clash\.archived/, "save: a removed link's name is refused too");
+  const linkBody = link.slice(0, link.indexOf("\nexport "));
+  assert.ok(linkBody.indexOf("lockBrandNames(tx, brandId)") > 0 && linkBody.indexOf("lockBrandNames(tx, brandId)") < linkBody.indexOf("attributionLink.create("), "link: locked before the name check");
+  assert.ok(linkBody.indexOf("countedAtOtherLevel(") > 0 && linkBody.indexOf("countBoth !== true") > 0, "link: counted twice needs the person's choice");
+  const remove = source.slice(source.indexOf("export async function removeAttributionUpload("));
+  assert.ok(remove.indexOf("requireUser()") > 0 && remove.indexOf("brandsIn(allowed(user))") > remove.indexOf("requireUser()") && remove.indexOf("withinBrand(allowed(user)") > 0, "remove: signed in, only a brand the person may change");
+  // Suggestions only preselect: the page never links without the Confirm click.
+  const names = readFileSync("src/components/attribution-names.tsx", "utf8");
+  assert.equal((names.match(/linkAttributionName\(/g) ?? []).length, 1);
+  assert.ok(names.indexOf("async function confirm()") < names.indexOf("linkAttributionName("), "linking happens only in confirm()");
+  assert.doesNotMatch(readFileSync("src/lib/amazon-import.ts", "utf8"), /attributionLink\.(create|update)/, "an import never creates or moves a link");
 });
 
 test("Business Reports give monthly units per product, replace a month when uploaded again, and refuse the other brand's file", async () => {

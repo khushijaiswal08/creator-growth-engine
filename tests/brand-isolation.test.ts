@@ -176,6 +176,8 @@ before(async () => {
     const link = await db.attributionLink.create({ data: { campaignCreatorId: creator.id, url: `https://www.amazon.com/dp/B0ISOLATION?maas=m_${brand}&ref_=aa_maas`, maas: `m_${brand}`, asin: "B0ISOLATION", adGroupName: `${brand}-adgroup`, addedById: user.id } });
     const reportImport = await db.reportImport.create({ data: { brandId: brand, kind: "attribution", fileName: `${brand}.csv`, periodStart: new Date(), periodEnd: new Date(), rows: 1, matched: 1, importedById: user.id } });
     await db.attributionStat.create({ data: { linkId: link.id, periodStart: new Date(Date.now() - 3 * 86_400_000), periodEnd: new Date(Date.now() - 3 * 86_400_000), clicks: brand === "ridhi" ? 111 : 222, purchases: 3, productSales: 99, importId: reportImport.id } });
+    // A name from the brand's Attribution upload that matched no creator link (for "Link to a creator" and "Not a creator").
+    await db.attributionNameStat.create({ data: { brandId: brand, name: `${brand} campaign name`, nameKey: `${brand} campaign name`.replace(/[^a-z0-9]+/g, " ").trim(), level: "campaign", periodStart: new Date(Date.now() - 3 * 86_400_000), periodEnd: new Date(Date.now() - 3 * 86_400_000), purchases: 2, productSales: 55, importId: reportImport.id } });
     // A Creator Connections month typed in for the brand's creator, with sales only this brand has.
     const thisMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
     await db.creatorConnectionsMonth.create({ data: { brandId: brand, campaignCreatorId: creator.id, influencerId: influencer.id, amazonCreatorName: `${brand} amazon storefront`, month: thisMonth, clicks: 50, orders: 4, salesUsd: brand === "ridhi" ? 7771 : 8882, commissionUsd: 77, enteredById: user.id } });
@@ -318,7 +320,7 @@ for (const [mine, theirs] of [
 
     // Forged Server Actions against the other brand's records change nothing.
     const ids = actionIds();
-    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction", "saveConnectionsMonth", "suggestConnectionsMatch", "saveAmazonCreatorDetails"]) {
+    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction", "saveConnectionsMonth", "suggestConnectionsMatch", "saveAmazonCreatorDetails", "searchAttributionCreators", "linkAttributionName", "markNotCreator", "uploadAttributionProducts", "removeAttributionUpload", "uploadAttributionReport"]) {
       assert.ok(ids.has(name), `action id for ${name} found in the build`);
     }
     const before = {
@@ -372,6 +374,26 @@ for (const [mine, theirs] of [
       const suggested = await (await callAction(cookie, ids.get("suggestConnectionsMatch")!, [{ brandId, name: `${theirs} creator` }])).text();
       assert.doesNotMatch(suggested, new RegExp(`${theirs} creator`), `the match for brand ${brandId} never offers the other brand's creator`);
     }
+    // Amazon Attribution names: linking the other brand's name or creator, marking the other brand's name, a Products
+    // file for the other brand's campaign, and a creator search under the other brand are all refused or narrowed to the own brand.
+    await callAction(cookie, ids.get("linkAttributionName")!, [{ brandId: theirs, campaignCreatorId: other.creatorId, name: `${theirs} campaign name` }]);
+    await callAction(cookie, ids.get("linkAttributionName")!, [{ brandId: mine, campaignCreatorId: other.creatorId, name: `${mine} campaign name` }]);
+    await callAction(cookie, ids.get("linkAttributionName")!, [{ brandId: mine, campaignCreatorId: me.creatorId, name: `${theirs} campaign name` }]);
+    await callAction(cookie, ids.get("markNotCreator")!, [{ brandId: theirs, name: `${theirs} campaign name`, marked: true }]);
+    await callAction(cookie, ids.get("uploadAttributionProducts")!, [{ brandId: theirs, name: `${theirs}-adgroup`, from: "2026-11-01", to: "2026-11-30", fileName: "forged.csv", rows: [["Product", "SKU/ASIN", "Total purchases", "Total product sales"], ["Forged", "B0FORGED02", "5", "$$50"]] }]);
+    // An Ad groups file said to come from the other brand's campaign is refused (with either brand named), and nothing is saved.
+    const forgedAdGroups = [["Ad group", "Click-throughs", "Total purchases", "Total product sales"], ["forged-adgroup", "5", "1", "$$10"]];
+    for (const brandId of [theirs, mine]) {
+      await callAction(cookie, ids.get("uploadAttributionReport")!, [{ brandId, rows: forgedAdGroups, fileName: "forged-adgroups.csv", from: "2026-11-01", to: "2026-11-30", parent: `${theirs} campaign name` }]);
+    }
+    assert.equal(await db.reportImport.count({ where: { fileName: "forged-adgroups.csv" } }), 0, "an Ad groups file is never saved under the other brand's campaign");
+    // Removing the other brand's Attribution upload (Recent imports) is refused: its upload and figures stay.
+    const theirUpload = await db.reportImport.findFirstOrThrow({ where: { brandId: theirs, fileName: `${theirs}.csv` } });
+    await callAction(cookie, ids.get("removeAttributionUpload")!, [theirUpload.id]);
+    for (const brandId of [theirs, mine]) {
+      const found = await (await callAction(cookie, ids.get("searchAttributionCreators")!, [{ brandId, query: theirs }])).text();
+      assert.doesNotMatch(found, new RegExp(`${theirs} creator`), `the creator search for brand ${brandId} never offers the other brand's creator`);
+    }
     // A forged call with the wrong shape must not crash the action or write anything.
     await callAction(cookie, ids.get("saveCreatorInsight")!, [other.profileId, 12345]);
     const afterwards = {
@@ -396,6 +418,11 @@ for (const [mine, theirs] of [
     assert.equal(await db.attributionLink.count({ where: { maas: "m_forged" } }), 0, "no link saved on the other brand's creator");
     assert.equal(afterwards.link.archived, false, "the other brand's link not removed by a forged call");
     assert.equal(afterwards.otherSales, before.otherSales, "nothing imported into the other brand");
+    assert.equal(await db.attributionLink.count({ where: { adGroupName: { contains: "campaign name" } } }), 0, "no Attribution name linked by a forged call");
+    assert.equal(await db.attributionNotCreator.count(), 0, "no name marked Not a creator by a forged call");
+    assert.equal(await db.attributionProductStat.count(), 0, "no Products file saved by a forged call");
+    assert.ok(await db.reportImport.findUnique({ where: { id: theirUpload.id } }), "the other brand's upload not removed by a forged call");
+    assert.equal(await db.attributionStat.count({ where: { importId: theirUpload.id } }), 1, "nor its figures");
     assert.equal(await db.productMonthlySales.count({ where: { brandId: mine, childAsin: "B0FORGED01" } }), 1, "the upload went to the own brand");
     await db.productMonthlySales.deleteMany({ where: { childAsin: "B0FORGED01" } });
     assert.equal(afterwards.asset.status, before.asset.status, "file not approved by a forged call");
@@ -432,6 +459,23 @@ for (const [mine, theirs] of [
     assert.deepEqual([ownAmazon.amazonTier, ownAmazon.amazonMonthlyGmvUsd?.toNumber(), ownAmazon.amazonGmvAsOf?.toISOString()], ["gold", 2500, "2026-11-02T00:00:00.000Z"]);
     assert.match(await (await get(cookie, `/influencers/${me.influencerId}`)).text(), /As of Nov 2, 2026/, "the creator page shows the as-of date");
     await db.influencer.update({ where: { id: me.influencerId }, data: { amazonTier: null, amazonMonthlyGmvUsd: null, amazonGmvAsOf: null } });
+
+    // Marking and linking the own brand's name works, so the refusals above are not passing by accident.
+    await callAction(cookie, ids.get("markNotCreator")!, [{ brandId: theirs, name: `${mine} campaign name`, marked: true }]);
+    const mark = await db.attributionNotCreator.findFirstOrThrow({ where: { name: `${mine} campaign name` } });
+    assert.equal(mark.brandId, mine, "a marker naming the other brand still marks in the own brand");
+    // The creator's own tag link (an ad group) already counts that day: the person is told and must choose Link anyway.
+    const warned = await (await callAction(cookie, ids.get("linkAttributionName")!, [{ brandId: mine, campaignCreatorId: me.creatorId, name: `${mine} campaign name` }])).text();
+    assert.match(warned, /alreadyCounted/, "linking a campaign over the creator's ad group asks first");
+    assert.equal(await db.attributionLink.count({ where: { adGroupName: `${mine} campaign name` } }), 0, "nothing linked before the person chooses");
+    await callAction(cookie, ids.get("linkAttributionName")!, [{ brandId: mine, campaignCreatorId: me.creatorId, name: `${mine} campaign name`, countBoth: true }]);
+    const named = await db.attributionLink.findFirstOrThrow({ where: { adGroupName: `${mine} campaign name` } });
+    assert.deepEqual([named.campaignCreatorId, named.url, named.maas], [me.creatorId, null, null], "a link with the name only");
+    assert.equal(await db.attributionStat.count({ where: { linkId: named.id, purchases: 2 } }), 1, "the uploaded figures came with it");
+    assert.notEqual((await db.attributionNotCreator.findUniqueOrThrow({ where: { id: mark.id } })).removedAt, null, "a linked name is no longer Not a creator");
+    await db.attributionStat.deleteMany({ where: { linkId: named.id } });
+    await db.attributionLink.delete({ where: { id: named.id } });
+    await db.attributionNotCreator.deleteMany({});
 
     // The same forged call against an own record does work, so the test is not passing by accident.
     await callAction(cookie, ids.get("updateCreatorStatus")!, [me.creatorId, "product_shipped"]);

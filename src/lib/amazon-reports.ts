@@ -93,6 +93,17 @@ function locate<C extends Columns>(grid: Grid, columns: C, required: readonly (k
 
 // --- Amazon Attribution ----------------------------------------------------------------------------
 
+/*
+ * Three downloads from the Amazon Ads console are read here. Where they sit in the console (Needs
+ * verification: taken from the files the brand's Amazon team sent in December 2026, not from Amazon's docs):
+ *   1. Amazon Attribution, Campaigns tab: one row per campaign ("Campaigns" column), no dates and no
+ *      ad group column. The team runs one campaign per creator, so the campaign name finds the creator.
+ *   2. A campaign's Ad groups tab: one row per ad group ("Ad group", "Channel", "Publisher"), no dates,
+ *      and the file does not say which campaign it is.
+ *   3. A campaign's Products tab: one row per product ("Product", "SKU/ASIN"), no clicks, no dates, and
+ *      the file does not say which campaign: read by readAttributionProducts below.
+ * The daily campaign report (with a Date column and ad groups) is read as before.
+ */
 const ATTRIBUTION_COLUMNS = {
   campaign: ["campaign", "campaigns", "campaign name", "order", "order name"],
   adGroup: ["ad group", "ad group name", "adgroup", "adgroup name", "line item", "line item name"],
@@ -108,10 +119,21 @@ const ATTRIBUTION_COLUMNS = {
   brandReferralBonus: ["brand referral bonus", "estimated brand referral bonus", "brb", "brb bonus amount"],
 } as const;
 
-/** Without an ad group column there is nothing to match rows to. */
+/** An ad group file needs its ad group column; a campaign-level file (no ad groups) its campaign column. */
 const ATTRIBUTION_REQUIRED = ["adGroup"] as const;
+const CAMPAIGN_LEVEL_REQUIRED = ["campaign"] as const;
+
+/** The figure columns: a row where every one of them is empty is a name Amazon had no data for. */
+const ATTRIBUTION_FIGURES = ["clicks", "detailPageViews", "addToCarts", "purchases", "unitsSold", "productSales", "brandReferralBonus"] as const;
+
+/** Whether a cell is empty as Amazon prints "no data" ("", "-", "--", "N/A"). A "0" is a figure, not empty. */
+const isEmptyCell = (value: string) => EMPTY.has(value.trim().toLowerCase());
+
+export type AttributionLevel = "campaign" | "adGroup";
 
 type AttributionRow = {
+  /** The name the row is matched by: the ad group, or the campaign in a campaign-level file. */
+  name: string;
   campaign: string;
   adGroup: string;
   publisher: string;
@@ -125,29 +147,75 @@ type AttributionRow = {
   brandReferralBonus: number | null;
 };
 
+export type AttributionRead = {
+  ok: true;
+  rows: AttributionRow[];
+  daily: boolean;
+  level: AttributionLevel;
+  /** Rows skipped because every figure cell was empty. */
+  noData: number;
+  /** Rows added into an earlier row with the same name (case and surrounding spaces ignored), campaign and day. */
+  merged: number;
+};
+
+/** The header row and columns of an Attribution file: ad group level when it has an ad group column, else campaign level. */
+function locateAttribution(grid: Grid): { level: AttributionLevel; header: number; at: Partial<Record<keyof typeof ATTRIBUTION_COLUMNS, number>> } | null {
+  const adGroups = locate(grid, ATTRIBUTION_COLUMNS, ATTRIBUTION_REQUIRED);
+  if (adGroups) return { level: "adGroup", ...adGroups };
+  const campaigns = locate(grid, ATTRIBUTION_COLUMNS, CAMPAIGN_LEVEL_REQUIRED);
+  return campaigns ? { level: "campaign", ...campaigns } : null;
+}
+
 /**
- * Rows of an Amazon Attribution campaign report (daily or summary). Needs an
- * ad group column and at least one of clicks, purchases or product sales;
- * rows without an ad group (totals, blank lines) are skipped.
+ * Rows of an Amazon Attribution file: the daily campaign report, a summary
+ * of one campaign's ad groups, or the Campaigns tab (one row per campaign).
+ * Needs an ad group column, or else a campaign column and no date column
+ * (a daily file without ad groups names no creator), and at least one of
+ * clicks, purchases or product sales. Rows without a name (totals, blank
+ * lines) are skipped, and so are rows whose figure cells are all empty (no
+ * data, which is not the same as zero). Rows with the same name (case and
+ * surrounding spaces ignored), campaign and day are added up.
  */
-export function readAttributionReport(grid: Grid): { ok: true; rows: AttributionRow[]; daily: boolean } | { ok: false; error: string } {
+export function readAttributionReport(grid: Grid): AttributionRead | { ok: false; error: string } {
   if (grid.length > MAX_REPORT_ROWS) return { ok: false, error: `The file has more than ${MAX_REPORT_ROWS.toLocaleString("en-US")} rows. Download a shorter date range.` };
-  const found = locate(grid, ATTRIBUTION_COLUMNS, ATTRIBUTION_REQUIRED);
-  if (!found) return { ok: false, error: "This does not look like an Amazon Attribution report: there is no Ad group column. Download the Campaign report (daily) from Amazon Attribution and upload it unchanged." };
-  const { header, at } = found;
+  const found = locateAttribution(grid);
+  if (!found) {
+    if (locate(grid, ATTRIBUTION_PRODUCT_COLUMNS, ATTRIBUTION_PRODUCT_REQUIRED)) return { ok: false, error: 'This is a products file (one row per product). Choose "Products in one campaign" above and upload it there.' };
+    return {
+      ok: false,
+      error: "This does not look like an Amazon Attribution report: there is no Ad group or Campaigns column. Download the Campaigns tab, a campaign's Ad groups tab, or the Campaign report from Amazon Attribution and upload it unchanged.",
+    };
+  }
+  const { header, at, level } = found;
+  if (level === "campaign" && at.date !== undefined) {
+    return { ok: false, error: "This daily report has no Ad group column, so its rows cannot be matched to creators. Download the Campaigns tab (no dates) or a report that includes ad groups." };
+  }
   if (at.clicks === undefined && at.purchases === undefined && at.productSales === undefined) {
     return { ok: false, error: "The report has no Clicks, Purchases or Product sales column, so there is nothing to count." };
   }
   const cell = (row: string[], name: keyof typeof ATTRIBUTION_COLUMNS) => (at[name] === undefined ? "" : String(row[at[name]!] ?? "").trim());
+  const figures = ATTRIBUTION_FIGURES.filter((name) => at[name] !== undefined);
   const rows: AttributionRow[] = [];
+  const byKey = new Map<string, AttributionRow>();
+  let noData = 0;
+  let merged = 0;
+  let badDate = false;
   for (const row of grid.slice(header + 1)) {
-    const adGroup = cell(row, "adGroup");
-    if (!adGroup || /^total/i.test(adGroup)) continue;
-    rows.push({
-      campaign: cell(row, "campaign"),
-      adGroup,
+    const name = level === "adGroup" ? cell(row, "adGroup") : cell(row, "campaign");
+    if (!name || /^total/i.test(name)) continue;
+    if (figures.every((figure) => isEmptyCell(cell(row, figure)))) {
+      noData += 1;
+      continue;
+    }
+    const date = at.date === undefined ? null : parseDay(cell(row, "date"));
+    if (at.date !== undefined && !date) badDate = true;
+    const campaign = cell(row, "campaign");
+    const read: AttributionRow = {
+      name,
+      campaign,
+      adGroup: level === "adGroup" ? name : "",
       publisher: cell(row, "publisher"),
-      date: at.date === undefined ? null : parseDay(cell(row, "date")),
+      date,
       clicks: parseCount(cell(row, "clicks")) ?? 0,
       detailPageViews: parseCount(cell(row, "detailPageViews")) ?? 0,
       addToCarts: parseCount(cell(row, "addToCarts")) ?? 0,
@@ -155,12 +223,110 @@ export function readAttributionReport(grid: Grid): { ok: true; rows: Attribution
       unitsSold: parseCount(cell(row, "unitsSold")) ?? 0,
       productSales: parseMoney(cell(row, "productSales")) ?? 0,
       brandReferralBonus: at.brandReferralBonus === undefined ? null : parseMoney(cell(row, "brandReferralBonus")),
-    });
+    };
+    const key = `${name.toLowerCase()}|${campaign.toLowerCase()}|${date ? date.getTime() : ""}`;
+    const known = byKey.get(key);
+    if (!known) {
+      byKey.set(key, read);
+      rows.push(read);
+      continue;
+    }
+    // The same name again (listed twice, or differing only in case or spaces): added up.
+    merged += 1;
+    known.clicks += read.clicks;
+    known.detailPageViews += read.detailPageViews;
+    known.addToCarts += read.addToCarts;
+    known.purchases += read.purchases;
+    known.unitsSold += read.unitsSold;
+    known.productSales = Math.round((known.productSales + read.productSales) * 100) / 100;
+    if (read.brandReferralBonus !== null) known.brandReferralBonus = Math.round(((known.brandReferralBonus ?? 0) + read.brandReferralBonus) * 100) / 100;
   }
-  if (rows.length === 0) return { ok: false, error: "The report has no ad group rows." };
-  const daily = at.date !== undefined && rows.every((row) => row.date !== null);
-  if (at.date !== undefined && !daily) return { ok: false, error: "Some rows have a date Amazon's format does not match. Upload the file exactly as Amazon produced it." };
-  return { ok: true, rows, daily };
+  if (rows.length === 0) {
+    if (noData > 0) return { ok: false, error: "Every row in this file is empty: Amazon had no data for these dates." };
+    return { ok: false, error: level === "adGroup" ? "The report has no ad group rows." : "The report has no campaign rows." };
+  }
+  if (badDate) return { ok: false, error: "Some rows have a date Amazon's format does not match. Upload the file exactly as Amazon produced it." };
+  return { ok: true, rows, daily: at.date !== undefined, level, noData, merged };
+}
+
+// --- Amazon Attribution: products in one campaign ---------------------------------------------------
+
+const ATTRIBUTION_PRODUCT_COLUMNS = {
+  product: ["product", "product name", "product title", "title"],
+  asin: ["sku asin", "asin sku", "asin", "advertised asin", "child asin"],
+  detailPageViews: ATTRIBUTION_COLUMNS.detailPageViews,
+  addToCarts: ATTRIBUTION_COLUMNS.addToCarts,
+  purchases: ATTRIBUTION_COLUMNS.purchases,
+  productSales: ATTRIBUTION_COLUMNS.productSales,
+} as const;
+
+const ATTRIBUTION_PRODUCT_REQUIRED = ["asin"] as const;
+const PRODUCT_FIGURES = ["detailPageViews", "addToCarts", "purchases", "productSales"] as const;
+
+type AttributionProductRow = { asin: string; title: string | null; detailPageViews: number; addToCarts: number; purchases: number; productSales: number };
+
+export type AttributionProductsRead = {
+  ok: true;
+  rows: AttributionProductRow[];
+  noData: number;
+  merged: number;
+  /** What the whole file adds up to: compared with each campaign's own row to suggest which campaign it is. */
+  totals: { detailPageViews: number; addToCarts: number; purchases: number; productSales: number };
+};
+
+/**
+ * Rows of one campaign's Products tab: per product (the SKU/ASIN cell), page
+ * views, add to carts, purchases and sales over the dates chosen in the
+ * console. The file names neither the campaign nor the dates. A product on
+ * two rows is added up; rows with every figure empty are skipped.
+ */
+export function readAttributionProducts(grid: Grid): AttributionProductsRead | { ok: false; error: string } {
+  if (grid.length > MAX_REPORT_ROWS) return { ok: false, error: `The file has more than ${MAX_REPORT_ROWS.toLocaleString("en-US")} rows.` };
+  const found = locate(grid, ATTRIBUTION_PRODUCT_COLUMNS, ATTRIBUTION_PRODUCT_REQUIRED);
+  if (!found) return { ok: false, error: "This does not look like a campaign's Products file: there is no SKU/ASIN column. In Amazon Attribution open the campaign, go to its Products tab and download it." };
+  const { header, at } = found;
+  if (at.purchases === undefined && at.productSales === undefined) return { ok: false, error: "The file has no Purchases or Product sales column, so there is nothing to count." };
+  const cell = (row: string[], name: keyof typeof ATTRIBUTION_PRODUCT_COLUMNS) => (at[name] === undefined ? "" : String(row[at[name]!] ?? "").trim());
+  const figures = PRODUCT_FIGURES.filter((name) => at[name] !== undefined);
+  const byAsin = new Map<string, AttributionProductRow>();
+  let noData = 0;
+  let merged = 0;
+  for (const row of grid.slice(header + 1)) {
+    const raw = cell(row, "asin");
+    if (!raw || /^total/i.test(raw)) continue;
+    if (figures.every((figure) => isEmptyCell(cell(row, figure)))) {
+      noData += 1;
+      continue;
+    }
+    const asin = ASIN_RE.test(raw.toUpperCase()) ? raw.toUpperCase() : raw.slice(0, 100);
+    const read: AttributionProductRow = {
+      asin,
+      title: cell(row, "product").slice(0, 300) || null,
+      detailPageViews: parseCount(cell(row, "detailPageViews")) ?? 0,
+      addToCarts: parseCount(cell(row, "addToCarts")) ?? 0,
+      purchases: parseCount(cell(row, "purchases")) ?? 0,
+      productSales: parseMoney(cell(row, "productSales")) ?? 0,
+    };
+    const known = byAsin.get(asin.toUpperCase());
+    if (!known) {
+      byAsin.set(asin.toUpperCase(), read);
+      continue;
+    }
+    merged += 1;
+    known.detailPageViews += read.detailPageViews;
+    known.addToCarts += read.addToCarts;
+    known.purchases += read.purchases;
+    known.productSales = Math.round((known.productSales + read.productSales) * 100) / 100;
+  }
+  const rows = [...byAsin.values()];
+  if (rows.length === 0) return { ok: false, error: noData > 0 ? "Every row in this file is empty: Amazon had no data for these dates." : "The file has no product rows." };
+  const totals = {
+    detailPageViews: rows.reduce((sum, row) => sum + row.detailPageViews, 0),
+    addToCarts: rows.reduce((sum, row) => sum + row.addToCarts, 0),
+    purchases: rows.reduce((sum, row) => sum + row.purchases, 0),
+    productSales: Math.round(rows.reduce((sum, row) => sum + row.productSales, 0) * 100) / 100,
+  };
+  return { ok: true, rows, noData, merged, totals };
 }
 
 // --- Seller Central Business Report ------------------------------------------------------------------
@@ -248,8 +414,9 @@ export function readBusinessReport(grid: Grid): { ok: true; rows: BusinessRow[] 
  * read the whole file. A file the readers do not recognise is sent unchanged
  * (up to the row limit) so the server can say what is wrong with it.
  */
-export function compactGrid(grid: Grid, kind: "attribution" | "business"): Grid {
-  const found = kind === "attribution" ? locate(grid, ATTRIBUTION_COLUMNS, ATTRIBUTION_REQUIRED) : locate(grid, BUSINESS_COLUMNS, BUSINESS_REQUIRED);
+export function compactGrid(grid: Grid, kind: "attribution" | "attributionProducts" | "business"): Grid {
+  const found =
+    kind === "attribution" ? locateAttribution(grid) : kind === "attributionProducts" ? locate(grid, ATTRIBUTION_PRODUCT_COLUMNS, ATTRIBUTION_PRODUCT_REQUIRED) : locate(grid, BUSINESS_COLUMNS, BUSINESS_REQUIRED);
   if (!found) return grid.slice(0, MAX_REPORT_ROWS + 1).map((row) => row.slice(0, 40));
   const keep = Object.values(found.at).filter((index): index is number => index !== undefined);
   return grid.slice(found.header, found.header + MAX_REPORT_ROWS + 1).map((row) => keep.map((index) => String(row[index] ?? "")));

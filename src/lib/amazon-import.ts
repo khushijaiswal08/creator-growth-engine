@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { adGroupKey, codeInAdGroup, creatorCode, readAttributionReport, readBusinessReport, type Grid } from "@/lib/amazon-reports";
+import { adGroupKey, type AttributionLevel, codeInAdGroup, creatorCode, type Grid, readAttributionProducts, readAttributionReport, readBusinessReport } from "@/lib/amazon-reports";
 import { brandName, type BrandId } from "@/lib/brands";
 import { db } from "@/lib/db";
 import { DAY_MS, isoDay } from "@/lib/format";
@@ -7,30 +7,137 @@ import { DAY_MS, isoDay } from "@/lib/format";
 type UnmatchedAdGroup = { adGroup: string; campaign: string; clicks: number; purchases: number };
 
 export type AttributionImportResult =
-  | { ok: true; rows: number; matchedRows: number; creators: number; from: string; to: string; unmatched: UnmatchedAdGroup[] }
+  | {
+      ok: true;
+      rows: number;
+      matchedRows: number;
+      creators: number;
+      from: string;
+      to: string;
+      unmatched: UnmatchedAdGroup[];
+      /** Which level the file was: the Campaigns tab ("campaign") or ad groups ("adGroup"). */
+      level: AttributionLevel;
+      /** Rows skipped because Amazon had no data for them (every figure empty). */
+      noData: number;
+      /** Rows added into another row of the same name. */
+      merged: number;
+      /** Names marked "not a creator" (ads, other tools): kept apart, never counted as creator sales. */
+      otherCampaigns: number;
+      /** Earlier totals that reached past this file's dates, now kept for the days outside them only. */
+      trimmed: number;
+      /** For one campaign's Ad groups file: the campaign picked for it, and a plain warning when it and its ad groups would both count. */
+      parent: string | null;
+      warning: string | null;
+    }
   | { ok: false; error: string };
 
+type Figures = { clicks: number; detailPageViews: number; addToCarts: number; purchases: number; unitsSold: number; productSales: number; brandReferralBonus: number | null };
+const NO_FIGURES: Figures = { clicks: 0, detailPageViews: 0, addToCarts: 0, purchases: 0, unitsSold: 0, productSales: 0, brandReferralBonus: null };
+
+function addFigures(sum: Figures, row: Figures): Figures {
+  return {
+    clicks: sum.clicks + row.clicks,
+    detailPageViews: sum.detailPageViews + row.detailPageViews,
+    addToCarts: sum.addToCarts + row.addToCarts,
+    purchases: sum.purchases + row.purchases,
+    unitsSold: sum.unitsSold + row.unitsSold,
+    productSales: Math.round((sum.productSales + row.productSales) * 100) / 100,
+    brandReferralBonus: row.brandReferralBonus === null ? sum.brandReferralBonus : Math.round(((sum.brandReferralBonus ?? 0) + row.brandReferralBonus) * 100) / 100,
+  };
+}
+
+/** The names a brand marked "not a creator", by name key. */
+export async function notCreatorKeys(brandId: string): Promise<Set<string>> {
+  const marks = await db.attributionNotCreator.findMany({ where: { brandId, removedAt: null }, select: { nameKey: true } });
+  return new Set(marks.map((mark) => mark.nameKey));
+}
+
+const COUNT_FIELDS = ["clicks", "detailPageViews", "addToCarts", "purchases", "unitsSold"] as const;
+const MONEY_FIELDS = ["productSales", "brandReferralBonus"] as const;
+
+type Period = { periodStart: Date; periodEnd: Date };
+type FigureField = (typeof COUNT_FIELDS)[number] | (typeof MONEY_FIELDS)[number];
+type Part = Period & Partial<Record<FigureField, number | null>>;
+type SplittableRow = Period & Partial<Record<(typeof COUNT_FIELDS)[number], number>> & Partial<Record<(typeof MONEY_FIELDS)[number], Prisma.Decimal | number | null>>;
+
 /**
- * Imports an Amazon Attribution report for one brand. Each row is matched to
- * a creator link of that brand by its ad group name, exactly as saved (case,
+ * What is left of an earlier summary row (one total over several days) outside a new file's days [from, to]:
+ * the days before and the days after, each with its share of the figures. A summary is spread evenly over its
+ * days, exactly as the pages already show it, so the days kept show the same figures as before. Counts stay
+ * whole numbers and money whole cents; the parts are rounded together so they never add up to more than the whole.
+ * Only the figure fields the row has are returned (Products rows have no clicks or units).
+ */
+export function partsOutside(row: SplittableRow, from: Date, to: Date): Part[] {
+  const days = Math.round((row.periodEnd.getTime() - row.periodStart.getTime()) / DAY_MS) + 1;
+  if (days <= 0) return [];
+  const before = Math.max(0, Math.min(days, Math.round((from.getTime() - row.periodStart.getTime()) / DAY_MS)));
+  const after = Math.max(0, Math.min(days - before, Math.round((row.periodEnd.getTime() - to.getTime()) / DAY_MS)));
+  if (before === 0 && after === 0) return [];
+  // The first part's share, then the second's as what the two hold together less the first.
+  const split = (whole: number): [number, number] => {
+    const first = Math.round((whole * before) / days);
+    return [first, Math.round((whole * (before + after)) / days) - first];
+  };
+  const parts: [Part, Part] = [
+    { periodStart: row.periodStart, periodEnd: new Date(from.getTime() - DAY_MS) },
+    { periodStart: new Date(to.getTime() + DAY_MS), periodEnd: row.periodEnd },
+  ];
+  for (const field of COUNT_FIELDS) {
+    const value = row[field];
+    if (typeof value !== "number") continue;
+    [parts[0][field], parts[1][field]] = split(value);
+  }
+  for (const field of MONEY_FIELDS) {
+    const value = row[field];
+    if (value === undefined) continue;
+    if (value === null) {
+      parts[0][field] = null;
+      parts[1][field] = null;
+      continue;
+    }
+    const [first, second] = split(Math.round(Number(value) * 100));
+    parts[0][field] = first / 100;
+    parts[1][field] = second / 100;
+  }
+  return [...(before > 0 ? [parts[0]] : []), ...(after > 0 ? [parts[1]] : [])];
+}
+
+/** Rows that touch [from, to] but start before it or end after it: earlier summaries a new file cuts into. */
+const reachingPast = (from: Date, to: Date) => ({ periodStart: { lte: to }, periodEnd: { gte: from }, OR: [{ periodStart: { lt: from } }, { periodEnd: { gt: to } }] });
+
+/**
+ * Imports an Amazon Attribution report for one brand: the daily report, a
+ * campaign's ad groups, or the Campaigns tab (one row per campaign). Each row
+ * is matched to a creator link of that brand by its name (the ad group, or the
+ * campaign in a campaign-level file) exactly as saved on the link (case,
  * spaces and punctuation ignored), or by the creator code at the end of the
  * suggested name ("IG_@emma_k3v9x2"). Nothing is guessed: a name two links
  * share, or a row that matches neither way, is listed back as not matched.
+ * Rows that match no link are kept by name, so a person can link the name to
+ * a creator later without uploading again; names marked "not a creator" are
+ * kept apart and never listed as not matched.
  *
  * A file that mostly matches the other brand's links is refused, since an
  * admin picks the brand by hand. The file replaces what an earlier import said
- * about the same links and days, so uploading a range twice never counts
- * anything twice; a file that would cut an earlier summary in two is refused
- * rather than losing the days it does not cover.
+ * about the same links (and names) and days, so uploading a range twice never
+ * counts anything twice. An earlier summary that reaches past the new file's
+ * days (a rolling "last 30 days", or dates typed wrong and uploaded again) is
+ * cut to the days outside them with its share of the figures, so no day is
+ * counted twice and none is dropped.
  */
-export async function importAttribution(args: { brandId: BrandId; grid: Grid; fileName: string; userId: string; from?: Date | null; to?: Date | null }): Promise<AttributionImportResult> {
+export async function importAttribution(args: { brandId: BrandId; grid: Grid; fileName: string; userId: string; from?: Date | null; to?: Date | null; parent?: string | null }): Promise<AttributionImportResult> {
   const read = readAttributionReport(args.grid);
   if (!read.ok) return read;
-  if (!read.daily && (!args.from || !args.to)) return { ok: false, error: "This report has no dates, so choose the first and last day it covers." };
+  if (!read.daily && (!args.from || !args.to)) {
+    return { ok: false, error: `This file has no dates in it (no Date column), so they need typing in. Choose "Campaigns, or one campaign's ad groups" above and type the first and last day that were picked in Amazon.` };
+  }
   if (!read.daily && args.from! > args.to!) return { ok: false, error: "The first day is after the last day." };
 
   // Every link, both brands, removed ones too: removed links still own their past rows.
-  const links = await db.attributionLink.findMany({ select: { id: true, adGroupName: true, archived: true, campaignCreatorId: true, campaignCreator: { select: { campaign: { select: { brandId: true } } } } } });
+  const [links, notCreator] = await Promise.all([
+    db.attributionLink.findMany({ select: { id: true, adGroupName: true, archived: true, campaignCreatorId: true, campaignCreator: { select: { campaign: { select: { brandId: true } } } } } }),
+    notCreatorKeys(args.brandId),
+  ]);
   const own = links.filter((link) => link.campaignCreator.campaign.brandId === args.brandId);
   const others = links.filter((link) => link.campaignCreator.campaign.brandId !== args.brandId);
   // A key that two links share names nobody (null).
@@ -47,77 +154,87 @@ export async function importAttribution(args: { brandId: BrandId; grid: Grid; fi
   const byCode = index(own.filter((link) => !link.archived), (link) => creatorCode(link.campaignCreatorId));
   const otherNames = new Set(others.map((link) => adGroupKey(link.adGroupName)));
   const otherCodes = new Set(others.map((link) => creatorCode(link.campaignCreatorId)));
-  const linkFor = (adGroup: string) => {
-    const key = adGroupKey(adGroup);
+  const linkFor = (name: string) => {
+    const key = adGroupKey(name);
     if (byName.has(key)) return byName.get(key) ?? null;
-    const code = codeInAdGroup(adGroup);
+    const code = codeInAdGroup(name);
     return code ? (byCode.get(code) ?? null) : null;
   };
 
   // Rows that only make sense as the other brand's: refused when they outnumber this brand's.
-  const ownHits = read.rows.filter((row) => linkFor(row.adGroup)).length;
-  const otherHits = read.rows.filter((row) => !linkFor(row.adGroup) && (otherNames.has(adGroupKey(row.adGroup)) || otherCodes.has(codeInAdGroup(row.adGroup) ?? ""))).length;
+  const ownHits = read.rows.filter((row) => linkFor(row.name)).length;
+  const otherHits = read.rows.filter((row) => !linkFor(row.name) && (otherNames.has(adGroupKey(row.name)) || otherCodes.has(codeInAdGroup(row.name) ?? ""))).length;
   if (otherHits >= 3 && otherHits > ownHits) {
     const other = others[0]?.campaignCreator.campaign.brandId;
     return { ok: false, error: `Most rows in this file belong to ${other ? brandName(other) : "the other brand"}'s creators, not ${brandName(args.brandId)}'s. Check the brand and upload it again.` };
   }
 
-  type Sum = { linkId: string; periodStart: Date; periodEnd: Date; clicks: number; detailPageViews: number; addToCarts: number; purchases: number; unitsSold: number; productSales: number; brandReferralBonus: number | null };
+  type Sum = Figures & { linkId: string; periodStart: Date; periodEnd: Date };
+  type NameSum = Figures & { name: string; nameKey: string; periodStart: Date; periodEnd: Date };
   const sums = new Map<string, Sum>();
+  const nameSums = new Map<string, NameSum>();
   const unmatched = new Map<string, UnmatchedAdGroup>();
+  const otherNamesSeen = new Set<string>();
   let matchedRows = 0;
   for (const row of read.rows) {
-    const link = linkFor(row.adGroup);
+    const start = read.daily ? row.date! : args.from!;
+    const end = read.daily ? row.date! : args.to!;
+    const link = linkFor(row.name);
     if (!link) {
-      const key = `${row.campaign}|${row.adGroup}`;
-      const seen = unmatched.get(key) ?? { adGroup: row.adGroup, campaign: row.campaign, clicks: 0, purchases: 0 };
+      const nameKey = adGroupKey(row.name);
+      // Kept by name and period, so the figures can be attached to a creator later, or added up as "other".
+      const key = `${nameKey}|${isoDay(start)}|${isoDay(end)}`;
+      const kept = nameSums.get(key) ?? { ...NO_FIGURES, name: row.name.slice(0, 200), nameKey, periodStart: start, periodEnd: end };
+      nameSums.set(key, { ...kept, ...addFigures(kept, row) });
+      if (notCreator.has(nameKey)) {
+        otherNamesSeen.add(nameKey);
+        continue;
+      }
+      const listKey = `${row.campaign}|${row.name}`;
+      const seen = unmatched.get(listKey) ?? { adGroup: row.name, campaign: read.level === "campaign" ? "" : row.campaign, clicks: 0, purchases: 0 };
       seen.clicks += row.clicks;
       seen.purchases += row.purchases;
-      unmatched.set(key, seen);
+      unmatched.set(listKey, seen);
       continue;
     }
     matchedRows += 1;
-    const start = read.daily ? row.date! : args.from!;
-    const end = read.daily ? row.date! : args.to!;
     const key = `${link.id}|${isoDay(start)}|${isoDay(end)}`;
     // One link can appear on several rows for the same day (per publisher or channel): they add up.
-    const sum = sums.get(key) ?? { linkId: link.id, periodStart: start, periodEnd: end, clicks: 0, detailPageViews: 0, addToCarts: 0, purchases: 0, unitsSold: 0, productSales: 0, brandReferralBonus: null };
-    sum.clicks += row.clicks;
-    sum.detailPageViews += row.detailPageViews;
-    sum.addToCarts += row.addToCarts;
-    sum.purchases += row.purchases;
-    sum.unitsSold += row.unitsSold;
-    sum.productSales = Math.round((sum.productSales + row.productSales) * 100) / 100;
-    if (row.brandReferralBonus !== null) sum.brandReferralBonus = Math.round(((sum.brandReferralBonus ?? 0) + row.brandReferralBonus) * 100) / 100;
-    sums.set(key, sum);
+    const sum = sums.get(key) ?? { ...NO_FIGURES, linkId: link.id, periodStart: start, periodEnd: end };
+    sums.set(key, { ...sum, ...addFigures(sum, row) });
   }
 
   const days = read.daily ? read.rows.map((row) => row.date!.getTime()) : [args.from!.getTime(), args.to!.getTime()];
   const from = new Date(Math.min(...days));
   const to = new Date(Math.max(...days));
   const linkIds = [...new Set([...sums.values()].map((sum) => sum.linkId))];
+  const nameKeys = [...new Set([...nameSums.values()].map((sum) => sum.nameKey))];
   const creators = new Set(own.filter((link) => linkIds.includes(link.id)).map((link) => link.campaignCreatorId)).size;
   const unmatchedList = [...unmatched.values()].sort((a, b) => b.clicks - a.clicks);
 
-  // An earlier summary that this file would cut in two: refused, so none of its days are lost.
-  const straddling = linkIds.length
-    ? await db.attributionStat.findFirst({
-        where: { linkId: { in: linkIds }, periodStart: { lte: to }, periodEnd: { gte: from }, OR: [{ periodStart: { lt: from } }, { periodEnd: { gt: to } }] },
-        select: { periodStart: true, periodEnd: true },
-      })
-    : null;
-  if (straddling) {
-    return {
-      ok: false,
-      error: `An earlier import holds one total for ${isoDay(straddling.periodStart)} to ${isoDay(straddling.periodEnd)}, and this file (${isoDay(from)} to ${isoDay(to)}) covers only part of it. Upload a daily report for the whole of ${isoDay(straddling.periodStart)} to ${isoDay(straddling.periodEnd)} instead.`,
-    };
+  // One campaign's Ad groups file: which campaign it came from, as the person picked it (the file does not say).
+  const parentName = read.level === "adGroup" && !read.daily ? String(args.parent ?? "").trim().slice(0, 200) : "";
+  const parentKey = adGroupKey(parentName);
+  let warning: string | null = null;
+  if (parentKey && matchedRows > 0) {
+    const counted = await parentCounted(db, args.brandId, parentKey);
+    if (counted) {
+      warning = `The campaign "${parentName}" already ${counted}, and ${matchedRows} of its ad groups ${matchedRows === 1 ? "is" : "are"} linked to creators too, so the same sales count twice. Take the link (or the Not a creator mark) off one of the two.`;
+    }
   }
 
+  const levelWords = read.level === "campaign" ? "campaigns" : "ad groups";
+  let trimmed = 0;
   await db.$transaction(async (tx) => {
+    trimmed = 0;
     const created = await tx.reportImport.create({
       data: {
         brandId: args.brandId,
         kind: "attribution",
+        level: read.level,
+        noDataRows: read.noData,
+        parentName: parentKey ? parentName : null,
+        parentKey: parentKey || null,
         fileName: args.fileName.slice(0, 200),
         periodStart: from,
         periodEnd: to,
@@ -128,19 +245,243 @@ export async function importAttribution(args: { brandId: BrandId; grid: Grid; fi
       },
     });
     if (linkIds.length > 0) {
-      // The newest file wins for the days it covers (everything there lies inside them; see the check above).
+      // Earlier summaries reaching past these days keep only the days outside them, with their share of the figures.
+      const cut = await tx.attributionStat.findMany({ where: { linkId: { in: linkIds }, ...reachingPast(from, to) } });
+      if (cut.length > 0) {
+        trimmed += cut.length;
+        await tx.attributionStat.deleteMany({ where: { id: { in: cut.map((row) => row.id) } } });
+        await tx.attributionStat.createMany({ data: cut.flatMap((row) => partsOutside(row, from, to).map((part) => ({ ...part, linkId: row.linkId, importId: row.importId }) as Prisma.AttributionStatCreateManyInput)) });
+      }
+      // The newest file wins for the days it covers.
       await tx.attributionStat.deleteMany({ where: { linkId: { in: linkIds }, periodStart: { gte: from }, periodEnd: { lte: to } } });
       await tx.attributionStat.createMany({ data: [...sums.values()].map((sum) => ({ ...sum, importId: created.id })) });
+    }
+    if (nameKeys.length > 0) {
+      // The same for names no creator link has yet: the newest file's figures replace the older ones for these days.
+      const cut = await tx.attributionNameStat.findMany({ where: { brandId: args.brandId, nameKey: { in: nameKeys }, ...reachingPast(from, to) } });
+      if (cut.length > 0) {
+        trimmed += cut.length;
+        await tx.attributionNameStat.deleteMany({ where: { id: { in: cut.map((row) => row.id) } } });
+        await tx.attributionNameStat.createMany({
+          data: cut.flatMap((row) => partsOutside(row, from, to).map((part) => ({ ...part, brandId: row.brandId, name: row.name, nameKey: row.nameKey, level: row.level, importId: row.importId }) as Prisma.AttributionNameStatCreateManyInput)),
+        });
+      }
+      await tx.attributionNameStat.deleteMany({ where: { brandId: args.brandId, nameKey: { in: nameKeys }, periodStart: { gte: from }, periodEnd: { lte: to } } });
+      await tx.attributionNameStat.createMany({ data: [...nameSums.values()].map((sum) => ({ ...sum, brandId: args.brandId, level: read.level, importId: created.id })) });
     }
     await tx.activity.create({
       data: {
         userId: args.userId,
         kind: "csv_import",
-        body: `Imported an Amazon Attribution report for ${brandName(args.brandId)} (${isoDay(from)} to ${isoDay(to)}): ${read.rows.length} rows, ${matchedRows} matched to ${creators} ${creators === 1 ? "creator" : "creators"}${unmatchedList.length ? `, ${unmatchedList.length} ad ${unmatchedList.length === 1 ? "group" : "groups"} not matched` : ""}.`,
+        body: `Imported an Amazon Attribution report for ${brandName(args.brandId)} (${levelWords}, ${isoDay(from)} to ${isoDay(to)}): ${read.rows.length} rows, ${matchedRows} matched to ${creators} ${creators === 1 ? "creator" : "creators"}${unmatchedList.length ? `, ${unmatchedList.length} ${unmatchedList.length === 1 ? "name" : "names"} not matched` : ""}${otherNamesSeen.size ? `, ${otherNamesSeen.size} not a creator` : ""}${read.noData ? `, ${read.noData} with no data` : ""}${trimmed ? `; ${trimmed} earlier ${trimmed === 1 ? "total" : "totals"} reaching past these dates kept for the other days only` : ""}.`,
       },
     });
   });
-  return { ok: true, rows: read.rows.length, matchedRows, creators, from: isoDay(from), to: isoDay(to), unmatched: unmatchedList.slice(0, 50) };
+  return {
+    ok: true,
+    rows: read.rows.length,
+    matchedRows,
+    creators,
+    from: isoDay(from),
+    to: isoDay(to),
+    unmatched: unmatchedList.slice(0, 50),
+    level: read.level,
+    noData: read.noData,
+    merged: read.merged,
+    otherCampaigns: otherNamesSeen.size,
+    trimmed,
+    parent: parentKey ? parentName : null,
+    warning,
+  };
+}
+
+type NamesClient = Pick<Prisma.TransactionClient, "attributionLink" | "attributionNotCreator" | "attributionNameStat" | "attributionStat" | "reportImport">;
+
+/**
+ * What a campaign (by name key) already counts as in one brand: "counts for <creator>" when a link uses its
+ * name, "counts as Other (marked Not a creator)" when it is marked; null when neither.
+ */
+export async function parentCounted(client: NamesClient, brandId: string, campaignKey: string): Promise<string | null> {
+  if (!campaignKey) return null;
+  const links = await client.attributionLink.findMany({ where: { campaignCreator: { campaign: { brandId } } }, select: { adGroupName: true, campaignCreator: { select: { influencer: { select: { name: true } } } } } });
+  const link = links.find((entry) => adGroupKey(entry.adGroupName) === campaignKey);
+  if (link) return `counts for ${link.campaignCreator.influencer.name}`;
+  const mark = await client.attributionNotCreator.findFirst({ where: { brandId, nameKey: campaignKey, removedAt: null }, select: { id: true } });
+  return mark ? "counts as Other (marked Not a creator)" : null;
+}
+
+/**
+ * Whether linking or marking a name would count one campaign and its own ad groups both (the same sales twice),
+ * using the campaign picked for each Ad groups upload. For an ad group: its campaign is linked or marked. For a
+ * campaign: one of its ad groups is linked to a creator. Returns a plain sentence saying so, or null.
+ */
+export async function nestedCounted(client: NamesClient, brandId: string, nameKey: string): Promise<string | null> {
+  return (await adGroupOfCounted(client, brandId, nameKey)) ?? (await campaignWithLinkedAdGroup(client, brandId, nameKey));
+}
+
+/** As an ad group: its campaign (picked for its Ad groups upload) is linked to a creator or marked Not a creator. */
+async function adGroupOfCounted(client: NamesClient, brandId: string, nameKey: string): Promise<string | null> {
+  if (!nameKey) return null;
+  // As an ad group: the campaigns its Ad groups uploads were picked under.
+  const asAdGroup = await client.attributionNameStat.findMany({ where: { brandId, nameKey, import: { parentKey: { not: null } } }, select: { import: { select: { parentKey: true, parentName: true } } } });
+  for (const parent of new Map(asAdGroup.map((row) => [row.import.parentKey!, row.import.parentName ?? row.import.parentKey!])).entries()) {
+    const counted = await parentCounted(client, brandId, parent[0]);
+    if (counted) return `It is an ad group inside the campaign "${parent[1]}", which already ${counted}.`;
+  }
+  return null;
+}
+
+/** As a campaign: one of its ad groups (from the Ad groups uploads picked under it) is linked to a creator. */
+export async function campaignWithLinkedAdGroup(client: NamesClient, brandId: string, nameKey: string): Promise<string | null> {
+  if (!nameKey) return null;
+  // As a campaign: its ad groups (from the Ad groups uploads picked under it) that are linked to a creator.
+  const uploads = await client.reportImport.findMany({ where: { brandId, kind: "attribution", parentKey: nameKey }, select: { id: true } });
+  if (uploads.length === 0) return null;
+  const linked = await client.attributionStat.findFirst({ where: { importId: { in: uploads.map((upload) => upload.id) }, link: { campaignCreator: { campaign: { brandId } } } }, select: { link: { select: { adGroupName: true, campaignCreator: { select: { influencer: { select: { name: true } } } } } } } });
+  if (linked) return `Its ad group "${linked.link.adGroupName}" already counts for ${linked.link.campaignCreator.influencer.name}.`;
+  const linkNames = await client.attributionLink.findMany({ where: { campaignCreator: { campaign: { brandId } } }, select: { adGroupName: true } });
+  const linkKeys = new Set(linkNames.map((link) => adGroupKey(link.adGroupName)));
+  const kept = await client.attributionNameStat.findMany({ where: { importId: { in: uploads.map((upload) => upload.id) } }, select: { name: true, nameKey: true } });
+  const hit = kept.find((row) => linkKeys.has(row.nameKey));
+  return hit ? `Its ad group "${hit.name}" is already linked to a creator.` : null;
+}
+
+/**
+ * Gives a new link the figures kept for its name, so they show without
+ * uploading the file again. The newest import that had the name always
+ * counts; older imports count for the days the newer ones do not reach.
+ * Runs inside the transaction that creates the link; returns the rows attached.
+ */
+export async function reattachName(tx: Prisma.TransactionClient, args: { brandId: string; linkId: string; nameKey: string }): Promise<{ rows: number; purchases: number; productSales: number }> {
+  // Another link of the brand with this name (live or removed) already holds these figures: never copied twice.
+  const sameBrand = await tx.attributionLink.findMany({ where: { id: { not: args.linkId }, campaignCreator: { campaign: { brandId: args.brandId } } }, select: { adGroupName: true } });
+  if (sameBrand.some((link) => adGroupKey(link.adGroupName) === args.nameKey)) return { rows: 0, purchases: 0, productSales: 0 };
+  const kept = await tx.attributionNameStat.findMany({
+    where: { brandId: args.brandId, nameKey: args.nameKey },
+    orderBy: [{ import: { createdAt: "desc" } }, { periodStart: "asc" }],
+    select: { periodStart: true, periodEnd: true, clicks: true, detailPageViews: true, addToCarts: true, purchases: true, unitsSold: true, productSales: true, brandReferralBonus: true, importId: true },
+  });
+  const taken: typeof kept = [];
+  for (const row of kept) {
+    const overlaps = taken.some((other) => other.periodStart <= row.periodEnd && other.periodEnd >= row.periodStart);
+    if (!overlaps) taken.push(row);
+  }
+  if (taken.length === 0) return { rows: 0, purchases: 0, productSales: 0 };
+  await tx.attributionStat.createMany({ data: taken.map((row) => ({ ...row, linkId: args.linkId })), skipDuplicates: true });
+  return {
+    rows: taken.length,
+    purchases: taken.reduce((sum, row) => sum + row.purchases, 0),
+    productSales: Math.round(taken.reduce((sum, row) => sum + Number(row.productSales), 0) * 100) / 100,
+  };
+}
+
+/**
+ * Takes one Attribution upload (an Attribution file or a Products file) of one brand back out of the reports,
+ * for a file uploaded with the wrong dates or under the wrong choice: its figures, the figures it gave linked
+ * names, and the upload itself. Figures it replaced from earlier uploads do not come back; the activity log
+ * keeps a line. Returns null when the upload is not this brand's Attribution upload.
+ */
+export async function removeAttributionImport(args: { importId: string; brandId: BrandId; userId: string }): Promise<{ fileName: string; periodStart: Date; periodEnd: Date } | null> {
+  const found = await db.reportImport.findFirst({ where: { id: args.importId, brandId: args.brandId, kind: { in: ["attribution", "attribution_products"] } }, select: { id: true, kind: true, fileName: true, periodStart: true, periodEnd: true } });
+  if (!found) return null;
+  await db.$transaction(async (tx) => {
+    await tx.attributionStat.deleteMany({ where: { importId: found.id } });
+    await tx.attributionNameStat.deleteMany({ where: { importId: found.id } });
+    await tx.attributionProductStat.deleteMany({ where: { importId: found.id } });
+    await tx.reportImport.delete({ where: { id: found.id } });
+    await tx.activity.create({
+      data: { userId: args.userId, kind: "note", body: `Removed the Amazon ${found.kind === "attribution_products" ? "Products file" : "Attribution upload"} "${found.fileName}" for ${brandName(args.brandId)} (${isoDay(found.periodStart)} to ${isoDay(found.periodEnd)}): its figures are out of the reports.` },
+    });
+  });
+  return { fileName: found.fileName, periodStart: found.periodStart, periodEnd: found.periodEnd };
+}
+
+/**
+ * Whether linking a name to this creator would count the same sales twice: the creator already has a link in
+ * this brand with figures for the same days from the other level (an ad group inside a campaign, or the
+ * campaign holding it). Older imports with no level were ad groups. Returns that link's name, or null.
+ */
+export async function countedAtOtherLevel(tx: Prisma.TransactionClient, brandId: string, influencerId: string, nameKey: string): Promise<string | null> {
+  const kept = await tx.attributionNameStat.findMany({ where: { brandId, nameKey }, select: { level: true, periodStart: true, periodEnd: true } });
+  for (const level of new Set(kept.map((row) => row.level))) {
+    const days = kept.filter((row) => row.level === level).map((row) => ({ periodStart: { lte: row.periodEnd }, periodEnd: { gte: row.periodStart } }));
+    const otherLevel: Prisma.ReportImportWhereInput = level === "campaign" ? { OR: [{ level: { not: "campaign" } }, { level: null }] } : { level: "campaign" };
+    const hit = await tx.attributionStat.findFirst({ where: { link: { campaignCreator: { influencerId, campaign: { brandId } } }, import: otherLevel, OR: days }, select: { link: { select: { adGroupName: true } } } });
+    if (hit) return hit.link.adGroupName;
+  }
+  return null;
+}
+
+export type AttributionProductsImportResult =
+  | { ok: true; name: string; from: string; to: string; products: number; matched: number; purchases: number; sales: number; noData: number; unmatched: string[] }
+  | { ok: false; error: string };
+
+/**
+ * Imports one campaign's (or ad group's) Products file for one brand. The
+ * file names neither the campaign nor the dates, so both come from the
+ * person uploading it. Each product is joined to the brand's catalogue by
+ * ASIN (then SKU). Uploading the same name and dates again replaces them.
+ * A file that is mostly the other brand's products is refused.
+ */
+export async function importAttributionProducts(args: { brandId: BrandId; grid: Grid; fileName: string; userId: string; name: string; from: Date; to: Date }): Promise<AttributionProductsImportResult> {
+  const read = readAttributionProducts(args.grid);
+  if (!read.ok) return read;
+  if (args.from > args.to) return { ok: false, error: "The first day is after the last day." };
+  const nameKey = adGroupKey(args.name);
+  if (!nameKey) return { ok: false, error: "Choose the campaign this file belongs to." };
+
+  const ids = read.rows.map((row) => row.asin);
+  const products = await db.product.findMany({ where: { OR: [{ asin: { in: ids } }, { sku: { in: ids } }] }, select: { brandId: true, asin: true, sku: true } });
+  const own = products.filter((product) => product.brandId === args.brandId);
+  const ownIds = new Set(own.flatMap((product) => [product.asin?.toUpperCase(), product.sku.toUpperCase()]).filter((id): id is string => Boolean(id)));
+  const otherIds = new Set(products.filter((product) => product.brandId !== args.brandId).flatMap((product) => [product.asin?.toUpperCase(), product.sku.toUpperCase()]).filter((id): id is string => Boolean(id)));
+  const ownHits = read.rows.filter((row) => ownIds.has(row.asin.toUpperCase())).length;
+  const otherHits = read.rows.filter((row) => otherIds.has(row.asin.toUpperCase()) && !ownIds.has(row.asin.toUpperCase())).length;
+  if (otherHits >= 3 && otherHits > ownHits) {
+    const other = products.find((product) => product.brandId !== args.brandId)?.brandId;
+    return { ok: false, error: `Most products in this file belong to ${other ? brandName(other) : "the other brand"}, not ${brandName(args.brandId)}. Check the brand and upload it again.` };
+  }
+  const unmatched = read.rows.filter((row) => !ownIds.has(row.asin.toUpperCase())).map((row) => row.asin);
+  const name = args.name.trim().slice(0, 200);
+  const days = Math.round((args.to.getTime() - args.from.getTime()) / DAY_MS) + 1;
+
+  await db.$transaction(async (tx) => {
+    const created = await tx.reportImport.create({
+      data: {
+        brandId: args.brandId,
+        kind: "attribution_products",
+        fileName: args.fileName.slice(0, 200),
+        periodStart: args.from,
+        periodEnd: args.to,
+        rows: read.rows.length,
+        matched: read.rows.length - unmatched.length,
+        noDataRows: read.noData,
+        unmatched: unmatched.length > 0 ? (unmatched as unknown as Prisma.InputJsonArray) : Prisma.DbNull,
+        importedById: args.userId,
+      },
+    });
+    // An earlier file for this name reaching past these days keeps only the days outside them (its share of the figures),
+    // and the same name over the same days (or days inside them) is replaced, so overlapping files never count twice.
+    const cut = await tx.attributionProductStat.findMany({ where: { brandId: args.brandId, nameKey, ...reachingPast(args.from, args.to) } });
+    if (cut.length > 0) {
+      await tx.attributionProductStat.deleteMany({ where: { id: { in: cut.map((row) => row.id) } } });
+      await tx.attributionProductStat.createMany({
+        data: cut.flatMap((row) => partsOutside(row, args.from, args.to).map((part) => ({ ...part, brandId: row.brandId, name: row.name, nameKey: row.nameKey, asin: row.asin, title: row.title, importId: row.importId }) as Prisma.AttributionProductStatCreateManyInput)),
+      });
+    }
+    await tx.attributionProductStat.deleteMany({ where: { brandId: args.brandId, nameKey, periodStart: { gte: args.from }, periodEnd: { lte: args.to } } });
+    await tx.attributionProductStat.createMany({
+      data: read.rows.map((row) => ({ ...row, brandId: args.brandId, name, nameKey, periodStart: args.from, periodEnd: args.to, importId: created.id })),
+    });
+    await tx.activity.create({
+      data: {
+        userId: args.userId,
+        kind: "csv_import",
+        body: `Imported the products of "${name}" for ${brandName(args.brandId)} (${isoDay(args.from)} to ${isoDay(args.to)}, ${days} ${days === 1 ? "day" : "days"}): ${read.rows.length} products, ${read.totals.purchases} purchases, $${read.totals.productSales.toLocaleString("en-US", { minimumFractionDigits: 2 })} sales.`,
+      },
+    });
+  });
+  return { ok: true, name, from: isoDay(args.from), to: isoDay(args.to), products: read.rows.length, matched: read.rows.length - unmatched.length, purchases: read.totals.purchases, sales: read.totals.productSales, noData: read.noData, unmatched: unmatched.slice(0, 50) };
 }
 
 export type BusinessImportResult =
