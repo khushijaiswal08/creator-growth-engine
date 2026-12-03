@@ -1046,6 +1046,24 @@ test("creators list: the database day edges match the ranking's whole days on th
   }
 });
 
+test("creators list: the own-Amazon-sales date edge matches the ranking's 90 days for a date-only column", async () => {
+  const { daysAgo } = await import("@/lib/ranking");
+  const { creatorsParams, creatorsWhere, zoneCalendarDay } = await import("@/lib/creators-list");
+  const { viewed } = await import("@/lib/brand-scope");
+  // Early morning in India (still the day before in UTC) and late evening (already the next day in UTC).
+  for (const now of [new Date("2026-12-03T09:00:00Z"), new Date("2026-12-02T20:00:00Z"), new Date("2026-12-03T18:45:00Z")]) {
+    const edge = zoneCalendarDay(-89, now);
+    assert.equal(edge.getUTCHours() + edge.getUTCMinutes(), 0, "a plain date, so the database's date cast cannot move it");
+    // amazonGmvAsOf is stored as a date: UTC midnight of the day.
+    for (let back = 80; back <= 100; back++) {
+      const day = new Date(edge.getTime() - (back - 89) * 86400000);
+      assert.equal(day >= edge, daysAgo(day, now) < 90, `${now.toISOString()} ${day.toISOString()}`);
+    }
+    const where = creatorsWhere(viewed({ id: "u1", brandId: null, viewBrand: null }), creatorsParams({ gmv: "recent" }), now);
+    assert.deepEqual((where.AND as object[])[2], { amazonMonthlyGmvUsd: { not: null }, amazonGmvAsOf: { gte: edge } });
+  }
+});
+
 test("creators list: every column sorts, blanks go last in both orders, ties go by name", async () => {
   const { CREATOR_SORT_GROUPS, CREATOR_SORT_KEYS, sortCreators } = await import("@/lib/creators-list");
   const listed = CREATOR_SORT_GROUPS.flatMap((group) => group.keys);

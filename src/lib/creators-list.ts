@@ -3,6 +3,7 @@ import { type BrandScope, brandsIn } from "@/lib/brand-scope";
 import { type CreatorFigures, creatorFiguresFor, creatorFiguresWhere } from "@/lib/creator-figures";
 import { creatorSearchWhere } from "@/lib/creator-search";
 import { db } from "@/lib/db";
+import { dayValueInZone } from "@/lib/format";
 import { topFollowers } from "@/lib/profile-url";
 import {
   activeFilterCount,
@@ -166,6 +167,15 @@ export function creatorsPanel(params: CreatorsParams, context: PanelContext): Pa
 
 /* ---------- Where the work is done ---------- */
 
+/**
+ * The calendar day `offset` days from today on the team's clock, as a plain date (UTC midnight), for a date-only
+ * column such as amazonGmvAsOf. zoneDayStart's instant would not do there: the database turns it into a date by
+ * dropping the time, which lands on the day before in India and would let in a figure exactly 90 days old.
+ */
+export function zoneCalendarDay(offset: number, now = new Date()): Date {
+  return new Date(Date.parse(`${dayValueInZone(now)}T00:00:00Z`) + offset * 86400000);
+}
+
 /** A gift that went out, as a query: the same rule as giftWentOut in gift-value.ts. */
 const GIFT_WENT_OUT: Prisma.GiftOrderWhereInput = {
   status: { not: "cancelled" },
@@ -219,7 +229,7 @@ export function creatorsWhere(view: BrandScope, params: CreatorsParams, now = ne
   }
   if (f.gmv === "yes") and.push({ amazonMonthlyGmvUsd: { not: null } });
   if (f.gmv === "none") and.push({ amazonMonthlyGmvUsd: null });
-  if (f.gmv === "recent") and.push({ amazonMonthlyGmvUsd: { not: null }, amazonGmvAsOf: { gte: zoneDayStart(-89, now) } });
+  if (f.gmv === "recent") and.push({ amazonMonthlyGmvUsd: { not: null }, amazonGmvAsOf: { gte: zoneCalendarDay(-89, now) } });
 
   if (f.email === "yes") and.push({ AND: [{ email: { not: null } }, { email: { not: "" } }] });
   if (f.email === "no") and.push({ OR: [{ email: null }, { email: "" }] });
