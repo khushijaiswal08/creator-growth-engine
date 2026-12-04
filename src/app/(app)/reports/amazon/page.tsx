@@ -6,6 +6,7 @@ import { AttributionUpload, BusinessUpload, RemoveUploadButton } from "@/compone
 import { AttributionNames } from "@/components/attribution-names";
 import { CreatorName } from "@/components/creator-card";
 import { ConnectionsMonthForm } from "@/components/creator-connections-form";
+import { ConnectionsNamesToLink, ConnectionsUpload } from "@/components/creator-connections-upload";
 import { EmptyRow, PageHeader } from "@/components/panel";
 import { PeriodPicker } from "@/components/period-picker";
 import { NO_ATTRIBUTION_TEXT, NotCoveredNote, ReportStatus } from "@/components/report-status";
@@ -17,7 +18,8 @@ import { type BrandNames, brandNames, type OtherCampaigns, otherCampaigns, produ
 import { allowed, brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
 import { BRANDS, brandName, brandsLabel } from "@/lib/brands";
 import { CONNECTIONS_EXPLAINED, CONNECTIONS_LABEL, formatPlainMonth } from "@/lib/creator-connections";
-import { type ConnectionsRow, recentConnectionsRows } from "@/lib/creator-connections-data";
+import { type ConnectionsRow, type ContentLinkRow, markedNotOurs, namesToLink, recentConnectionsRows, recentContentLinks } from "@/lib/creator-connections-data";
+import { CONTENT_KIND_LABEL } from "@/lib/creator-connections-file";
 import { db } from "@/lib/db";
 import { formatDateTime, formatDay, formatDollars, formatMonth, formatShortDay, isoDay } from "@/lib/format";
 import { withQuery } from "@/lib/query-string";
@@ -74,7 +76,7 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
   // Someone with one brand imports for it; someone with both picks.
   const uploadBrands = (user.brandId ? BRANDS.filter((brand) => brand.id === user.brandId) : BRANDS).map((brand) => ({ id: brand.id, name: brand.name }));
 
-  const [statuses, imports, perBrand, connections, productOptions] = await Promise.all([
+  const [statuses, imports, perBrand, connections, productOptions, contentLinks, toLink] = await Promise.all([
     reportStatusFor(view),
     db.reportImport.findMany({ where: { brandId: { in: brandIds } }, orderBy: { createdAt: "desc" }, take: IMPORTS_SHOWN, select: { id: true, brandId: true, kind: true, level: true, noDataRows: true, periodStart: true, periodEnd: true, rows: true, matched: true, createdAt: true, importedBy: { select: { name: true } } } }),
     Promise.all(
@@ -94,14 +96,21 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
         return { brand, report, before, units, coverage, coverageBefore, names, others };
       }),
     ),
-    // Creator Connections months typed in by hand, newest first.
+    // Creator Connections months (uploaded or typed), newest first.
     recentConnectionsRows(brandIds),
     // Per brand the person may upload for: the campaigns a Products file can belong to.
     Promise.all(uploadBrands.map(async (brand) => [brand.id, await productFileOptions(brand.id, withinBrand(allowed(user), brand.id)?.creators ?? { id: { in: [] } })] as const)).then((entries) => Object.fromEntries(entries)),
+    // Creator Connections content links from the uploads, newest first.
+    recentContentLinks(brandIds),
+    // Amazon names in the Creator Connections uploads not linked to a creator yet, brand by brand, with look-alike creators.
+    Promise.all(brands.map(async (brand) => ({ brand, marked: await markedNotOurs(brand.id), ...(await namesToLink(brand.id, withinBrand(view, brand.id)?.influencers ?? { id: { in: [] } })) }))),
   ]);
   const named = brands.length > 1;
   // Brands whose uploads this person may change (the remove action checks this again).
   const removable = new Set<string>(brandsIn(allowed(user)).map((brand) => brand.id));
+  const namesList = toLink.flatMap(({ brand, names }) => names.map((entry) => ({ ...entry, brandName: named ? brand.name : null })));
+  const namesTotal = toLink.reduce((sum, entry) => sum + entry.total, 0);
+  const markedList = toLink.flatMap(({ brand, marked }) => marked.map((amazonCreatorName) => ({ brandId: brand.id, brandName: named ? brand.name : null, amazonCreatorName })));
   const linkCount = perBrand.reduce((sum, row) => sum + row.report.creators.length, 0);
   const exportHref = (brandId: string) => withQuery("/reports/amazon/export", { brand: brandId, period: period.key, from: params.from, to: params.to });
 
@@ -153,12 +162,26 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
         </section>
         <section className="card overflow-hidden lg:col-span-2" aria-labelledby="cc-title">
           <div className="grid gap-x-6 gap-y-4 p-5 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
-            <div>
-              <h2 id="cc-title">Creator Connections (typed from Seller Central)</h2>
-              <p className="mt-1 mb-4 text-sm text-muted-foreground">Seller Central › Creator Connections: type in one creator&apos;s month at a time. Typing the same month and name again replaces it.</p>
-              <ConnectionsMonthForm brands={uploadBrands} />
+            <div className="grid content-start gap-6">
+              <div>
+                <h2 id="cc-title">Creator Connections (from Seller Central)</h2>
+                <h3 className="mt-3 text-sm">Upload a Creator Connections download</h3>
+                <p className="mt-1 mb-3 text-sm text-muted-foreground">
+                  Seller Central › Creator Connections: download the performance report (sales by day) or the content report (creators&apos; links), CSV. If it comes as a .zip, unzip it first. The portal sees which one it is. Uploading the same days again replaces them.
+                </p>
+                <ConnectionsUpload brands={uploadBrands} />
+              </div>
+              <div className="border-t pt-5">
+                <h3 className="text-sm">Or type one month by hand</h3>
+                <p className="mt-1 mb-4 text-sm text-muted-foreground">One creator&apos;s month at a time. Typing the same month and name again replaces it. A month from an uploaded file changes only with a new upload.</p>
+                <ConnectionsMonthForm brands={uploadBrands} />
+              </div>
             </div>
-            <ConnectionsTable rows={connections} named={named} />
+            <div className="grid min-w-0 content-start gap-6">
+              <ConnectionsTable rows={connections} named={named} />
+              <ConnectionsNamesToLink names={namesList} total={namesTotal} marked={markedList} editable={[...removable]} />
+              <ContentLinksList links={contentLinks.rows} total={contentLinks.total} named={named} />
+            </div>
           </div>
         </section>
       </div>
@@ -192,14 +215,18 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
               <li key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-5 py-3 text-sm">
                 <span className="font-bold">{importLabel(entry.kind, entry.level)}</span>
                 <span className="text-muted-foreground">
-                  {brandName(entry.brandId)} · {isoDay(entry.periodStart)} to {isoDay(entry.periodEnd)} · {entry.matched} of {entry.rows} {entry.kind === "attribution_products" ? "products in our list" : "rows matched"}
+                  {entry.kind === "connections_content"
+                    ? `${brandName(entry.brandId)} · ${entry.rows} ${entry.rows === 1 ? "link" : "links"}, ${entry.matched} from linked creators`
+                    : `${brandName(entry.brandId)} · ${isoDay(entry.periodStart)} to ${isoDay(entry.periodEnd)} · ${entry.matched} of ${entry.rows} ${entry.kind === "attribution_products" ? "products in our list" : entry.kind === "connections" ? "rows from linked creators" : "rows matched"}`}
                   {entry.noDataRows ? ` · ${entry.noDataRows} with no data` : ""}
                 </span>
                 <span className="ml-auto text-xs text-muted-foreground">
                   {entry.importedBy.name}, {formatDateTime(entry.createdAt)}
                 </span>
                 {/* An Attribution upload with wrong dates or under the wrong choice can be taken back out (the person confirms). */}
-                {entry.kind !== "business" && removable.has(entry.brandId) ? <RemoveUploadButton importId={entry.id} label={`this ${importLabel(entry.kind, entry.level)} upload (${isoDay(entry.periodStart)} to ${isoDay(entry.periodEnd)})`} /> : null}
+                {entry.kind !== "business" && removable.has(entry.brandId) ? (
+                  <RemoveUploadButton importId={entry.id} label={entry.kind === "connections_content" ? `this ${importLabel(entry.kind, entry.level)} upload (links no other upload has)` : `this ${importLabel(entry.kind, entry.level)} upload (${isoDay(entry.periodStart)} to ${isoDay(entry.periodEnd)})`} />
+                ) : null}
               </li>
             ))}
           </ul>
@@ -212,6 +239,8 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
 /** What a Recent imports line calls the file. */
 function importLabel(kind: string, level: string | null): string {
   if (kind === "business") return "Business Report";
+  if (kind === "connections") return "Creator Connections, performance";
+  if (kind === "connections_content") return "Creator Connections, content links";
   if (kind === "attribution_products") return "Attribution, products in one campaign";
   if (level === "campaign") return "Attribution, campaigns";
   if (level === "adGroup") return "Attribution, ad groups";
@@ -641,7 +670,7 @@ function SalesChart({ title, buckets }: { title: string; buckets: AmazonBrandRep
   );
 }
 
-/** The Creator Connections months typed in, newest first. Each row is one brand's; nothing here is added to the Attribution figures. */
+/** The Creator Connections months, uploaded or typed, newest first. Each row is one brand's; nothing here is added to the Attribution figures. */
 function ConnectionsTable({ rows, named }: { rows: ConnectionsRow[]; named: boolean }) {
   const money = (value: number | null) => (value === null ? <span className="text-muted-foreground">–</span> : formatDollars(value));
   const whole = (value: number | null) => (value === null ? <span className="text-muted-foreground">–</span> : count(value));
@@ -663,7 +692,7 @@ function ConnectionsTable({ rows, named }: { rows: ConnectionsRow[]; named: bool
           </TableHeader>
           <TableBody>
             {rows.length === 0 ? (
-              <EmptyRow colSpan={6}>Nothing typed in yet. Open Creator Connections in Seller Central and add a creator&apos;s month with the form.</EmptyRow>
+              <EmptyRow colSpan={6}>Nothing yet. Upload a Creator Connections download from Seller Central, or type a creator&apos;s month with the form.</EmptyRow>
             ) : (
               rows.map((row) => (
                 <TableRow key={row.id}>
@@ -679,7 +708,7 @@ function ConnectionsTable({ rows, named }: { rows: ConnectionsRow[]; named: bool
                         <span className="font-semibold">{row.amazonCreatorName}</span>
                       )}
                       <div className="text-xs text-muted-foreground">
-                        {row.influencerId ? `On Amazon: ${row.amazonCreatorName}` : "Not matched to a creator"} · {row.enteredBy.name}
+                        {row.influencerId ? `On Amazon: ${row.amazonCreatorName}` : "Not matched to a creator"} · {row.source === "file" ? "from file" : `typed by ${row.enteredBy.name}`}
                       </div>
                     </div>
                   </TableCell>
@@ -693,6 +722,46 @@ function ConnectionsTable({ rows, named }: { rows: ConnectionsRow[]; named: bool
           </TableBody>
         </Table>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The latest content links from the Creator Connections uploads. A link in Amazon's file can point anywhere, so it
+ * is shown as its site and kind, opened in a new tab with no referrer, and never trusted as HTML.
+ */
+function ContentLinksList({ links, total, named }: { links: ContentLinkRow[]; total: number; named: boolean }) {
+  if (total === 0) return null;
+  return (
+    <div className="min-w-0">
+      <p className="label">Content links</p>
+      <p className="mt-1 mb-2 text-xs text-muted-foreground">
+        What creators posted for Creator Connections campaigns, newest first{total > links.length ? ` (latest ${links.length} of ${total})` : ""}. Check a link before trusting it: some point to other sites.
+      </p>
+      <ul className="divide-y rounded-xl border">
+        {links.map((link) => (
+          <li key={link.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-4 py-2.5 text-sm">
+            {link.influencer ? <CreatorName id={link.influencer.id} name={link.influencer.name} className="font-bold text-foreground hover:text-primary-text" /> : <span className="font-semibold">{link.amazonCreatorName}</span>}
+            <span className="text-xs text-muted-foreground">
+              {link.campaignName || "No campaign name"}
+              {named ? ` · ${brandName(link.brandId)}` : ""}
+            </span>
+            <span className="ml-auto flex items-baseline gap-2 text-xs">
+              <span className={cn("rounded-full px-2 py-0.5 font-semibold", link.kind === "other" ? "bg-warning-soft text-warning-text" : "bg-surface-2 text-muted-foreground")}>{CONTENT_KIND_LABEL[link.kind]}</span>
+              <a
+                href={link.url}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                className="link font-semibold"
+                aria-label={`${CONTENT_KIND_LABEL[link.kind]} by ${link.influencer?.name ?? link.amazonCreatorName} on ${link.host} (opens in a new tab)`}
+                title={link.url}
+              >
+                {link.host}
+              </a>
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

@@ -44,7 +44,12 @@ type BrandFixture = {
   assetId: string;
   uploadToken: string;
   linkId: string;
+  ccImportId: string;
+  ccContentImportId: string;
 };
+
+/** The name key the Creator Connections uploads use: no case, spaces or punctuation. */
+const ccKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
 const fixtures: Record<string, BrandFixture> = {};
 
 /** Server Action ids by exported name, from the manifest the build writes. */
@@ -181,7 +186,17 @@ before(async () => {
     // A Creator Connections month typed in for the brand's creator, with sales only this brand has.
     const thisMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
     await db.creatorConnectionsMonth.create({ data: { brandId: brand, campaignCreatorId: creator.id, influencerId: influencer.id, amazonCreatorName: `${brand} amazon storefront`, month: thisMonth, clicks: 50, orders: 4, salesUsd: brand === "ridhi" ? 7771 : 8882, commissionUsd: 77, enteredById: user.id } });
-    fixtures[brand] = { user, campaignId: campaign.id, influencerId: influencer.id, profileId: profile.id, creatorId: creator.id, giftId: gift.id, assetId: asset.id, uploadToken, linkId: link.id };
+    // Creator Connections uploads (made-up rows): a performance and a content upload, one Amazon name linked to the
+    // brand's creator and one not linked yet, each with a content link only this brand has.
+    const ccImport = await db.reportImport.create({ data: { brandId: brand, kind: "connections", fileName: `${brand}-cc.csv`, periodStart: thisMonth, periodEnd: thisMonth, rows: 1, matched: 1, importedById: user.id } });
+    await db.creatorConnectionsDay.create({ data: { brandId: brand, day: thisMonth, campaignName: `${brand} cc campaign`, amazonCreatorName: `${brand} cc name`, creatorKey: ccKey(`${brand} cc name`), asin: "B000TEST01", clicks: 3, orders: 1, salesUsd: 12, commissionUsd: 3, importId: ccImport.id } });
+    const ccContentImport = await db.reportImport.create({ data: { brandId: brand, kind: "connections_content", fileName: `${brand}-cc-content.csv`, periodStart: thisMonth, periodEnd: thisMonth, rows: 2, matched: 1, importedById: user.id } });
+    for (const [name, post] of [[`${brand} cc name`, `${brand}ccpost`], [`${brand} unlinked cc`, `${brand}unlinkedpost`]]) {
+      const content = await db.creatorConnectionsContent.create({ data: { brandId: brand, campaignName: `${brand} cc campaign`, amazonCreatorName: name, creatorKey: ccKey(name), url: `https://www.instagram.com/p/${post}/`, kind: "instagram", importId: ccContentImport.id } });
+      await db.creatorConnectionsContentImport.create({ data: { contentId: content.id, importId: ccContentImport.id } });
+    }
+    await db.creatorConnectionsName.create({ data: { brandId: brand, creatorKey: ccKey(`${brand} cc name`), amazonCreatorName: `${brand} cc name`, influencerId: influencer.id, decidedById: user.id } });
+    fixtures[brand] = { user, campaignId: campaign.id, influencerId: influencer.id, profileId: profile.id, creatorId: creator.id, giftId: gift.id, assetId: asset.id, uploadToken, linkId: link.id, ccImportId: ccImport.id, ccContentImportId: ccContentImport.id };
   }
 
   server = spawn("pnpm", ["exec", "next", "start", "-p", String(APP_PORT), "-H", "127.0.0.1"], { env, shell: true, stdio: "ignore" });
@@ -267,6 +282,12 @@ for (const [mine, theirs] of [
       assert.doesNotMatch(rankingText, new RegExp(`${theirs} creator`), "the ranking file never lists the other brand's creator");
       assert.doesNotMatch(rankingText, /1 Street/, "the ranking file never carries a street address");
     }
+    // Creator Connections uploads: the own brand's content links and names to link show on Amazon sales, the other brand's never do.
+    const amazonConnections = await (await get(cookie, "/reports/amazon")).text();
+    assert.match(amazonConnections, new RegExp(`${mine}ccpost`), "the Amazon page lists the own brand's content link");
+    assert.match(amazonConnections, new RegExp(`${mine} unlinked cc`), "and the own brand's name to link");
+    assert.doesNotMatch(amazonConnections, new RegExp(`${theirs}ccpost|${theirs}unlinkedpost`), "never the other brand's content links");
+    assert.doesNotMatch(amazonConnections, new RegExp(`${theirs} (unlinked cc|cc name|cc campaign)`), "nor the other brand's Amazon names or campaigns");
     // Creator Connections months: the own brand's show on Amazon sales and Performance, the other brand's never do.
     assert.match(await (await get(cookie, "/reports/amazon")).text(), new RegExp(`${mine} amazon storefront`), "the Amazon page lists the own brand's Creator Connections month");
     assert.doesNotMatch(await (await get(cookie, "/reports/amazon")).text(), new RegExp(`${theirs} amazon storefront`), "never the other brand's");
@@ -320,7 +341,7 @@ for (const [mine, theirs] of [
 
     // Forged Server Actions against the other brand's records change nothing.
     const ids = actionIds();
-    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction", "saveConnectionsMonth", "suggestConnectionsMatch", "saveAmazonCreatorDetails", "searchAttributionCreators", "linkAttributionName", "markNotCreator", "uploadAttributionProducts", "removeAttributionUpload", "uploadAttributionReport"]) {
+    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction", "saveConnectionsMonth", "suggestConnectionsMatch", "saveAmazonCreatorDetails", "searchAttributionCreators", "linkAttributionName", "markNotCreator", "uploadAttributionProducts", "removeAttributionUpload", "uploadAttributionReport", "uploadConnectionsFile", "linkConnectionsName", "markConnectionsNotCreator", "searchConnectionsCreators", "getCreatorCard"]) {
       assert.ok(ids.has(name), `action id for ${name} found in the build`);
     }
     const before = {
@@ -395,6 +416,27 @@ for (const [mine, theirs] of [
       assert.doesNotMatch(found, new RegExp(`${theirs} creator`), `the creator search for brand ${brandId} never offers the other brand's creator`);
     }
     // A forged call with the wrong shape must not crash the action or write anything.
+    // Creator Connections uploads: a file for the other brand, linking or marking the other brand's name (or an own name
+    // to the other brand's creator), removing the other brand's uploads, and a creator search under the other brand
+    // are all refused or narrowed to the own brand.
+    const forgedConnections = [["Campaign Name", "Creator Name", "Content Link"], ["forged cc campaign", "forged cc name", "https://www.instagram.com/p/forgedccpost/"]];
+    await callAction(cookie, ids.get("uploadConnectionsFile")!, [{ brandId: theirs, rows: forgedConnections, fileName: "forged-cc.csv" }]);
+    await callAction(cookie, ids.get("linkConnectionsName")!, [{ brandId: theirs, name: `${theirs} unlinked cc`, influencerId: other.influencerId }]);
+    await callAction(cookie, ids.get("linkConnectionsName")!, [{ brandId: mine, name: `${theirs} unlinked cc`, influencerId: me.influencerId }]);
+    await callAction(cookie, ids.get("linkConnectionsName")!, [{ brandId: mine, name: `${mine} unlinked cc`, influencerId: other.influencerId }]);
+    await callAction(cookie, ids.get("markConnectionsNotCreator")!, [{ brandId: theirs, name: `${theirs} unlinked cc`, marked: true }]);
+    await callAction(cookie, ids.get("markConnectionsNotCreator")!, [{ brandId: mine, name: `${theirs} unlinked cc`, marked: true }]);
+    await callAction(cookie, ids.get("removeAttributionUpload")!, [other.ccImportId]);
+    await callAction(cookie, ids.get("removeAttributionUpload")!, [other.ccContentImportId]);
+    for (const brandId of [theirs, mine]) {
+      const found = await (await callAction(cookie, ids.get("searchConnectionsCreators")!, [{ brandId, query: theirs }])).text();
+      assert.doesNotMatch(found, new RegExp(`${theirs} creator`), `the Creator Connections creator search for brand ${brandId} never offers the other brand's creator`);
+    }
+    // The creator card shows the own creator's content links, and never the other brand's.
+    const ownCard = await (await callAction(cookie, ids.get("getCreatorCard")!, [me.influencerId])).text();
+    assert.match(ownCard, new RegExp(`${mine}ccpost`), "the own creator's card lists their Creator Connections content link");
+    assert.doesNotMatch(ownCard, new RegExp(`${theirs}ccpost|${theirs}unlinkedpost`), "never the other brand's");
+    assert.doesNotMatch(await (await callAction(cookie, ids.get("getCreatorCard")!, [other.influencerId])).text(), new RegExp(`${theirs}ccpost`), "the other brand's creator card is not opened");
     await callAction(cookie, ids.get("saveCreatorInsight")!, [other.profileId, 12345]);
     const afterwards = {
       creator: await db.campaignCreator.findUniqueOrThrow({ where: { id: other.creatorId } }),
@@ -420,6 +462,12 @@ for (const [mine, theirs] of [
     assert.equal(afterwards.otherSales, before.otherSales, "nothing imported into the other brand");
     assert.equal(await db.attributionLink.count({ where: { adGroupName: { contains: "campaign name" } } }), 0, "no Attribution name linked by a forged call");
     assert.equal(await db.attributionNotCreator.count(), 0, "no name marked Not a creator by a forged call");
+    assert.equal(await db.reportImport.count({ where: { fileName: "forged-cc.csv" } }), 0, "no Creator Connections file saved for the other brand by a forged call");
+    assert.equal(await db.creatorConnectionsContent.count({ where: { creatorKey: "forgedccname" } }), 0, "nor its links");
+    assert.equal(await db.creatorConnectionsName.count({ where: { OR: [{ notCreator: true }, { creatorKey: { contains: "unlinkedcc" } }] } }), 0, "no Creator Connections name linked or marked by a forged call");
+    for (const id of [other.ccImportId, other.ccContentImportId]) assert.ok(await db.reportImport.findUnique({ where: { id } }), "the other brand's Creator Connections uploads not removed by a forged call");
+    assert.equal(await db.creatorConnectionsDay.count({ where: { importId: other.ccImportId } }), 1, "nor their day rows");
+    assert.equal(await db.creatorConnectionsContent.count({ where: { importId: other.ccContentImportId } }), 2, "nor their content links");
     assert.equal(await db.attributionProductStat.count(), 0, "no Products file saved by a forged call");
     assert.ok(await db.reportImport.findUnique({ where: { id: theirUpload.id } }), "the other brand's upload not removed by a forged call");
     assert.equal(await db.attributionStat.count({ where: { importId: theirUpload.id } }), 1, "nor its figures");
@@ -459,6 +507,12 @@ for (const [mine, theirs] of [
     assert.deepEqual([ownAmazon.amazonTier, ownAmazon.amazonMonthlyGmvUsd?.toNumber(), ownAmazon.amazonGmvAsOf?.toISOString()], ["gold", 2500, "2026-11-02T00:00:00.000Z"]);
     assert.match(await (await get(cookie, `/influencers/${me.influencerId}`)).text(), /As of Nov 2, 2026/, "the creator page shows the as-of date");
     await db.influencer.update({ where: { id: me.influencerId }, data: { amazonTier: null, amazonMonthlyGmvUsd: null, amazonGmvAsOf: null } });
+
+    // Linking the own brand's Creator Connections name to the own creator works, so the refusals above are not passing by accident.
+    await callAction(cookie, ids.get("linkConnectionsName")!, [{ brandId: mine, name: `${mine} unlinked cc`, influencerId: me.influencerId }]);
+    const ccLinked = await db.creatorConnectionsName.findFirstOrThrow({ where: { brandId: mine, creatorKey: ccKey(`${mine} unlinked cc`) } });
+    assert.equal(ccLinked.influencerId, me.influencerId, "the own name is linked to the own creator");
+    await db.creatorConnectionsName.delete({ where: { id: ccLinked.id } });
 
     // Marking and linking the own brand's name works, so the refusals above are not passing by accident.
     await callAction(cookie, ids.get("markNotCreator")!, [{ brandId: theirs, name: `${mine} campaign name`, marked: true }]);

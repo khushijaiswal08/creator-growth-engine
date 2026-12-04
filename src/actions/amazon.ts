@@ -6,6 +6,7 @@ import { campaignWithLinkedAdGroup, importAttribution, importAttributionProducts
 import { adGroupKey, MAX_REPORT_ROWS, parseAttributionUrl, parseDay, type Grid } from "@/lib/amazon-reports";
 import type { CreatorChoice } from "@/lib/attribution-match";
 import { allowed, brandsIn, withinBrand } from "@/lib/brand-scope";
+import { removeConnectionsImport } from "@/lib/creator-connections-import";
 import { brandName, isBrandId, type BrandId } from "@/lib/brands";
 import { db, isUniqueViolation } from "@/lib/db";
 import { unmatchedFromUploads } from "@/lib/report-status";
@@ -355,16 +356,17 @@ export async function uploadAttributionProducts(input: { brandId?: string; rows:
 }
 
 /**
- * Takes one Attribution upload (or Products file) back out, from the Recent imports list: for a file uploaded with
+ * Takes one Attribution upload (or Products file, or Creator Connections file) back out, from the Recent imports list: for a file uploaded with
  * the wrong dates or under the wrong choice. Only an upload of a brand the person may change.
  */
 export async function removeAttributionUpload(importId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const user = await requireUser();
   const id = String(importId ?? "");
-  const upload = await db.reportImport.findFirst({ where: { id, kind: { in: ["attribution", "attribution_products"] }, brandId: { in: brandsIn(allowed(user)).map((brand) => brand.id) } }, select: { brandId: true } });
+  const upload = await db.reportImport.findFirst({ where: { id, kind: { in: ["attribution", "attribution_products", "connections", "connections_content"] }, brandId: { in: brandsIn(allowed(user)).map((brand) => brand.id) } }, select: { brandId: true, kind: true } });
   const brandId = upload && isBrandId(upload.brandId) && withinBrand(allowed(user), upload.brandId) ? upload.brandId : null;
-  if (!brandId) return { ok: false, error: "That upload is not available." };
-  const removed = await removeAttributionImport({ importId: id, brandId, userId: user.id });
+  if (!upload || !brandId) return { ok: false, error: "That upload is not available." };
+  // A Creator Connections upload takes out only its own rows; the months it touched are added up again.
+  const removed = upload.kind.startsWith("connections") ? await removeConnectionsImport({ importId: id, brandId, userId: user.id }) : await removeAttributionImport({ importId: id, brandId, userId: user.id });
   if (!removed) return { ok: false, error: "That upload is not available." };
   revalidatePath("/reports/amazon");
   revalidatePath("/reports/performance");

@@ -4,6 +4,8 @@ import { brandName } from "@/lib/brands";
 import type { BrandScope } from "@/lib/brand-scope";
 import type { MessageTarget } from "@/lib/channels";
 import { type ConnectionsTotals, totalsByBrand } from "@/lib/creator-connections";
+import { contentLinksOf } from "@/lib/creator-connections-data";
+import { CONTENT_KIND_LABEL } from "@/lib/creator-connections-file";
 import { campaignNumbers, contentCount, contentRate, engagementRate, linkSalesByMonth, monthlySeries, rachnaVerdict, reachMultiple, reachPerPost, seriesMonthKeys, type CampaignNumbers, type CreatorStats, type MonthPoint, type Verdict } from "@/lib/creator-card";
 import { db } from "@/lib/db";
 import { DAY_MS, latestDate } from "@/lib/format";
@@ -91,8 +93,10 @@ export type CreatorCard = {
   giftValue: GiftValue;
   /** What the creator's Amazon tracking links brought in, from imported Attribution reports; null when nothing is imported. */
   fromLinks: { clicks: number; detailPageViews: number; addToCarts: number; purchases: number; unitsSold: number; productSales: number } | null;
-  /** Creator Connections months typed in from Seller Central, brand by brand; never added to the sales above. */
+  /** Creator Connections months from Seller Central (uploaded or typed), brand by brand; never added to the sales above. */
   connections: { brandId: string; brandName: string; totals: ConnectionsTotals }[];
+  /** Content links from the uploaded Creator Connections files for the Amazon names linked to this creator, newest first. */
+  connectionLinks: { rows: { id: string; brandName: string; campaignName: string; url: string; host: string; kind: string }[]; total: number };
 };
 
 /** A post's most recent numbers: the latest Metric row. */
@@ -216,11 +220,13 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
   // Campaign by campaign, Amazon Attribution's own count takes over from numbers logged by hand on that
   // campaign's posts, so nothing is counted twice and other campaigns keep their hand-logged numbers.
   const monthKeys = seriesMonthKeys(6, now);
-  const [byCampaign, linkRows, connectionRows] = await Promise.all([
+  const [byCampaign, linkRows, connectionRows, contentLinks] = await Promise.all([
     attributionByCampaignCreator({ ...scope.creators, influencerId: row.id }),
     attributionSalesRows({ ...scope.creators, influencerId: row.id }, new Date(`${monthKeys[0]}-01T00:00:00Z`)),
     // Creator Connections months matched to this creator, inside the brands this scope covers.
     db.creatorConnectionsMonth.findMany({ where: { influencerId: row.id, ...(scope.brandId ? { brandId: scope.brandId } : {}) }, select: { brandId: true, month: true, clicks: true, orders: true, salesUsd: true, commissionUsd: true } }),
+    // Their Creator Connections content links, by the Amazon names linked to them, inside the same brands.
+    contentLinksOf(row.id, scope.brandId, 10),
   ]);
   const measuredTotals = [...byCampaign].filter(([, totals]) => totals.clicks > 0 || totals.purchases > 0 || totals.productSales > 0);
   const measured = new Map(measuredTotals);
@@ -308,5 +314,9 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
     giftValue,
     fromLinks,
     connections: totalsByBrand(connectionRows.map((entry) => ({ ...entry, salesUsd: num(entry.salesUsd), commissionUsd: num(entry.commissionUsd) }))).map((entry) => ({ ...entry, brandName: brandName(entry.brandId) })),
+    connectionLinks: {
+      rows: contentLinks.rows.map((link) => ({ id: link.id, brandName: brandName(link.brandId), campaignName: link.campaignName, url: link.url, host: link.host, kind: CONTENT_KIND_LABEL[link.kind] })),
+      total: contentLinks.total,
+    },
   };
 }

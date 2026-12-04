@@ -1,9 +1,9 @@
 import { BRANDS } from "@/lib/brands";
 
 /**
- * Amazon Creator Connections figures, typed in by hand from Seller Central:
- * one creator's month at a time (clicks, orders, sales and the commission the
- * brand pays). No file importer is built for it.
+ * Amazon Creator Connections figures from Seller Central: one creator's month
+ * at a time (clicks, orders, sales and the commission the brand pays), added
+ * up from an uploaded performance file or typed in by hand.
  *
  * These figures are kept apart from Amazon Attribution everywhere: Amazon
  * counts them its own way, so they are never added to "Sales from creator
@@ -14,9 +14,9 @@ import { BRANDS } from "@/lib/brands";
  */
 
 /** The label every Creator Connections block carries, so nobody adds it to the Attribution figures. */
-export const CONNECTIONS_LABEL = "Creator Connections: typed in from Seller Central, kept apart from link sales";
+export const CONNECTIONS_LABEL = "Creator Connections: from Seller Central (uploaded or typed), kept apart from link sales";
 /** The same in plain words, for the line under the label. */
-export const CONNECTIONS_EXPLAINED = "Typed in by hand from Seller Central. Amazon counts these sales its own way, so they are kept apart from the sales from our Attribution links and never added to them. Commission is what the brand pays the creator: a cost, like the gift value.";
+export const CONNECTIONS_EXPLAINED = "From Seller Central (uploaded or typed). Amazon counts these sales its own way, so they are kept apart from the sales from our Attribution links and never added to them. Commission is what the brand pays the creator: a cost, like the gift value.";
 
 /** "Priya's Home Finds" and "@priyashomefinds" both become "priyashomefinds". */
 export function nameKey(text: string): string {

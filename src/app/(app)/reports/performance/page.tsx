@@ -139,7 +139,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     Promise.all(amazonBrands.map((brand) => moneyFor(period, where, brand.id, now))),
     // Which products earn content and sales, brand by brand.
     Promise.all(amazonBrands.map((brand) => productStatsFor(period, where, brand.id, now))),
-    // Creator Connections, typed in by month: every month the period touches, brand by brand, kept apart from Attribution.
+    // Creator Connections from Seller Central (uploaded or typed), by month: every month the period touches, brand by brand, kept apart from Attribution.
     Promise.all(amazonBrands.map((brand) => connectionsFor(brand.id, connectionMonths, chosen ? { id: chosen.id } : null))),
     // Whether any Attribution file reaches the previous period, so a missing file never reads as a change.
     Promise.all(amazonBrands.map((brand) => attributionCoverage(brand.id, earlier))),
@@ -671,7 +671,7 @@ function MoneyRow({ brandName, money, gap, partial, amazon }: { brandName?: stri
 }
 
 /**
- * One brand's Creator Connections figures, typed in by hand by month, in their own labelled block.
+ * One brand's Creator Connections figures from Seller Central (uploaded or typed), by month, in their own labelled block.
  * Never added to the Attribution sales above; the commission sits beside the gift value as a cost.
  */
 function ConnectionsBlock({ brandName, totals, months, giftUsd, campaignChosen }: { brandName?: string; totals: ConnectionsTotals; months: Date[]; giftUsd: number | null; campaignChosen: boolean }) {
@@ -688,23 +688,23 @@ function ConnectionsBlock({ brandName, totals, months, giftUsd, campaignChosen }
       </div>
       {totals.rows === 0 ? (
         <div className="card p-4 text-sm text-muted-foreground">
-          Nothing typed in for {monthsText}
+          Nothing from Seller Central for {monthsText}
           {campaignChosen ? " for creators in this campaign" : ""}.{" "}
           <Link href="/reports/amazon" className="link">
-            Add a creator&apos;s month on Amazon sales
+            Upload a Creator Connections download or type a month on Amazon sales
           </Link>{" "}
           (the Creator Connections card).
         </div>
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-4">
-            <MoneyTile label="Creator Connections sales" value={money(totals.salesUsd)} note={`${totals.rows === 1 ? "1 creator month" : `${totals.rows} creator months`} typed in · not part of the sales from creator links`} />
+            <MoneyTile label="Creator Connections sales" value={money(totals.salesUsd)} note={`${totals.rows === 1 ? "1 creator month" : `${totals.rows} creator months`} from Seller Central · not part of the sales from creator links`} />
             <MoneyTile label="Orders" value={whole(totals.orders)} note="As Seller Central showed them" />
             <MoneyTile label="Clicks" value={whole(totals.clicks)} note="As Seller Central showed them" />
             <MoneyTile label="Commission (a cost)" value={money(totals.commissionUsd)} note={`Paid to creators on these sales · gift value in this period: ${giftUsd === null ? "–" : formatDollars(giftUsd)}`} />
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            Monthly figures: every month the period touches counts in full ({monthsText}).{missing.length > 0 ? ` Nothing typed in yet for ${missing.join(", ")}.` : ""} {CONNECTIONS_EXPLAINED}
+            Monthly figures: every month the period touches counts in full ({monthsText}).{missing.length > 0 ? ` Nothing from Seller Central yet for ${missing.join(", ")}.` : ""} {CONNECTIONS_EXPLAINED}
             {campaignChosen ? " With a campaign chosen, only months matched to its creators count." : ""}
           </p>
         </>

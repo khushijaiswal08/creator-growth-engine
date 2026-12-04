@@ -249,7 +249,7 @@ function CardBody({ card }: { card: CreatorCard }) {
                 </p>
               </div>
             ) : null}
-            {card.connections.length > 0 ? (
+            {card.connections.length > 0 || card.connectionLinks.total > 0 ? (
               <section aria-label="Creator Connections" className="rounded-2xl border px-4 py-3.5 text-sm">
                 <h3>Creator Connections</h3>
                 <p className="mt-0.5 text-xs font-semibold text-muted-foreground">{CONNECTIONS_LABEL}</p>
@@ -263,12 +263,39 @@ function CardBody({ card }: { card: CreatorCard }) {
                         totals.clicks !== null ? `${formatCount(totals.clicks)} clicks` : null,
                       ]
                         .filter(Boolean)
-                        .join(", ") || "no figures typed in"}
+                        .join(", ") || "no figures yet"}
                       {totals.commissionUsd !== null ? ` · commission ${formatDollars(totals.commissionUsd)} (a cost, like the gift value)` : ""}
                     </li>
                   ))}
                 </ul>
-                <p className="mt-2 text-xs text-muted-foreground">Typed in from Seller Central. Not part of the Sales figure above, which comes from our Attribution links.</p>
+                {card.connectionLinks.total > 0 ? (
+                  <div className="mt-3">
+                    <p className="text-xs font-bold text-foreground">
+                      Content for Creator Connections campaigns{card.connectionLinks.total > card.connectionLinks.rows.length ? ` (latest ${card.connectionLinks.rows.length} of ${card.connectionLinks.total})` : ""}
+                    </p>
+                    <ul className="mt-1 grid gap-1">
+                      {card.connectionLinks.rows.map((link) => (
+                        <li key={link.id} className="min-w-0 text-xs text-muted-foreground">
+                          {/* A link from Amazon's file, which can point anywhere: shown as its site, opened in a new tab with no referrer and no trust. */}
+                          <a
+                            href={link.url}
+                            target="_blank"
+                            rel="noopener noreferrer nofollow"
+                            className="inline-flex items-center gap-1 font-semibold text-foreground hover:text-primary-text"
+                            aria-label={`${link.kind} by ${card.influencer.name} on ${link.host} (opens in a new tab)`}
+                            title={link.url}
+                          >
+                            {link.host}
+                            <ExternalLink className="size-3" strokeWidth={2.4} />
+                          </a>{" "}
+                          · {link.kind} · {link.campaignName || "No campaign name"}
+                          {card.connections.length > 1 || new Set(card.connectionLinks.rows.map((row) => row.brandName)).size > 1 ? ` · ${link.brandName}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                <p className="mt-2 text-xs text-muted-foreground">From Seller Central (uploaded or typed). Not part of the Sales figure above, which comes from our Attribution links.</p>
               </section>
             ) : null}
             <section>

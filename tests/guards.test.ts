@@ -5070,3 +5070,44 @@ test("Screens after the rules went: Gifts approves by item checklist, Settings s
   assert.ok(rachna.includes("<GreetingText greet={bubble.greet} />"), "the word is rebuilt from the clock while shown");
   assert.ok(rachna.includes("greetingPeriod(now, hour)"), "the greeting is remembered per part of the day");
 });
+
+test("Creator Connections uploads: a typed month comes back when its upload is taken out, and a link another upload has stays", async () => {
+  const { importConnectionsFile, removeConnectionsImport } = await import("@/lib/creator-connections-import");
+  const { CONTENT_HEADER, PERFORMANCE_HEADER } = await import("@/lib/creator-connections-file");
+  const { nameKey } = await import("@/lib/creator-connections");
+  const user = await db.user.create({ data: { name: "cc files admin", email: "cc-files@example.com", passwordHash: "x", role: "admin" } });
+  const brandId = "ridhi" as const;
+  const month = new Date(Date.UTC(2026, 9, 1));
+  const monthsOf = async () => (await db.creatorConnectionsMonth.findMany({ where: { brandId, month } })).filter((row) => nameKey(row.amazonCreatorName) === "testcccreator");
+
+  // A month typed in by hand, then a file for the same person and month (spelt another way).
+  await db.creatorConnectionsMonth.create({ data: { brandId, month, amazonCreatorName: "Test CC Creator", clicks: 9, orders: 2, salesUsd: 40, commissionUsd: 4, source: "typed", enteredById: user.id } });
+  const day = (date: string, name: string, spend: string, clicks: string, orders: string, sales: string) => [date, "US", "Active", "USD", "Test CC Campaign", "made-up subtitle", "01-Oct-2026", "31-Dec-2026", "25.0", "500", name, "B000TEST01", spend, clicks, orders, sales];
+  const uploaded = await importConnectionsFile({ brandId, grid: [[...PERFORMANCE_HEADER], day("05-Oct-2026", "Test CC Creator", "2.50", "10", "1", "10.00"), day("06-Oct-2026", "test cc creator", "$-1.00", "5", "2", "20.00")], fileName: "test-cc.csv", userId: user.id });
+  assert.ok(uploaded.ok && uploaded.shape === "performance", "the performance file is saved");
+  const fromFile = await monthsOf();
+  assert.equal(fromFile.length, 1, "the file month stands in for the typed month: never counted twice");
+  assert.deepEqual([fromFile[0].source, fromFile[0].orders, Number(fromFile[0].salesUsd), Number(fromFile[0].commissionUsd)], ["file", 3, 30, 1.5]);
+
+  const performanceImport = await db.reportImport.findFirstOrThrow({ where: { fileName: "test-cc.csv" } });
+  assert.ok(await removeConnectionsImport({ importId: performanceImport.id, brandId, userId: user.id }));
+  const typedAgain = await monthsOf();
+  assert.equal(typedAgain.length, 1, "taking the upload out puts the typed month back");
+  assert.deepEqual([typedAgain[0].source, typedAgain[0].amazonCreatorName, typedAgain[0].clicks, typedAgain[0].orders, Number(typedAgain[0].salesUsd), Number(typedAgain[0].commissionUsd)], ["typed", "Test CC Creator", 9, 2, 40, 4], "with the figures as they were typed");
+  assert.equal(await db.creatorConnectionsDay.count({ where: { importId: performanceImport.id } }), 0);
+
+  // Two content uploads that share a link: taking the older one out keeps the shared link for the newer one.
+  const content = (urls: string[]) => [[...CONTENT_HEADER], ...urls.map((url) => ["Test CC Campaign", "Test CC Creator", url])];
+  const first = await importConnectionsFile({ brandId, grid: content(["https://www.amazon.com/shop/testcc-a", "https://pin.it/testcc-b"]), fileName: "test-cc-content-1.csv", userId: user.id });
+  const second = await importConnectionsFile({ brandId, grid: content(["https://www.amazon.com/shop/testcc-a"]), fileName: "test-cc-content-2.csv", userId: user.id });
+  assert.ok(first.ok && first.shape === "content" && first.added === 2);
+  assert.ok(second.ok && second.shape === "content" && second.added === 0 && second.alreadyHad === 1);
+  const [firstImport, secondImport] = await Promise.all(["test-cc-content-1.csv", "test-cc-content-2.csv"].map((fileName) => db.reportImport.findFirstOrThrow({ where: { fileName } })));
+  assert.ok(await removeConnectionsImport({ importId: firstImport.id, brandId, userId: user.id }));
+  const left = await db.creatorConnectionsContent.findMany({ where: { brandId, creatorKey: "testcccreator" } });
+  assert.deepEqual(left.map((row) => [row.url, row.importId]), [["https://www.amazon.com/shop/testcc-a", secondImport.id]], "the link the newer upload has stays, now as the newer upload's");
+  assert.ok(await removeConnectionsImport({ importId: secondImport.id, brandId, userId: user.id }));
+  assert.equal(await db.creatorConnectionsContent.count({ where: { brandId, creatorKey: "testcccreator" } }), 0, "with no upload left, the link goes");
+  assert.equal(await db.creatorConnectionsContentImport.count({ where: { importId: { in: [firstImport.id, secondImport.id] } } }), 0);
+  await db.creatorConnectionsMonth.deleteMany({ where: { id: typedAgain[0].id } });
+});
