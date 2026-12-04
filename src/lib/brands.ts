@@ -5,10 +5,15 @@
  * otherLabels: other labels sold from the same Amazon account. Their listings
  * are kept in the product list but are not offered to creators unless someone
  * switches them on.
+ * corners: the brand's own smaller labels that are not brands in this portal
+ * yet. My Whimsical Corner is the company's (Ridhi's) and is not launched
+ * (4 Dec 2026): only its Creator Connections campaign (pillow inserts) runs.
+ * Its products are listed on the Cotton Print Club seller account, so its
+ * figures sit under CPC with the corner's name shown beside them.
  */
 export const BRANDS = [
-  { id: "ridhi", name: "Ridhi Block Print", short: "Ridhi", amazonNames: ["ridhi"], otherLabels: ["fabricrush"] },
-  { id: "cotton-print-club", name: "Cotton Print Club", short: "CPC", amazonNames: ["cpc", "cotton print club"], otherLabels: [] },
+  { id: "ridhi", name: "Ridhi Block Print", short: "Ridhi", amazonNames: ["ridhi"], otherLabels: ["fabricrush"], corners: [] },
+  { id: "cotton-print-club", name: "Cotton Print Club", short: "CPC", amazonNames: ["cpc", "cotton print club"], otherLabels: [], corners: ["My Whimsical Corner"] },
 ] as const;
 
 export type BrandId = (typeof BRANDS)[number]["id"];
@@ -47,4 +52,11 @@ export function isOwnLabel(brandId: BrandId, listing: { brandName: string; name:
   const named = brand.amazonNames.some((word) => hasWord(listing.brandName || listing.name, word));
   const other = brand.otherLabels.some((word) => hasWord(listing.brandName, word) || hasWord(listing.name, word));
   return named && !other;
+}
+
+/** The brand's smaller label a Creator Connections campaign name starts with or contains ("My Whimsical Corner Block Print- ..."), if any. */
+export function cornerOf(brandId: string, campaignName: string): string | null {
+  const brand = BRANDS.find((candidate) => candidate.id === brandId);
+  const corners: readonly string[] = brand?.corners ?? [];
+  return corners.find((corner) => hasWord(campaignName, corner)) ?? null;
 }

@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { BRANDS } from "@/lib/brands";
+import { BRANDS, cornerOf } from "@/lib/brands";
 import { connectionsTotals, type ConnectionsTotals, type SuggestedMatch, suggestMatches } from "@/lib/creator-connections";
 import { type ContentKind, linkHost } from "@/lib/creator-connections-file";
 import { decidedNames } from "@/lib/creator-connections-import";
@@ -185,4 +185,32 @@ export async function contentLinksOf(influencerId: string, brandId: string | nul
     db.influencer.findUnique({ where: { id: influencerId }, select: { id: true, name: true } }),
   ]);
   return { rows: rows.map((row) => contentRow(row, influencer)), total };
+}
+
+export type ConnectionsCampaignRow = { brandId: string; campaignName: string; corner: string | null; firstDay: Date | null; lastDay: Date | null; creators: number; clicks: number; orders: number; salesUsd: number; commissionUsd: number };
+
+/** Every Creator Connections campaign in the uploads, brand by brand, with its totals over all the days uploaded. Best-selling first. */
+export async function connectionsCampaigns(brandIds: string[]): Promise<ConnectionsCampaignRow[]> {
+  if (brandIds.length === 0) return [];
+  const where = { brandId: { in: brandIds } };
+  const [sums, creators] = await Promise.all([
+    db.creatorConnectionsDay.groupBy({ by: ["brandId", "campaignName"], where, _sum: { clicks: true, orders: true, salesUsd: true, commissionUsd: true }, _min: { day: true }, _max: { day: true } }),
+    db.creatorConnectionsDay.groupBy({ by: ["brandId", "campaignName", "creatorKey"], where }),
+  ]);
+  const people = new Map<string, number>();
+  for (const row of creators) people.set(`${row.brandId}|${row.campaignName}`, (people.get(`${row.brandId}|${row.campaignName}`) ?? 0) + 1);
+  return sums
+    .map((row) => ({
+      brandId: row.brandId,
+      campaignName: row.campaignName,
+      corner: cornerOf(row.brandId, row.campaignName),
+      firstDay: row._min.day,
+      lastDay: row._max.day,
+      creators: people.get(`${row.brandId}|${row.campaignName}`) ?? 0,
+      clicks: row._sum.clicks ?? 0,
+      orders: row._sum.orders ?? 0,
+      salesUsd: num(row._sum.salesUsd) ?? 0,
+      commissionUsd: num(row._sum.commissionUsd) ?? 0,
+    }))
+    .sort((a, b) => b.salesUsd - a.salesUsd || a.campaignName.localeCompare(b.campaignName));
 }

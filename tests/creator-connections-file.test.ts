@@ -184,3 +184,11 @@ test("Creator Connections file: a file over the row limit is refused whole, neve
   assert.equal(readConnectionsFile(atLimit).ok, true);
   assert.equal(connectionsUploadProblem([[...CONTENT_HEADER], ["x".repeat(3_600_000), "Test Creator A", "https://pin.it/test"]]), TOO_BIG_TO_SEND, "too large for one upload is said before sending");
 });
+
+test("a brand's smaller label is found in a Creator Connections campaign name, only under its own brand", async () => {
+  const { cornerOf } = await import("../src/lib/brands");
+  assert.equal(cornerOf("cotton-print-club", "My Whimsical Corner Block Print- 25% commission - Test product"), "My Whimsical Corner");
+  assert.equal(cornerOf("cotton-print-club", "my whimsical corner test"), "My Whimsical Corner");
+  assert.equal(cornerOf("cotton-print-club", "CPC Block Print- Test product"), null);
+  assert.equal(cornerOf("ridhi", "My Whimsical Corner Test"), null);
+});
