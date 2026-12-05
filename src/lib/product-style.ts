@@ -50,10 +50,22 @@ function isOblong(name: string, size: string): boolean {
   return found !== null && Number(found[1]) !== Number(found[2]);
 }
 
+/**
+ * Digital printed tablecloths. Their Amazon names say "Printed" without "block" (e.g. "CPC Printed Rectangle
+ * Tablecloth 100% Cotton ... 60x90 Inch"), while every block-printed one says "Block Print(ed)" or "Hand Print".
+ * "Cotton Print Club" (the brand name) is not "printed".
+ */
+function isDigitalPrint(name: string): boolean {
+  const plain = name.replace(/[\u2010-\u2015]/g, "-");
+  if (/\bdigital/i.test(plain)) return true;
+  // "block" anywhere (Block Print, Woodblock, Blockprint) means block printed.
+  return /\bprinted\b/i.test(plain) && !/block|\bhand[\s-]*print|\bscreen[\s-]*print/i.test(plain);
+}
+
 function tableclothStyle(name: string, size: string): string {
   if (/\bmarble/i.test(name)) return "Marble";
-  if (/\bdigital/i.test(name)) return "Digital";
   if (/\bmah[\s-]?jongg?\b/i.test(name)) return "Mahjong";
+  if (isDigitalPrint(name)) return "Digital";
   // Any shape: the size step shows it.
   if (RUFFLE.test(name)) return "Ruffle";
   if (isRound(name, size)) return "Round";

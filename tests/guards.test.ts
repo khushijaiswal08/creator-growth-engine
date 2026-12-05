@@ -4814,6 +4814,15 @@ test("Website menu groups: tablecloths are Rectangle & Square, Round, Ruffle, Ma
   assert.equal(t("CPC Hand Block Print Cotton Test Mist Marble Print Table Cloth 60x90 Inch"), "Marble", "marble was shown as Classic");
   assert.equal(t("CPC Test Mist Marble Print Round Ruffle Tablecloth 90 Inch"), "Marble", "marble comes before ruffle and shape");
   assert.equal(t("Ridhi Test Fern Digital Print Cotton Rectangle Tablecloth 60x120 Inch"), "Digital");
+  assert.equal(t("CPC Printed Rectangle Tablecloth 100% Cotton Test Fern Paisley, 90x60 Inch"), "Digital", "digital prints are named Printed without block");
+  assert.equal(t("CPC Printed Square Tablecloth 100% Cotton Test Fern Paisley, 54x54 Inch"), "Digital");
+  assert.equal(t("Test Coral Block Printed Cotton 60x90 Inch Tablecloth with 6 Napkins"), "Rectangle & Square", "block printed is not digital");
+  assert.equal(t("CPC Round Tablecloth- Cotton Indian Block Print Tablecloth -Handmade Printed Washable Cotton 72 Inch Round"), "Round", "block print anywhere in the name wins over printed");
+  assert.equal(t("Test Coral Hand Printed Cotton Rectangle Tablecloth 60x90 Inch"), "Rectangle & Square", "hand printed is not digital");
+  assert.equal(t("Cotton Print Club-100% Pure Cotton Tablecloth Table Cover"), "Rectangle & Square", "the brand name is not printed");
+  assert.equal(t("Test Woodblock Printed Cotton Tablecloth 60x90 Inch"), "Rectangle & Square", "woodblock is block printed");
+  assert.equal(t("Test Hand\u2013Printed Cotton Tablecloth 60x90 Inch"), "Rectangle & Square", "an en dash still means hand printed");
+  assert.equal(t("CPC Printed Mahjong Tablecloth 100% Cotton Test Lilac, 36x36 Inch"), "Mahjong", "mahjong covers stay with mahjong");
   assert.equal(t("CPC Test Lilac Block Print Mahjong Tablecloth 36x36 Inch Square"), "Mahjong");
   assert.equal(t("CPC Test Lilac Mah Jong Table Cover Ruffle 36x36"), "Mahjong", "mahjong before ruffle, either spelling");
   assert.equal(t("Ridhi Test Coral Ruffled Round Tablecloth 70 Inch"), "Ruffle", "ruffle before round");
