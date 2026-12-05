@@ -48,7 +48,7 @@ export async function recordSelection(token: string, productId: string, raw: Sel
     ? await db.campaignCreator.findUnique({
         where: { selectionToken: token },
         include: {
-          campaign: { select: { id: true, name: true, brandId: true, giftArticles: true, status: true } },
+          campaign: { select: { id: true, name: true, brandId: true, giftArticles: true, featuredProductIds: true, status: true } },
           influencer: { select: { id: true, archived: true, email: true, profiles: { select: { platform: true, handle: true } } } },
           giftOrders: { where: { status: { not: "cancelled" } }, select: { id: true } },
         },
@@ -115,7 +115,8 @@ type ChoosingCreator = {
   collaborationType: CollaborationType | null;
   approvedFee: number | null;
   selectionSentAt: Date | null;
-  campaign: { id: string; brandId: string; giftArticles: string[] };
+  // featuredProductIds only on the creator's own link, so it offers and accepts exactly the campaign's products.
+  campaign: { id: string; brandId: string; giftArticles: string[]; featuredProductIds?: string[] };
 };
 
 /**

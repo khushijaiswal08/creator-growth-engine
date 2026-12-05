@@ -9,44 +9,21 @@
  */
 import { PrismaClient } from "@prisma/client";
 import { runAutomations } from "../src/lib/automation";
+import { DEFAULT_TEMPLATES } from "../src/lib/default-templates";
 
 const db = new PrismaClient();
 
-const TEMPLATES = [
-  {
-    name: "Product selection link",
-    purpose: "selection" as const,
-    body: `Hi {name},
-
-So glad you'd like to work with {brand}! Please choose the piece you'd love and tell us where to send it here:
-
-{selection_link}
-
-It takes about a minute, and the link is just for you.
-
-{sender}`,
-  },
-  {
-    name: "Content reminder",
-    purpose: "reminder" as const,
-    body: `Hi {name},
-
-I hope your {brand} piece arrived safely and you're enjoying it. We'd love to see it in your space whenever you have a moment to share. If you post, please tag us and mention that it was gifted.
-
-Let me know if you need anything from us.
-
-{sender}`,
-  },
-];
+const TEMPLATES = DEFAULT_TEMPLATES.filter((template) => template.name === "Product selection link" || template.name === "Content reminder");
 
 async function main() {
   for (const template of TEMPLATES) {
-    const existing = await db.template.findUnique({ where: { name: template.name } });
+    // General templates only (campaignId null): a campaign may have its own message under the same name.
+    const existing = await db.template.findFirst({ where: { name: template.name, campaignId: null } });
     if (!existing) await db.template.create({ data: template });
     console.log(`${existing ? "kept" : "added"} template "${template.name}"`);
   }
 
-  const first = await db.template.findUnique({ where: { name: "First touch" } });
+  const first = await db.template.findFirst({ where: { name: "First touch", campaignId: null } });
   if (first?.body.includes("from Ridhi Block Print.")) {
     await db.template.update({ where: { id: first.id }, data: { body: first.body.replace("from Ridhi Block Print.", "from {brand}.") } });
     console.log('"First touch" now uses {brand}');

@@ -5317,3 +5317,45 @@ test("Creator Connections uploads: a typed month comes back when its upload is t
   assert.equal(await db.creatorConnectionsContentImport.count({ where: { importId: { in: [firstImport.id, secondImport.id] } } }), 0);
   await db.creatorConnectionsMonth.deleteMany({ where: { id: typedAgain[0].id } });
 });
+
+test("campaign messages: a campaign may reuse a general name, general names stay unique, the selection link offers only featured products, and the actions stay inside the brand", async () => {
+  const { recordSelection } = await import("@/lib/selection-flow");
+  const { campaign } = await makeUserAndCampaign("campaign-messages", ["christmas"]);
+  const other = await db.campaign.create({ data: { name: "campaign-messages-other", brandId: "test", brief: "Other.", nicheKeywords: [], negativeKeywords: [] } });
+
+  // General names stay unique (a partial index; a violation is not provoked here because the in-memory test server
+  // drops the connection on one); campaigns reuse a general name, each name once per campaign.
+  const indexes = await db.$queryRaw<{ indexname: string; indexdef: string }[]>`SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'Template'`;
+  assert.match(indexes.find((row) => row.indexname === "Template_general_name_key")?.indexdef ?? "", /UNIQUE INDEX .*\(name\) WHERE \("campaignId" IS NULL\)/);
+  assert.match(indexes.find((row) => row.indexname === "Template_campaignId_name_key")?.indexdef ?? "", /UNIQUE INDEX .*\("campaignId", name\)/);
+  assert.ok(!indexes.some((row) => row.indexname === "Template_name_key"), "the global unique name is gone");
+  const general = await db.template.create({ data: { name: "CM First touch", purpose: "first", body: "Hi {name}, general." } });
+  const version = await db.template.create({ data: { name: "CM First touch", purpose: "first", body: "Hi {name}, Christmas.\n{campaign_products}", campaignId: campaign.id, replacesId: general.id } });
+  await db.template.create({ data: { name: "CM First touch", purpose: "first", body: "Hi {name}, other campaign.", campaignId: other.id, replacesId: general.id } });
+  assert.equal((await db.template.findMany({ where: { campaignId: campaign.id, archived: false } })).map((t) => t.id).join(), version.id, "only this campaign's own");
+
+  // The selection link: only featured products are offered and accepted.
+  const amazonUrl = "https://www.amazon.com/dp/B0CMTEST01";
+  const featured = await db.product.create({ data: { brandId: "test", sku: "CM-FEAT", asin: "B0CMTEST01", title: "Tree Skirt", color: "Red", stock: 4, amazonUrl } });
+  const plain = await db.product.create({ data: { brandId: "test", sku: "CM-PLAIN", asin: "B0CMTEST02", title: "Napkins", color: "Sage", stock: 4, amazonUrl } });
+  await db.campaign.update({ where: { id: campaign.id }, data: { featuredProductIds: [featured.id] } });
+  await makeCreatorWithLink(campaign.id, "cm_link", "cm-token-aaaaaaaaaaaaaaaaaaaaaa");
+  const refused = await recordSelection("cm-token-aaaaaaaaaaaaaaaaaaaaaa", plain.id, usAddress(), "cm@example.com");
+  assert.equal(refused.ok, false, "a product the campaign does not feature is refused");
+  const chosen = await recordSelection("cm-token-aaaaaaaaaaaaaaaaaaaaaa", featured.id, usAddress(), "cm@example.com");
+  assert.equal(chosen.ok, true);
+
+  // Every campaign-messages action finds the campaign through the person's brand scope; the Message window reads
+  // templates of the creator's own campaign only, and a logged template must be general or that campaign's.
+  const actions = readFileSync("src/actions/campaign-messages.ts", "utf8");
+  assert.ok(actions.includes("allowed(user).campaigns"), "brand scope");
+  for (const name of ["addFeaturedProducts", "removeFeaturedProduct", "moveFeaturedProduct", "writeCampaignVersion", "setCampaignTemplateArchived", "saveCampaignTemplate"]) {
+    const fn = actions.slice(actions.indexOf(`export async function ${name}`));
+    assert.ok(fn.indexOf("campaignInScope(") > 0 && fn.indexOf("campaignInScope(") < fn.indexOf("db."), `${name} checks the campaign first`);
+  }
+  const messages = readFileSync("src/actions/messages.ts", "utf8");
+  assert.ok(messages.includes("where: { campaignId: campaign.id, archived: false }"), "campaign templates of the creator's campaign only");
+  assert.ok(messages.includes("OR: [{ campaignId: null }, { campaignId: creator.campaignId }]"), "a logged template is general or the creator's campaign's");
+  const admin = readFileSync("src/actions/admin.ts", "utf8");
+  assert.ok(admin.includes("where: { id, campaignId: null }"), "the admin page never edits a campaign copy");
+});

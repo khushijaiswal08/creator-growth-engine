@@ -7,7 +7,6 @@ import { DropboxButton, OpenedBeacon } from "./dropbox-button";
 import { storageMode } from "@/lib/content-storage";
 import { describeProduct } from "@/lib/product-list";
 import { callerIp, hitRateLimit, isRateLimited, RATE_LIMITS, recordHit } from "@/lib/rate-limit";
-import { firstName } from "@/lib/template";
 import { PostLinkForm } from "./post-link-form";
 import { UploadForm } from "./upload-form";
 
@@ -71,7 +70,7 @@ export default async function UploadPage({ params }: { params: Promise<{ token: 
     <Shell brand={brand}>
       <OpenedBeacon token={token} />
       <header>
-        <h1 className="text-[28px] leading-tight">Hi {firstName(creator.influencer.name)}, send us your content</h1>
+        <h1 className="text-[28px] leading-tight">Send us your content</h1>
         <p className="mt-2 text-muted-foreground">Two quick parts{productLabel ? ` for your ${productLabel}` : ""}. You can come back to this link to send more.</p>
       </header>
 

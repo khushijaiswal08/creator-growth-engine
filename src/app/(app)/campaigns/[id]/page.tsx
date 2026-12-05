@@ -10,6 +10,7 @@ import { Avatar } from "@/components/avatar";
 import { BoardFilter, type BoardFilters } from "@/components/board-filter";
 import { DiscoveryPanel } from "@/components/discovery-panel";
 import { AutomationSettingsForm, CampaignBriefForm } from "@/components/journey-forms";
+import { CampaignTemplateForm, FeaturedProductsForm } from "@/components/campaign-messages-forms";
 import { MessageButton, MessageComposer } from "@/components/message-button";
 import { EmptyRow } from "@/components/panel";
 import { PipelineBoard, type BoardCard } from "@/components/pipeline-board";
@@ -32,7 +33,10 @@ import { suggestedTemplate } from "@/lib/next-action";
 import { CLOSED_STATUSES, LANES } from "@/lib/pipeline";
 import { OFFER_STATUS_WHERE } from "@/lib/product-list";
 import { PLATFORMS } from "@/lib/profile-url";
-import { kindLabels } from "@/lib/product-kind";
+import { kindLabel, kindLabels } from "@/lib/product-kind";
+import { moveFeaturedProduct, removeFeaturedProduct, setCampaignTemplateArchived, writeCampaignVersion } from "@/actions/campaign-messages";
+import { inSavedOrder, MAX_FEATURED } from "@/lib/campaign-messages";
+import { PURPOSE_LABELS, TEMPLATE_VAR_HELP, TEMPLATE_VARS } from "@/lib/template";
 import { unscoredWhere } from "@/lib/scoring";
 import { requireUser } from "@/lib/session";
 import { CREATOR_STATUS_LABELS, CREATOR_STATUSES, parseCreatorStatus, sendBlockedReason } from "@/lib/status";
@@ -41,7 +45,7 @@ import { loadSuppressions } from "@/lib/suppression";
 export const metadata: Metadata = { title: "Campaign" };
 
 const PAGE_SIZE = 100;
-const VIEWS = ["board", "list", "discovery", "settings"] as const;
+const VIEWS = ["board", "list", "messages", "discovery", "settings"] as const;
 type View = (typeof VIEWS)[number];
 
 // Discovery calls outside APIs from a Server Action on this page.
@@ -84,7 +88,7 @@ export default async function CampaignPage({ params, searchParams }: { params: P
   const [campaign, counts, templates, owners, board, list] = await Promise.all([
     db.campaign.findFirst({ where: { id, ...allowed(user).campaigns } }),
     db.campaignCreator.groupBy({ by: ["status"], where: { campaignId: id }, _count: { _all: true } }),
-    db.template.findMany({ where: { archived: false }, orderBy: { name: "asc" }, select: { id: true, name: true, purpose: true, body: true } }),
+    db.template.findMany({ where: { archived: false, campaignId: null }, orderBy: { name: "asc" }, select: { id: true, name: true, purpose: true, body: true } }),
     db.user.findMany({ where: { isSystem: false, ownedCreators: { some: { campaignId: id } } }, orderBy: { name: "asc" }, select: { id: true, name: true } }),
     view === "board" ? loadBoard(base, influencerWhere, now) : null,
     view === "list" ? loadList(base, filter, page) : null,
@@ -184,6 +188,9 @@ export default async function CampaignPage({ params, searchParams }: { params: P
         <Link href={`/campaigns/${campaign.id}/review`} className="tab">
           Review queue <span className={cn("count-pill", toReview > 0 && "bg-warning-soft text-warning-text")}>{toReview}</span>
         </Link>
+        <Link href={tabHref("messages")} className="tab" aria-current={view === "messages" ? "true" : undefined}>
+          Messages
+        </Link>
         {isAdmin ? (
           <Link href={tabHref("discovery")} className="tab" aria-current={view === "discovery" ? "true" : undefined}>
             Discovery
@@ -233,6 +240,7 @@ export default async function CampaignPage({ params, searchParams }: { params: P
 
       {board ? <BoardView campaignId={id} data={board} keep={keep} templates={templates} senderName={user.name} now={now} /> : null}
       {list ? <ListView campaignId={id} data={list} keep={keep} filter={filter} page={page} countByStatus={countByStatus} total={total} templates={templates} senderName={user.name} now={now} /> : null}
+      {view === "messages" ? <MessagesView campaign={campaign} /> : null}
       {view === "discovery" && isAdmin ? <DiscoveryView campaign={campaign} /> : null}
       {view === "settings" && isAdmin ? <SettingsView campaign={campaign} creators={total} /> : null}
     </>
@@ -506,6 +514,198 @@ async function ListView({
         </div>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * A campaign's own products and messages (5 Dec 2026, Yahika: "Christmas 2026" sends Christmas pieces with
+ * Christmas wording). Anyone on the campaign's brand may change them, like the campaign's timers.
+ */
+async function MessagesView({ campaign }: { campaign: { id: string; name: string; brandId: string; featuredProductIds: string[] } }) {
+  const [found, offered, general, own, settings] = await Promise.all([
+    campaign.featuredProductIds.length > 0
+      ? db.product.findMany({
+          where: { id: { in: campaign.featuredProductIds }, brandId: campaign.brandId },
+          select: { id: true, asin: true, title: true, color: true, size: true, stock: true, imageUrl: true, archived: true, giftable: true },
+        })
+      : [],
+    // The same rule the selection link uses (giftableProductsWhere), so the page says exactly what creators will see.
+    campaign.featuredProductIds.length > 0
+      ? db.product.findMany({ where: { AND: [OFFER_STATUS_WHERE.offered, { brandId: campaign.brandId }, { id: { in: campaign.featuredProductIds } }] }, select: { id: true } })
+      : [],
+    db.template.findMany({ where: { campaignId: null, archived: false }, orderBy: { name: "asc" }, select: { id: true, name: true, purpose: true, body: true } }),
+    db.template.findMany({ where: { campaignId: campaign.id }, orderBy: { name: "asc" }, select: { id: true, name: true, purpose: true, body: true, archived: true, replacesId: true } }),
+    db.brandSettings.findUnique({ where: { brandId: campaign.brandId }, select: { amazonStoreUrl: true } }),
+  ]);
+  const products = inSavedOrder(campaign.featuredProductIds, found);
+  const versionOf = new Map(own.filter((t) => t.replacesId && !t.archived).map((t) => [t.replacesId!, t]));
+  // Campaign-only messages, and versions whose general template was archived since (still editable here).
+  const extras = own.filter((t) => !t.replacesId || !general.some((g) => g.id === t.replacesId));
+  const usesStore = own.some((t) => !t.archived && t.body.includes("{store_link}"));
+  const offeredIds = new Set(offered.map((p) => p.id));
+  const hidden = (product: (typeof products)[number]) => !offeredIds.has(product.id);
+  const stockText = (product: (typeof products)[number]) =>
+    product.archived
+      ? "Not live on Amazon"
+      : !product.giftable
+        ? "Switched off for creators"
+        : product.stock === 0
+          ? "Out of stock"
+          : hidden(product)
+            ? "No link or photo, so it is not on the selection link"
+            : product.stock === null
+              ? "Stock not known"
+              : `${product.stock} in stock`;
+
+  return (
+    <div className="grid gap-5">
+      <section className="card overflow-hidden">
+        <div className="border-b px-4 py-3">
+          <h2>Products for this campaign</h2>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            {"{campaign_products}"} lists these in messages, in this order, and the selection link offers only these. With none, the selection link offers every product as before.
+          </p>
+        </div>
+        {products.length > 0 ? (
+          <ul className="divide-y">
+            {products.map((product, index) => (
+              <li key={product.id} className="flex items-center gap-3 px-4 py-2.5">
+                {product.imageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- small Amazon photos, as on the Products page
+                  <img src={product.imageUrl} alt="" className="size-11 shrink-0 rounded-lg border object-cover" />
+                ) : (
+                  <span aria-hidden className="size-11 shrink-0 rounded-lg border bg-muted" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold">{[product.color, kindLabel(product.title), product.size].filter(Boolean).join(" · ")}</p>
+                  <p className={cn("text-xs", hidden(product) ? "text-destructive" : "text-muted-foreground")}>
+                    {stockText(product)}
+                    {product.asin ? ` · ${product.asin}` : " · no ASIN, so it is left out of messages"}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <form action={moveFeaturedProduct.bind(null, campaign.id, product.id, "up")}>
+                    <Button type="submit" size="xs" variant="ghost" disabled={index === 0} aria-label="Move up">
+                      ↑
+                    </Button>
+                  </form>
+                  <form action={moveFeaturedProduct.bind(null, campaign.id, product.id, "down")}>
+                    <Button type="submit" size="xs" variant="ghost" disabled={index === products.length - 1} aria-label="Move down">
+                      ↓
+                    </Button>
+                  </form>
+                  <form action={removeFeaturedProduct.bind(null, campaign.id, product.id)}>
+                    <Button type="submit" size="xs" variant="outline">
+                      Remove
+                    </Button>
+                  </form>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {products.length > 0 && offeredIds.size === 0 ? (
+          <p role="alert" className="border-t px-4 py-2.5 text-sm text-destructive">
+            None of these can be chosen right now, so the selection link shows nothing. Add an in-stock product, or remove them all to offer every product again.
+          </p>
+        ) : null}
+        <div className="border-t p-4">
+          <FeaturedProductsForm campaignId={campaign.id} full={products.length >= MAX_FEATURED} />
+        </div>
+      </section>
+
+      <section className="card overflow-hidden">
+        <div className="border-b px-4 py-3">
+          <h2>Messages for this campaign</h2>
+          <p className="mt-0.5 text-sm text-muted-foreground">In this campaign the Message window uses these versions; messages without one use the general text.</p>
+        </div>
+        <ul className="divide-y">
+          {general.map((template) => {
+            const version = versionOf.get(template.id);
+            return (
+              <li key={template.id} className="px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold">{template.name}</span>
+                  <span className="text-xs text-muted-foreground">{PURPOSE_LABELS[template.purpose]}</span>
+                  <span className={cn("text-xs font-semibold", version ? "text-primary" : "text-muted-foreground")}>{version ? `${campaign.name} version` : "General text"}</span>
+                  <div className="ml-auto">
+                    {version ? (
+                      <form action={setCampaignTemplateArchived.bind(null, campaign.id, version.id, true)}>
+                        <Button type="submit" size="xs" variant="outline">
+                          Use the general message again
+                        </Button>
+                      </form>
+                    ) : (
+                      <form action={writeCampaignVersion.bind(null, campaign.id, template.id)}>
+                        <Button type="submit" size="xs" variant="soft">
+                          Write a {campaign.name} version
+                        </Button>
+                      </form>
+                    )}
+                  </div>
+                </div>
+                {version ? (
+                  // Open while it still has the general text, so a version just written shows the text to change.
+                  <details className="mt-1" open={version.body === template.body}>
+                    <summary className="link cursor-pointer text-sm">Edit the {campaign.name} version</summary>
+                    <CampaignTemplateForm campaignId={campaign.id} template={version} />
+                  </details>
+                ) : null}
+              </li>
+            );
+          })}
+          {extras.map((template) => (
+            <li key={template.id} className="px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={cn("text-sm font-semibold", template.archived && "text-muted-foreground line-through")}>{template.name}</span>
+                <span className="text-xs text-muted-foreground">{PURPOSE_LABELS[template.purpose]}</span>
+                <span className="text-xs font-semibold text-primary">
+                  {template.replacesId ? `${campaign.name} version (general message no longer used)` : `Only in ${campaign.name}`}
+                </span>
+                <div className="ml-auto">
+                  <form action={setCampaignTemplateArchived.bind(null, campaign.id, template.id, !template.archived)}>
+                    <Button type="submit" size="xs" variant="outline">
+                      {template.archived ? "Use again" : "Stop using"}
+                    </Button>
+                  </form>
+                </div>
+              </div>
+              {template.archived ? null : (
+                <details className="mt-1">
+                  <summary className="link cursor-pointer text-sm">Edit</summary>
+                  <CampaignTemplateForm campaignId={campaign.id} template={template} />
+                </details>
+              )}
+            </li>
+          ))}
+        </ul>
+        <details className="border-t px-4 py-3">
+          <summary className="link cursor-pointer text-sm font-semibold">Add a message only for this campaign</summary>
+          <CampaignTemplateForm campaignId={campaign.id} />
+        </details>
+        <div className="border-t px-4 py-3">
+          <p className="mb-1.5 text-xs font-semibold text-muted-foreground">Placeholders</p>
+          <dl className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-[max-content_minmax(0,1fr)]">
+            {/* No {name} or {sender}: messages open without a greeting and speak as the brand (Khushi, 5 Dec 2026). */}
+            {TEMPLATE_VARS.filter((name) => name !== "name" && name !== "sender").map((name) => (
+              <div key={name} className="contents">
+                <dt className="font-mono">{`{${name}}`}</dt>
+                <dd className="text-muted-foreground">{TEMPLATE_VAR_HELP[name]}</dd>
+              </div>
+            ))}
+          </dl>
+          {usesStore && !settings?.amazonStoreUrl ? (
+            <p className="mt-2 text-xs text-destructive">
+              A message here uses {"{store_link}"}, but this brand has no Amazon store page yet. Add it in{" "}
+              <Link href="/settings" className="link">
+                Settings
+              </Link>
+              .
+            </p>
+          ) : null}
+        </div>
+      </section>
+    </div>
   );
 }
 

@@ -189,7 +189,8 @@ export default async function InfluencerPage({
       select: { id: true, name: true },
     }),
     db.template.findMany({
-      where: { archived: false },
+      // General templates; each campaign's own come with the Message window's check, for that creator's campaign only.
+      where: { archived: false, campaignId: null },
       orderBy: { name: "asc" },
       select: { id: true, name: true, purpose: true, body: true },
     }),

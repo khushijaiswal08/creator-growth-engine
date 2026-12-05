@@ -1,7 +1,7 @@
 "use client";
 
 import type { CreatorStatus, TemplatePurpose } from "@prisma/client";
-import { createContext, useContext, useEffect, useRef, useState, useTransition } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { checkMessageAllowed, logOutboundMessage, productsForMessage, type MessageAllowed, type MessageProduct } from "@/actions/messages";
 import { NativeSelect } from "@/components/native-select";
 import { Button } from "@/components/ui/button";
@@ -16,12 +16,14 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { mergeTemplates } from "@/lib/campaign-messages";
 import { AMAZON_CONSOLE_URL, defaultDestination, destinationsFor, mailtoFor, pickTemplate, type Destination, type MessageTarget } from "@/lib/channels";
 import { messageUrl } from "@/lib/profile-url";
 import { PRE_CONTACT_STATUSES } from "@/lib/status";
 import { fillTemplate, firstName, remainingPlaceholders } from "@/lib/template";
 
-type MessageTemplate = { id: string; name: string; purpose: TemplatePurpose; body: string };
+/** campaignId is set on a campaign's own message (it comes with the server check); pages pass general templates only. */
+type MessageTemplate = { id: string; name: string; purpose: TemplatePurpose; body: string; campaignId?: string | null; replacesId?: string | null };
 
 const OpenComposer = createContext<((target: MessageTarget) => void) | null>(null);
 
@@ -33,6 +35,12 @@ export function useOpenComposer(): ((target: MessageTarget) => void) | null {
 const PRODUCT_KEY = "cge:last-product";
 /** The Product type dropdown's last choice: type the product in your own words. */
 const OTHER_PRODUCT = "__other__";
+
+// Where the fix is when these stay empty: the team would not guess it from the placeholder alone.
+const UNFILLED_HINTS: Record<string, string> = {
+  campaign_products: "Add in-stock products on this campaign's Messages tab.",
+  store_link: "Add the brand's Amazon store page in Settings.",
+};
 
 function readLastProduct(): string {
   try {
@@ -189,7 +197,18 @@ function ComposerDialog({
   const [destinationKey, setDestinationKey] = useState<string | null>(null);
   const destination = destinations.find((item) => item.key === destinationKey) ?? defaultDestination(destinations, target.status);
 
-  const [templateId, setTemplateId] = useState(() => pickTemplate(templates, preferred, destination?.channel ?? "dm")?.id ?? "");
+  // The general templates until the check returns this creator's campaign messages; then the campaign's own versions
+  // replace the general ones they stand in for, and another campaign's never appear (mergeTemplates).
+  const choices = useMemo(
+    () => (allowed?.ok ? mergeTemplates(templates, allowed.campaignTemplates, allowed.campaign.id) : mergeTemplates(templates, [], null)),
+    [allowed, templates],
+  );
+  // What the person picked by hand; until then (and after a channel change) the best fit is picked, so the campaign
+  // version takes over once it has loaded.
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const templateId = pickedId && choices.some((t) => t.id === pickedId) ? pickedId : (pickTemplate(choices, preferred, destination?.channel ?? "dm")?.id ?? "");
+  const campaignChoices = choices.filter((t) => t.campaignId);
+  const generalChoices = choices.filter((t) => !t.campaignId);
   const [chosenType, setChosenType] = useState<string | null>(null);
   const productTypes = allowed?.ok ? allowed.productTypes : [];
   const productType = chosenType ?? (lastType === OTHER_PRODUCT || productTypes.includes(lastType) ? lastType : "");
@@ -210,7 +229,7 @@ function ComposerDialog({
   // The product dropdowns only when the template names a product ({product}) and the creator has not chosen one yet:
   // the selection link and a first message need none, and reminders name the product the creator chose (30 Nov 2026).
   const giftProduct = allowed?.ok ? allowed.giftProduct : null;
-  const needsProduct = Boolean(templates.find((t) => t.id === templateId)?.body.includes("{product}"));
+  const needsProduct = Boolean(choices.find((t) => t.id === templateId)?.body.includes("{product}"));
   const askProduct = needsProduct && !giftProduct;
   const product = giftProduct
     ? giftProduct
@@ -221,7 +240,7 @@ function ComposerDialog({
   const [pending, startTransition] = useTransition();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const template = templates.find((t) => t.id === templateId);
+  const template = choices.find((t) => t.id === templateId);
 
   const body =
     edited ??
@@ -236,6 +255,8 @@ function ComposerDialog({
           selection_link: allowed?.ok ? allowed.selectionUrl : "",
           upload_link: allowed?.ok ? (allowed.uploadUrl ?? "") : "",
           amazon_link: allowed?.ok ? (allowed.amazonUrl ?? "") : "",
+          campaign_products: allowed?.ok ? allowed.campaignProducts : "",
+          store_link: allowed?.ok ? allowed.storeUrl : "",
         })
       : "");
   const unfilled = remainingPlaceholders(body);
@@ -244,8 +265,8 @@ function ComposerDialog({
 
   function chooseDestination(key: string) {
     setDestinationKey(key);
-    const next = destinations.find((item) => item.key === key);
-    setTemplateId(pickTemplate(templates, preferred, next?.channel ?? "dm")?.id ?? "");
+    // The new channel's best fit is picked again (an email gets the "Email: ..." version, Amazon its own).
+    setPickedId(null);
     setEdited(null);
   }
 
@@ -387,17 +408,40 @@ function ComposerDialog({
           <NativeSelect
             id="msg-template"
             value={templateId}
+            // Locked until the check returns, so a pick or an edit never lands on the general text the campaign's replaces.
+            disabled={!allowed}
             onChange={(event) => {
-              setTemplateId(event.target.value);
+              setPickedId(event.target.value);
               setEdited(null);
             }}
           >
-            {templates.length === 0 ? <option value="">No templates</option> : null}
-            {templates.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
+            {choices.length === 0 ? <option value="">No templates</option> : null}
+            {campaignChoices.length > 0 && allowed?.ok ? (
+              <>
+                <optgroup label={`${allowed.campaign.name} messages`}>
+                  {campaignChoices.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} · {allowed.campaign.name}
+                    </option>
+                  ))}
+                </optgroup>
+                {generalChoices.length > 0 ? (
+                  <optgroup label="General messages">
+                    {generalChoices.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null}
+              </>
+            ) : (
+              generalChoices.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))
+            )}
           </NativeSelect>
         </div>
         {askProduct ? (
@@ -479,12 +523,14 @@ function ComposerDialog({
           value={body}
           rows={11}
           className="text-sm"
+          readOnly={!allowed}
           onChange={(event) => setEdited(event.target.value)}
         />
         <p className="text-xs text-muted-foreground">
           {unfilled.length > 0 ? (
             <span className="text-destructive">
               Still to fill in: {unfilled.map((name) => `{${name}}`).join(", ")}.
+              {unfilled.map((name) => (UNFILLED_HINTS[name] ? ` ${UNFILLED_HINTS[name]}` : "")).join("")}
             </span>
           ) : edited !== null ? (
             "Edited by hand. Changing the channel, template or product resets your edits."

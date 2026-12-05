@@ -114,7 +114,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
       ),
     ),
     db.campaignCreator.groupBy({ by: ["status"], where: notArchived, _count: { _all: true } }),
-    db.template.findMany({ where: { archived: false }, orderBy: { name: "asc" }, select: { id: true, name: true, purpose: true, body: true } }),
+    db.template.findMany({ where: { archived: false, campaignId: null }, orderBy: { name: "asc" }, select: { id: true, name: true, purpose: true, body: true } }),
     db.automationRun.findFirst({ where: { finishedAt: { not: null }, trigger: { notIn: NOT_AUTOMATION_RUNS } }, orderBy: { startedAt: "desc" }, select: { startedAt: true } }),
     db.activity.findMany({
       where: activityIn(view, user.id),

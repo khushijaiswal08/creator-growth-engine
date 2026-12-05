@@ -43,7 +43,7 @@ export default async function InviteBackPage({ searchParams }: { searchParams: P
   const campaign = campaigns.find((row) => row.id === params.campaign) ?? campaigns.find((row) => row.status === "active") ?? campaigns[0] ?? null;
   const [all, templates] = await Promise.all([
     inviteBackList(view, campaign),
-    db.template.findMany({ where: { archived: false }, orderBy: { name: "asc" }, select: { id: true, name: true, purpose: true, body: true } }),
+    db.template.findMany({ where: { archived: false, campaignId: null }, orderBy: { name: "asc" }, select: { id: true, name: true, purpose: true, body: true } }),
   ]);
   const rows = all.filter((row) => (show === "stars" ? row.grade === "star" : show === "ready" ? row.invitable && row.giftAgainFrom === null : true));
   const brands = new Set(campaigns.map((row) => row.brandId));

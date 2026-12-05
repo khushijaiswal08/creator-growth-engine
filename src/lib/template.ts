@@ -1,17 +1,52 @@
-const TEMPLATE_VARS = ["name", "handle", "platform", "sender", "product", "brand", "selection_link", "upload_link", "amazon_link"] as const;
+import type { TemplatePurpose } from "@prisma/client";
+
+export const TEMPLATE_VARS = ["name", "handle", "platform", "sender", "product", "brand", "selection_link", "upload_link", "amazon_link", "campaign_products", "store_link"] as const;
 
 type TemplateVar = (typeof TEMPLATE_VARS)[number];
-type TemplateVars = Record<TemplateVar, string>;
+/** Added 5 Dec 2026 for campaign messages; optional so callers that never fill them keep working. */
+type OptionalVar = "campaign_products" | "store_link";
+type TemplateVars = Record<Exclude<TemplateVar, OptionalVar>, string> & Partial<Record<OptionalVar, string>>;
+
+/** What each template purpose is called on screen (the admin page and a campaign's Messages tab). */
+export const PURPOSE_LABELS: Record<TemplatePurpose, string> = {
+  first: "First message",
+  welcome_back: "Welcome back (invited back)",
+  followup: "Follow-up",
+  agreed: "After they agree",
+  selection: "Product selection link",
+  reminder: "Content reminder",
+  delivered: "Delivery note",
+  arrival: "Arrival check",
+  deadline: "Posting date check",
+  upload: "Content upload link",
+  other: "Other",
+};
+
+/** One line per placeholder, for the campaign messages card. */
+export const TEMPLATE_VAR_HELP: Record<TemplateVar, string> = {
+  name: "The creator's first name.",
+  handle: "Their handle on the channel you send on.",
+  platform: "Instagram, TikTok, YouTube or email.",
+  sender: "Your name.",
+  product: "The product chosen in the Message window, or the one the creator picked.",
+  brand: "The campaign's brand.",
+  selection_link: "The creator's own link to choose a gift.",
+  upload_link: "Their link to send content files (once a gift is on its way).",
+  amazon_link: "Their Amazon tracking link, when one is saved.",
+  campaign_products: "This campaign's products, one per line with an Amazon link (only live, in-stock ones).",
+  store_link: "The brand's Amazon store page (set in Settings).",
+};
 
 // Built from the list above, so a new placeholder only has to be added once.
 const PLACEHOLDER_RE = new RegExp(`\\{(${TEMPLATE_VARS.join("|")})\\}`, "g");
 
 /**
- * Replaces {name} {handle} {platform} {sender} {product} {brand} {selection_link} {upload_link} {amazon_link}.
+ * Replaces {name} {handle} {platform} {sender} {product} {brand} {selection_link} {upload_link} {amazon_link}
+ * {campaign_products} {store_link}.
  * A placeholder with no value is left as is, so it shows up as still to fill in.
  */
 export function fillTemplate(body: string, vars: TemplateVars): string {
-  return body.replace(PLACEHOLDER_RE, (match, key: TemplateVar) => vars[key].trim() || match);
+  return body.replace(PLACEHOLDER_RE, (match, key: TemplateVar) => (vars[key] ?? "").trim() || match);
 }
 
 /** Placeholders still present in a message, i.e. not yet filled in. */

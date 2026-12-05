@@ -7,6 +7,7 @@ import {
   type User,
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { DEFAULT_TEMPLATES } from "../src/lib/default-templates";
 
 const db = new PrismaClient();
 
@@ -17,130 +18,8 @@ const USERS: { name: string; email: string; role: Role }[] = [
 
 const BRAND_ID = "ridhi";
 
-const TEMPLATES = [
-  {
-    name: "First touch",
-    purpose: "first",
-    body: `Hi {name},
-
-I'm {sender} from {brand}. We make hand block-printed home textiles. Your {platform} (@{handle}) caught our eye, and we think {product} would sit well in your home.
-
-We'd love to send you one as a gift, with no obligation to post. Would you be open to that?
-
-{sender}`,
-  },
-  {
-    name: "Follow-up",
-    purpose: "followup",
-    body: `Hi {name},
-
-Just following up on my earlier note about gifting you {product}. No pressure at all. If it's of interest, reply here and I'll take care of the rest.
-
-{sender}`,
-  },
-  {
-    name: "Agreed - next steps",
-    purpose: "agreed",
-    body: `Hi {name},
-
-Lovely to have you on board. To send {product}, could you share your full name, shipping address and a phone number for the courier?
-
-If you do post about it, please disclose that it was gifted (for example #gifted) so we both stay within FTC rules.
-
-{sender}`,
-  },
-  {
-    name: "Product selection link",
-    purpose: "selection",
-    body: `Hi {name},
-
-So glad you'd like to work with {brand}! Please choose the piece you'd love and tell us where to send it here:
-
-{selection_link}
-
-It takes about a minute, and the link is just for you.
-
-{sender}`,
-  },
-  {
-    name: "Content reminder",
-    purpose: "reminder",
-    body: `Hi {name},
-
-I hope your {brand} piece arrived safely and you're enjoying it. We'd love to see it in your space whenever you have a moment to share. If you post, please tag us and mention that it was gifted.
-
-Let me know if you need anything from us.
-
-{sender}`,
-  },
-  {
-    name: "Delivery note",
-    purpose: "delivered",
-    body: `Hi {name},
-
-Tracking tells us your {brand} parcel has arrived. We hope it looks lovely in your space. No rush at all: whenever you have a moment, we would love to see it.
-
-{sender}`,
-  },
-  {
-    name: "Arrival check",
-    purpose: "arrival",
-    body: `Hi {name},
-
-Just checking that everything arrived as expected and that {product} is the right size and colour for you. If anything is not quite right, tell me and we will sort it out.
-
-{sender}`,
-  },
-  {
-    name: "Posting date check",
-    purpose: "deadline",
-    body: `Hi {name},
-
-We agreed on a post around now, so I wanted to check in. Is there a date that works for you? If you have already posted, send me the link and I will make sure we share it.
-
-{sender}`,
-  },
-  {
-    // Also added to existing databases by the migration 20261030090100_upload_template.
-    name: "Send your files",
-    purpose: "upload",
-    body: `Hi {name}! Thank you so much for creating with our {product}. Could you send us the original video and photos, in full quality rather than the version from Instagram? This private link takes about a minute, and you can tell us there how we may use them:
-{upload_link}
-
-Thank you!
-{sender}, {brand}`,
-  },
-  {
-    // Also added to existing databases by the migration 20261030170100_welcome_back_template.
-    name: "Welcome back",
-    purpose: "welcome_back",
-    body: `Hi {name}!
-
-It's {sender} from {brand}. We loved the content you made with us last time, and we have new pieces we think you would enjoy. Would you like to choose another one as a gift? As before, there is no obligation to post.
-
-{sender}`,
-  },
-  {
-    name: "Amazon: first message",
-    purpose: "first",
-    body: `Hi {name},
-
-Thank you for joining our {brand} campaign on Creator Connections. We would love to send you {product} as a gift, so you can show it in your content with no strings attached.
-
-Could you share the best email or Instagram handle to reach you on? We will send a private link where you choose your piece and tell us where to ship it.
-
-{sender}`,
-  },
-  {
-    name: "Thank you",
-    purpose: "other",
-    body: `Hi {name},
-
-Thank you for sharing {product} on your {platform}. We really enjoyed seeing it in your space.
-
-{sender}`,
-  },
-] as const;
+// Kept in src/lib/default-templates.ts so a fresh portal and the wording script agree.
+const TEMPLATES = DEFAULT_TEMPLATES;
 
 const CAMPAIGNS = [
   {
@@ -312,7 +191,9 @@ async function main() {
   const admin = users[0];
 
   for (const template of TEMPLATES) {
-    await db.template.upsert({ where: { name: template.name }, update: {}, create: template });
+    // General names are unique only among general templates (a partial index), so this finds before creating.
+    const existing = await db.template.findFirst({ where: { name: template.name, campaignId: null }, select: { id: true } });
+    if (!existing) await db.template.create({ data: template });
   }
 
   const campaigns: Campaign[] = [];

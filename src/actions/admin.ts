@@ -38,15 +38,20 @@ export async function saveTemplate(_prev: FormState, formData: FormData): Promis
   if (body.length > 5000) return { error: "The message is too long." };
 
   try {
-    await db.$transaction(async (tx) => {
-      if (id) await tx.template.update({ where: { id }, data: { name, purpose, body } });
-      else await tx.template.create({ data: { name, purpose, body } });
+    const saved = await db.$transaction(async (tx) => {
+      // General templates only: a campaign's own copy is edited on its campaign, never from here.
+      if (id) {
+        const { count } = await tx.template.updateMany({ where: { id, campaignId: null }, data: { name, purpose, body } });
+        if (count === 0) return false;
+      } else await tx.template.create({ data: { name, purpose, body } });
       await logActivity(tx, {
         userId: admin.id,
         kind: "template_saved",
         body: `${id ? "Edited" : "Added"} message template "${name}".`,
       });
+      return true;
     });
+    if (!saved) return { error: "This template no longer exists." };
   } catch (error) {
     if (isUniqueViolation(error)) return { error: "Another template already has that name." };
     throw error;
@@ -60,7 +65,7 @@ export async function setTemplateArchived(templateId: string, archived: boolean)
   const admin = await adminOrNull();
   if (!admin) return;
 
-  const template = await db.template.findUnique({ where: { id: templateId }, select: { name: true, archived: true } });
+  const template = await db.template.findFirst({ where: { id: templateId, campaignId: null }, select: { name: true, archived: true } });
   if (!template || template.archived === archived) return;
 
   await db.$transaction(async (tx) => {

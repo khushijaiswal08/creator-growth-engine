@@ -23,6 +23,7 @@ import { usePreservedForm } from "@/components/use-preserved-form";
 import { BRANDS } from "@/lib/brands";
 import type { FormState } from "@/lib/form";
 import { PLATFORM_LABELS, PLATFORMS } from "@/lib/profile-url";
+import { PURPOSE_LABELS, TEMPLATE_VARS } from "@/lib/template";
 
 function FormMessage({ state }: { state: FormState | UserFormState }) {
   if (!state?.message) return null;
@@ -33,19 +34,6 @@ function FormMessage({ state }: { state: FormState | UserFormState }) {
   );
 }
 
-const PURPOSE_LABELS: Record<TemplatePurpose, string> = {
-  first: "First message",
-  welcome_back: "Welcome back (invited back)",
-  followup: "Follow-up",
-  agreed: "After they agree",
-  selection: "Product selection link",
-  reminder: "Content reminder",
-  delivered: "Delivery note",
-  arrival: "Arrival check",
-  deadline: "Posting date check",
-  upload: "Content upload link",
-  other: "Other",
-};
 
 export function TemplateForm({
   template,
@@ -78,7 +66,7 @@ export function TemplateForm({
         <Label htmlFor={`tpl-body-${key}`}>Message</Label>
         <Textarea id={`tpl-body-${key}`} name="body" required rows={8} defaultValue={template?.body} className="text-sm" />
         <p className="text-xs text-muted-foreground">
-          Placeholders filled in when messaging: {"{name} {handle} {platform} {sender} {product} {brand} {selection_link} {upload_link} {amazon_link}"}
+          Placeholders filled in when messaging: {TEMPLATE_VARS.filter((name) => name !== "name" && name !== "sender").map((name) => `{${name}}`).join(" ")}
         </p>
       </div>
       <FormError state={state} />

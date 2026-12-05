@@ -341,12 +341,16 @@ model Campaign {
   noContentAfterDays  Int            @default(30) // after content was due -> closed as No content
   // Product types creators may choose from. Empty means every giftable product of the brand.
   giftArticles        String[]       @default([])
+  // Products this campaign features (Product ids, in the order the team set): {campaign_products} lists them and
+  // the selection link offers only them. Empty means the general behaviour (5 Dec 2026).
+  featuredProductIds  String[]       @default([])
   createdAt           DateTime       @default(now())
   updatedAt           DateTime       @updatedAt
 
   creators      CampaignCreator[]
   discoveryRuns DiscoveryRun[]
   scoringRuns   ScoringRun[]
+  templates     Template[]
 
   @@index([status])
   @@index([brandId])
@@ -532,15 +536,27 @@ model Message {
 }
 
 model Template {
-  id        String          @id @default(cuid())
-  name      String          @unique
-  purpose   TemplatePurpose
-  body      String          @db.Text
-  archived  Boolean         @default(false)
-  createdAt DateTime        @default(now())
-  updatedAt DateTime        @updatedAt
+  id         String          @id @default(cuid())
+  // General names stay unique through a partial index in SQL (WHERE "campaignId" IS NULL), which Prisma cannot
+  // express; a campaign's own messages may reuse a general name ("First touch" for Christmas 2026).
+  name       String
+  purpose    TemplatePurpose
+  body       String          @db.Text
+  archived   Boolean         @default(false)
+  // Set on a campaign's own message (5 Dec 2026); null for the general templates on the admin page.
+  campaignId String?
+  // The general template this campaign message stands in for inside its campaign; null for a campaign-only extra.
+  replacesId String?
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
 
-  messages Message[]
+  messages     Message[]
+  campaign     Campaign?  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  replaces     Template?  @relation("CampaignVersion", fields: [replacesId], references: [id], onDelete: SetNull)
+  replacements Template[] @relation("CampaignVersion")
+
+  @@unique([campaignId, name])
+  @@index([replacesId])
 }
 
 model Activity {
@@ -692,6 +708,8 @@ model BrandSettings {
   weeklyGiftTarget      Int      @default(100)
   // Where the Message button opens Amazon Creator Connections for this brand (each brand has its own Ads account).
   creatorConnectionsUrl String?
+  // The brand's Amazon store page, for {store_link} in messages (tracking parameters removed on save).
+  amazonStoreUrl        String?
   // Automatic Amazon orders (src/lib/mcf-auto.ts): off until an admin switches them on for the brand. Approved gifts
   // wait mcfAutoHoldMinutes after approval (time to catch a mistake), and at most mcfAutoDailyCap go in 24 hours.
   mcfAutoSend           Boolean  @default(false)

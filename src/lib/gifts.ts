@@ -52,8 +52,13 @@ export function amazonUrlFor(asin: string | null): string | null {
  * Products a creator in this campaign may choose: the brand's products that
  * are offered (live on Amazon, switched on, not sold out, with a link or photo
  * to look at), narrowed to the campaign's product types when it names any.
+ * When the campaign features products (5 Dec 2026) and the caller passes them, only those are offered,
+ * still under the same rules; the team's own gift forms do not pass them, so a person can still enter any piece.
  */
-export function giftableProductsWhere(campaign: { brandId: string; giftArticles: string[] }): Prisma.ProductWhereInput {
+export function giftableProductsWhere(campaign: { brandId: string; giftArticles: string[]; featuredProductIds?: string[] }): Prisma.ProductWhereInput {
+  if (campaign.featuredProductIds && campaign.featuredProductIds.length > 0) {
+    return { AND: [OFFER_STATUS_WHERE.offered, { brandId: campaign.brandId }, { id: { in: campaign.featuredProductIds } }] };
+  }
   // The chosen kinds match old and new stored titles alike ("Picture Frame" and "Photo Frame": src/lib/product-kind.ts).
   if (campaign.giftArticles.length === 0) return { ...OFFER_STATUS_WHERE.offered, brandId: campaign.brandId };
   return { AND: [OFFER_STATUS_WHERE.offered, { brandId: campaign.brandId }, kindWhere(campaign.giftArticles)] };

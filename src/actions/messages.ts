@@ -1,11 +1,12 @@
 "use server";
 
-import type { CreatorStatus } from "@prisma/client";
+import type { CreatorStatus, TemplatePurpose } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { logActivity } from "@/lib/activity";
 import { refreshNextAction } from "@/lib/automation";
 import { allowed, type BrandScope } from "@/lib/brand-scope";
 import { brandName } from "@/lib/brands";
+import { campaignProductsText, inSavedOrder } from "@/lib/campaign-messages";
 import type { Channel } from "@/lib/channels";
 import { ensureUploadUrl, uploadLinkExpiry } from "@/lib/content-upload";
 import { db } from "@/lib/db";
@@ -41,7 +42,7 @@ const UPLOAD_STAGES: ReadonlySet<CreatorStatus> = new Set(["address_collected", 
 async function loadSendable(campaignCreatorId: string, scope: BrandScope) {
   const creator = await db.campaignCreator.findFirst({
     where: { id: campaignCreatorId, ...scope.creators },
-    include: { influencer: { include: { profiles: true } }, campaign: { select: { brandId: true } } },
+    include: { influencer: { include: { profiles: true } }, campaign: { select: { id: true, name: true, brandId: true, featuredProductIds: true } } },
   });
   if (!creator) return { ok: false as const, error: "This creator is no longer in the campaign." };
 
@@ -77,6 +78,13 @@ export type MessageAllowed =
       initialProducts: { type: string; items: MessageProduct[] } | null;
       /** The product the creator chose (their latest gift), as the {product} words; null before they chose (30 Nov 2026). */
       giftProduct: string | null;
+      /** The creator's campaign, and its own live messages: the dialog shows these instead of the general ones they replace. */
+      campaign: { id: string; name: string };
+      campaignTemplates: CampaignTemplate[];
+      /** {campaign_products}: the campaign's featured products that can be sent, one per line; "" when none. */
+      campaignProducts: string;
+      /** {store_link}: the brand's Amazon store page, or "" when not set. */
+      storeUrl: string;
     }
   | { ok: false; error: string };
 
@@ -91,6 +99,9 @@ export type MessageAllowed =
  * remembers from last time; its products come back too when the brand still
  * offers that type.
  */
+/** A campaign's own message, as the dialog needs it. */
+export type CampaignTemplate = { id: string; name: string; purpose: TemplatePurpose; body: string; campaignId: string; replacesId: string | null };
+
 export async function checkMessageAllowed(campaignCreatorId: string, initialType?: string): Promise<MessageAllowed> {
   const user = await requireUser();
   const sendable = await loadSendable(campaignCreatorId, allowed(user));
@@ -100,8 +111,9 @@ export async function checkMessageAllowed(campaignCreatorId: string, initialType
   // The links are made here, after loadSendable has passed the suppression list, and in parallel with the reads:
   // the creator row already holds their current tokens, and the two links write different columns.
   const wantedType = typeof initialType === "string" && initialType.trim() ? initialType : null;
-  const [settings, amazonLink, types, selectionUrl, uploadUrl, wantedProducts, gift] = await Promise.all([
-    db.brandSettings.findUnique({ where: { brandId }, select: { creatorConnectionsUrl: true } }),
+  const { campaign } = sendable.creator;
+  const [settings, amazonLink, types, selectionUrl, uploadUrl, wantedProducts, gift, campaignTemplates, featured] = await Promise.all([
+    db.brandSettings.findUnique({ where: { brandId }, select: { creatorConnectionsUrl: true, amazonStoreUrl: true } }),
     // The newest live link, when a creator has more than one (a link saved by name only has no address to send).
     db.attributionLink.findFirst({ where: { campaignCreatorId, archived: false, url: { not: null } }, orderBy: { createdAt: "desc" }, select: { url: true } }),
     // Only this brand's products that can be gifted and are live on Amazon.
@@ -112,6 +124,19 @@ export async function checkMessageAllowed(campaignCreatorId: string, initialType
     wantedType ? productsOfType(sendable, wantedType) : null,
     // Reminders and follow-ups after a gift name the product the creator chose, with no dropdown.
     db.giftOrder.findFirst({ where: { campaignCreatorId, status: { not: "cancelled" } }, orderBy: { createdAt: "desc" }, select: { product: { select: { title: true, color: true } } } }),
+    // Only this creator's own campaign: another campaign's wording can never reach the dialog.
+    db.template.findMany({
+      where: { campaignId: campaign.id, archived: false },
+      orderBy: { name: "asc" },
+      select: { id: true, name: true, purpose: true, body: true, campaignId: true, replacesId: true },
+    }),
+    // The campaign brand's products only, whatever ids the list holds.
+    campaign.featuredProductIds.length > 0
+      ? db.product.findMany({
+          where: { id: { in: campaign.featuredProductIds }, brandId },
+          select: { id: true, asin: true, color: true, title: true, archived: true, giftable: true, stock: true },
+        })
+      : [],
   ]);
   // Kinds as the website names them: an old stored title adds its count to the new name's ("Quilt" to "Reversible Quilt").
   const typeCounts = new Map<string, number>();
@@ -130,6 +155,10 @@ export async function checkMessageAllowed(campaignCreatorId: string, initialType
     // Only for a type the dropdown offers, exactly as the dialog would preselect it.
     initialProducts: wantedType && wantedProducts && productTypes.includes(wantedType) ? { type: wantedType, items: wantedProducts } : null,
     giftProduct: gift ? productPhrase({ ...gift.product, title: kindLabel(gift.product.title) }) || null : null,
+    campaign: { id: campaign.id, name: campaign.name },
+    campaignTemplates: campaignTemplates.map((template) => ({ ...template, campaignId: campaign.id })),
+    campaignProducts: campaignProductsText(inSavedOrder(campaign.featuredProductIds, featured)),
+    storeUrl: settings?.amazonStoreUrl ?? "",
   };
 }
 
@@ -197,7 +226,8 @@ export async function logOutboundMessage(input: LogMessageInput): Promise<LogMes
   }
 
   const template = input.templateId
-    ? await db.template.findUnique({ where: { id: input.templateId }, select: { id: true, name: true } })
+    ? // A general template, or one of this creator's own campaign; another campaign's template is not recorded.
+      await db.template.findFirst({ where: { id: input.templateId, OR: [{ campaignId: null }, { campaignId: creator.campaignId }] }, select: { id: true, name: true } })
     : null;
 
   const firstContact = PRE_CONTACT_STATUSES.has(creator.status);

@@ -12,7 +12,9 @@ export const metadata: Metadata = { title: "Message templates" };
 export default async function TemplatesPage() {
   await requireAdmin();
 
+  // General templates only: a campaign's own messages are edited on that campaign's Messages tab.
   const templates = await db.template.findMany({
+    where: { campaignId: null },
     orderBy: [{ archived: "asc" }, { name: "asc" }],
     include: { _count: { select: { messages: true } } },
   });

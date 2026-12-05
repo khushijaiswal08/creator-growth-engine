@@ -20,7 +20,7 @@ function FormMessage({ state }: { state: FormState }) {
   );
 }
 
-export function TargetsForm({ brandId, daily, weekly, weeklyGifts, creatorConnectionsUrl }: { brandId: string; daily: number; weekly: number; weeklyGifts: number; creatorConnectionsUrl: string | null }) {
+export function TargetsForm({ brandId, daily, weekly, weeklyGifts, creatorConnectionsUrl, amazonStoreUrl }: { brandId: string; daily: number; weekly: number; weeklyGifts: number; creatorConnectionsUrl: string | null; amazonStoreUrl: string | null }) {
   const [state, action] = useActionState(saveBrandTargets, null);
   return (
     <form action={action} className="grid gap-3 pt-3">
@@ -43,6 +43,11 @@ export function TargetsForm({ brandId, daily, weekly, weeklyGifts, creatorConnec
         <Label htmlFor={`cc-${brandId}`}>Creator Connections page in the Amazon Ads console</Label>
         <Input id={`cc-${brandId}`} name="creatorConnectionsUrl" type="url" placeholder="https://advertising.amazon.com/..." defaultValue={creatorConnectionsUrl ?? ""} className="max-w-xl" />
         <p className="text-xs text-muted-foreground">Where Message goes for Creator Connections creators. Copy it from this brand&apos;s Ads console; empty opens the console home.</p>
+      </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor={`store-${brandId}`}>Amazon store page</Label>
+        <Input id={`store-${brandId}`} name="amazonStoreUrl" type="url" placeholder="https://www.amazon.com/stores/..." defaultValue={amazonStoreUrl ?? ""} className="max-w-xl" />
+        <p className="text-xs text-muted-foreground">Fills {"{store_link}"} in messages. Tracking parts of the link are removed when you save.</p>
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <SubmitButton pendingLabel="Saving...">Save</SubmitButton>

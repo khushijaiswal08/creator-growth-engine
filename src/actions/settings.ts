@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { logActivity } from "@/lib/activity";
 import { allowed } from "@/lib/brand-scope";
 import { brandName, isBrandId } from "@/lib/brands";
+import { cleanStoreUrl } from "@/lib/campaign-messages";
 import { db } from "@/lib/db";
 import { field, type FormState } from "@/lib/form";
 import { mcfConfigured } from "@/lib/mcf";
@@ -28,14 +29,18 @@ export async function saveBrandTargets(_prev: FormState, formData: FormData): Pr
   const link = field(formData, "creatorConnectionsUrl");
   if (link && (link.length > 500 || !/^https:\/\/[^\s]+$/.test(link))) return { error: "The Creator Connections link must start with https:// and contain no spaces." };
   const creatorConnectionsUrl = link || null;
+  // The brand's Amazon store page for {store_link}: an https Amazon address, saved without click-tracking parameters.
+  const store = cleanStoreUrl(field(formData, "amazonStoreUrl"));
+  if (!store.ok) return { error: store.error };
+  const amazonStoreUrl = store.url;
 
   await db.$transaction(async (tx) => {
     await tx.brandSettings.upsert({
       where: { brandId },
-      update: { dailyMessageTarget: daily, weeklyMessageTarget: weekly, weeklyGiftTarget: gifts, creatorConnectionsUrl, updatedById: user.id },
-      create: { brandId, dailyMessageTarget: daily, weeklyMessageTarget: weekly, weeklyGiftTarget: gifts, creatorConnectionsUrl, updatedById: user.id },
+      update: { dailyMessageTarget: daily, weeklyMessageTarget: weekly, weeklyGiftTarget: gifts, creatorConnectionsUrl, amazonStoreUrl, updatedById: user.id },
+      create: { brandId, dailyMessageTarget: daily, weeklyMessageTarget: weekly, weeklyGiftTarget: gifts, creatorConnectionsUrl, amazonStoreUrl, updatedById: user.id },
     });
-    await logActivity(tx, { userId: user.id, kind: "note", body: `Set ${brandName(brandId)} targets to ${daily} messages a day and ${weekly} a week per person, and ${gifts} gifts a week for the team${creatorConnectionsUrl ? ", and the Creator Connections link" : ""}.` });
+    await logActivity(tx, { userId: user.id, kind: "note", body: `Set ${brandName(brandId)} targets to ${daily} messages a day and ${weekly} a week per person, and ${gifts} gifts a week for the team${creatorConnectionsUrl ? ", and the Creator Connections link" : ""}${amazonStoreUrl ? ", and the Amazon store link" : ""}.` });
   });
   revalidatePath("/settings");
   revalidatePath("/today");

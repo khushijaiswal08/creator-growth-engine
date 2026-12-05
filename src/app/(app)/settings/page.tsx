@@ -30,7 +30,11 @@ export default async function SettingsPage() {
   const view = viewed(user);
   const isAdmin = user.role === "admin";
   const brandIds = brandsIn(view).map((brand) => brand.id);
-  const targets = await brandTargets(brandIds);
+  const [targets, storeLinks] = await Promise.all([
+    brandTargets(brandIds),
+    // The brands' Amazon store pages ({store_link}), edited beside the Creator Connections link.
+    db.brandSettings.findMany({ where: { brandId: { in: brandIds } }, select: { brandId: true, amazonStoreUrl: true } }),
+  ]);
 
   const brands = await Promise.all(
     brandsIn(view).map(async (brand) => {
@@ -85,7 +89,7 @@ export default async function SettingsPage() {
 
               <Panel plain title="Message targets">
                 <p className="pt-3 text-sm font-medium text-muted-foreground">What each person aims for. Home and the Monday email track it.</p>
-                <TargetsForm brandId={brand.id} daily={target.daily} weekly={target.weekly} weeklyGifts={target.weeklyGifts} creatorConnectionsUrl={target.creatorConnectionsUrl} />
+                <TargetsForm brandId={brand.id} daily={target.daily} weekly={target.weekly} weeklyGifts={target.weeklyGifts} creatorConnectionsUrl={target.creatorConnectionsUrl} amazonStoreUrl={storeLinks.find((row) => row.brandId === brand.id)?.amazonStoreUrl ?? null} />
               </Panel>
 
               {isAdmin ? (

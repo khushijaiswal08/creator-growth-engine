@@ -103,14 +103,28 @@ const isAmazonTemplate = (template: { name: string }) => /amazon/i.test(template
  * an email or handle) and are used only there. With no welcome-back
  * template left, a creator invited back gets the usual first message.
  */
-export function pickTemplate<T extends { id: string; name: string; purpose: string }>(templates: T[], purpose: string, channel: Channel): T | undefined {
-  const forPurpose = templates.filter((template) => template.purpose === purpose);
+export function pickTemplate<T extends { id: string; name: string; purpose: string; campaignId?: string | null }>(templates: T[], purpose: string, channel: Channel): T | undefined {
+  // A campaign's own message for this purpose wins over every general one (5 Dec 2026: inside "Christmas 2026"
+  // every message is the Christmas version); the channel then decides among the campaign's own.
+  const own = templates.filter((template) => template.campaignId);
+  const general = templates.filter((template) => !template.campaignId);
+  const forPurpose = (own.some((template) => template.purpose === purpose) ? own : general).filter((template) => template.purpose === purpose);
   if (forPurpose.length === 0 && purpose === "welcome_back") return pickTemplate(templates, "first", channel);
   const amazonOnes = forPurpose.filter(isAmazonTemplate);
   const plainOnes = forPurpose.filter((template) => !isAmazonTemplate(template));
-  if (channel === "amazon") return amazonOnes[0] ?? plainOnes[0] ?? templates[0];
-  return plainOnes[0] ?? amazonOnes[0] ?? templates[0];
+  // A template named "Email: ..." is the longer email version: first for email, last for a DM or Amazon.
+  const emailOnes = plainOnes.filter(isEmailTemplate);
+  const shortOnes = plainOnes.filter((template) => !isEmailTemplate(template));
+  if (channel === "amazon") {
+    // Creator Connections messages are a different format, so a general Amazon one beats the campaign's DM text.
+    const generalAmazon = general.find((template) => template.purpose === purpose && isAmazonTemplate(template));
+    return amazonOnes[0] ?? generalAmazon ?? shortOnes[0] ?? emailOnes[0] ?? templates[0];
+  }
+  if (channel === "email") return emailOnes[0] ?? shortOnes[0] ?? amazonOnes[0] ?? templates[0];
+  return shortOnes[0] ?? emailOnes[0] ?? amazonOnes[0] ?? templates[0];
 }
+
+const isEmailTemplate = (template: { name: string }) => /^email\b/i.test(template.name.trim());
 
 /** A mail link the browser hands to the person's mail app, with the message ready. */
 export function mailtoFor(email: string, subject: string, body: string): string {
