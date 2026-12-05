@@ -7,6 +7,7 @@ import { formatMonth, formatShortDay } from "@/lib/format";
 import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
 import { bucketsFor, FIGURE_LABELS, figuresFor, resolvePeriod, type Figures } from "@/lib/performance-stats";
 import { productStatsFor } from "@/lib/product-stats";
+import { kindLabel } from "@/lib/product-kind";
 import { amazonCsvCells, attributionCoverage, hasAttribution, linkSalesGap, linkSalesKnown, linkSalesState, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
 
@@ -95,7 +96,7 @@ export async function GET(request: Request) {
         csvLine([
           brand.name,
           row.product.sku,
-          row.product.title,
+          kindLabel(row.product.title),
           row.product.color,
           row.product.size,
           row.product.asin,

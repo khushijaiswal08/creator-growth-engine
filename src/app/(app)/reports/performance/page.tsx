@@ -27,6 +27,7 @@ import { withQuery } from "@/lib/query-string";
 import { productStatsFor, type ProductStats, variantLabel } from "@/lib/product-stats";
 import { attributionCoverage, hasAttribution, linkSalesGap, linkSalesKnown, linkSalesState, partialCoverageNote, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
+import { kindLabel } from "@/lib/product-kind";
 import { trackRecordFor } from "@/lib/track-record";
 
 export const metadata: Metadata = { title: "Performance" };
@@ -762,7 +763,7 @@ function ProductTable({ brandName, stats, gap }: { brandName?: string; stats: Pr
                   <TableCell>
                     <div className="font-semibold">{row.product.sku}</div>
                     <div className="text-xs text-muted-foreground">
-                      {row.product.title}
+                      {kindLabel(row.product.title)}
                       {variant ? ` · ${variant}` : ""}
                     </div>
                   </TableCell>

@@ -32,6 +32,7 @@ import { suggestedTemplate } from "@/lib/next-action";
 import { CLOSED_STATUSES, LANES } from "@/lib/pipeline";
 import { OFFER_STATUS_WHERE } from "@/lib/product-list";
 import { PLATFORMS } from "@/lib/profile-url";
+import { kindLabels } from "@/lib/product-kind";
 import { unscoredWhere } from "@/lib/scoring";
 import { requireUser } from "@/lib/session";
 import { CREATOR_STATUS_LABELS, CREATOR_STATUSES, parseCreatorStatus, sendBlockedReason } from "@/lib/status";
@@ -624,7 +625,7 @@ async function SettingsView({
             contentDueDays: campaign.contentDueDays,
             noContentAfterDays: campaign.noContentAfterDays,
           }}
-          articles={articles.map((product) => product.title)}
+          articles={kindLabels(articles.map((product) => product.title)).sort((a, b) => a.localeCompare(b))}
           chosenArticles={campaign.giftArticles}
         />
       </section>

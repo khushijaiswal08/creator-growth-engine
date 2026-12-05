@@ -20,6 +20,7 @@ import { MILESTONES } from "@/lib/rachna";
 import type { FormState } from "@/lib/form";
 import { TIMING_FIELDS } from "@/lib/next-action";
 import { POST_FORMATS } from "@/lib/post-formats";
+import { kindLabels } from "@/lib/product-kind";
 import type { ProductListFilter } from "@/lib/product-list";
 import { REPLY_CLASS_LABELS, REPLY_CLASSES, REPLY_OUTCOMES, type ReplyClass } from "@/lib/replies";
 import { afterReplyLine, type Reading } from "@/lib/reply-reader";
@@ -348,7 +349,7 @@ export function AutomationSettingsForm({
           <div className="flex max-h-40 flex-wrap gap-x-5 gap-y-1 overflow-y-auto">
             {articles.map((article) => (
               <label key={article} className="flex items-center gap-1.5">
-                <input type="checkbox" name="giftArticles" value={article} defaultChecked={chosenArticles.includes(article)} />
+                <input type="checkbox" name="giftArticles" value={article} defaultChecked={kindLabels(chosenArticles).includes(article)} />
                 {article}
               </label>
             ))}

@@ -22,6 +22,7 @@ import { toggled } from "@/lib/form";
 import { formatShortDay } from "@/lib/format";
 import { GIFT_STATUS_LABELS, GIFT_STATUS_TONES, OPEN_GIFT_STATUSES } from "@/lib/gifts";
 import { describeProduct } from "@/lib/product-list";
+import { kindLabel } from "@/lib/product-kind";
 import { trackingUrl } from "@/lib/tracking";
 
 export type GiftRow = {
@@ -335,7 +336,7 @@ export function GiftsTable({
                             <CreatorName id={order.creator.id} name={order.creator.name} className="font-bold hover:text-primary-text" />
                             <div className="truncate text-xs font-medium text-muted-foreground max-md:hidden">{order.campaign}</div>
                             <div className="truncate text-xs font-medium text-muted-foreground md:hidden">
-                              {order.product.title}
+                              {kindLabel(order.product.title)}
                               {order.extraItems.length > 0 ? ` + ${order.extraItems.length} more` : ""}
                             </div>
                             <div className="mt-1.5 md:hidden">
@@ -346,7 +347,7 @@ export function GiftsTable({
                       </td>
                       <td className="px-3 py-3.5 max-md:hidden">
                         <div className="font-semibold">
-                          {[order.product.title, order.product.color].filter(Boolean).join(", ")}
+                          {[kindLabel(order.product.title), order.product.color].filter(Boolean).join(", ")}
                           {order.quantity > 1 ? ` × ${order.quantity}` : ""}
                         </div>
                         <div className="text-xs font-medium whitespace-nowrap text-muted-foreground">

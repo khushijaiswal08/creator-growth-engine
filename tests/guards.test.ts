@@ -874,7 +874,7 @@ test("Amazon's listing report: only what can be shipped becomes a product, and n
   assert.equal(offerStatus(t1), "offered");
   assert.equal((await product("CPC-T2")).color, "Sage Green", "one spelling per colour");
   assert.equal((await product("CPC-DRESS")).size, "Large", "clothing sizes are read from their own column");
-  assert.equal((await product("CPC-NEW")).title, "Quilt");
+  assert.equal((await product("CPC-NEW")).title, "Reversible Quilt", "named as the website menu names it");
 
   // Another label sold from the same account is listed but switched off.
   const rug = await product("PLR-1");
@@ -3798,7 +3798,7 @@ test("Message window: Product type, then the exact product by its real name, onl
   assert.equal(fillTemplate("Just following up about gifting you {product}.", vars), "Just following up about gifting you our Aquamarine Blue Pillow Cover.");
   const action = readFileSync("src/actions/messages.ts", "utf8");
   assert.ok(action.includes('db.product.groupBy({ by: ["title"], where: { brandId, giftable: true, archived: false }'), "types: one brand only, giftable and live");
-  assert.ok(action.includes("where: { brandId: sendable.creator.campaign.brandId, title: type, giftable: true, archived: false }"), "products: the creator's campaign brand only, giftable and live");
+  assert.ok(action.includes("where: { brandId: sendable.creator.campaign.brandId, giftable: true, archived: false, ...kindWhere([type]) }"), "products: the creator's campaign brand only, giftable and live (old and new kind names alike)");
   const fn = action.slice(action.indexOf("export async function productsForMessage"));
   assert.ok(fn.indexOf("requireUser()") > 0 && fn.indexOf("loadSendable(campaignCreatorId, allowed(user))") > 0 && fn.indexOf("loadSendable(") < fn.indexOf("db.product.findMany"), "signed in, and only for a creator this person may message, before any product is read");
   const dialog = readFileSync("src/components/message-button.tsx", "utf8");
@@ -4564,7 +4564,7 @@ test("ERP product list: read with the key, applied on the Amazon report's rules 
   assert.equal(categoryFromName("Something new"), "Other");
   // Real listing names that a word in them could mislead (checked against the stored catalogue).
   assert.equal(categoryFromName("Ridhi Taupe Quilted Water Bottle Holder Bag with Strap and Flap Closure"), "Water Bottle Holder");
-  assert.equal(categoryFromName("Ridhi Queen Quilt Set with 2 Pillow Shams"), "Quilt");
+  assert.equal(categoryFromName("Ridhi Queen Quilt Set with 2 Pillow Shams"), "Reversible Quilt");
   assert.equal(categoryFromName("Quilted Cotton Tote Bag, a Perfect Stocking Stuffer"), "Tote Bag");
   assert.equal(categoryFromName("CPC Emerald Green Block Print Cotton Pen Holder Set of 2"), "Desk Organizer");
   // Daily automations never mistake an ERP read for their own run.
@@ -4783,22 +4783,219 @@ test("The creator's product page: every photo of a print opens full screen with 
   assert.ok(viewer.includes("sizedImage(photos[index], 2000)"), "the big view asks Amazon for a large photo");
 });
 
-test("The creator's product page asks for the type first (Rectangle, Round, Ruffle...), then the print, so a long list is split", async () => {
+test("The creator's product page asks for the type first (Rectangle & Square, Round, Ruffle...), then the print, so a long list is split", async () => {
   const { productStyle, CLASSIC } = await import("@/lib/product-style");
-  assert.equal(productStyle("Tablecloth", "CPC Agate Green Block Print Ruffle Rectangle Tablecloth 60x90 Inch"), "Ruffle Rectangle");
-  assert.equal(productStyle("Tablecloth", "Ridhi Light Steel Blue Hand Block Print Cotton Rectangle Tablecloth 90 x 60 inch"), "Rectangle");
+  assert.equal(productStyle("Tablecloth", "CPC Agate Green Block Print Ruffle Rectangle Tablecloth 60x90 Inch"), "Ruffle", "any shape of ruffle: the size step shows the shape");
+  assert.equal(productStyle("Tablecloth", "Ridhi Light Steel Blue Hand Block Print Cotton Rectangle Tablecloth 90 x 60 inch"), "Rectangle & Square");
   assert.equal(productStyle("Tablecloth", "CPC Pink Sapphire Block Print Cotton Tablecloth Round 120 Inch Home Decor"), "Round");
-  assert.equal(productStyle("Tablecloth", "Ridhi Pomegranate Red Rectangle Tablecloth"), "Rectangle", "a colour name is not a finish");
-  assert.equal(productStyle("Pillow Cover", "Ridhi Ruffled Square Pillow Cover 18x18"), "Ruffle", "shape only splits tablecloths and placemats");
+  assert.equal(productStyle("Tablecloth", "Ridhi Pomegranate Red Rectangle Tablecloth"), "Rectangle & Square", "a colour name is not a finish");
+  assert.equal(productStyle("Pillow Cover", "Ridhi Ruffled Square Pillow Cover 18x18"), "Ruffle", "a square ruffled cover");
   assert.equal(productStyle("Pillow Cover", "CPC Piping Cushion Cover"), "Piping");
-  assert.equal(productStyle("Napkins", "CPC Cotton Napkins Set of 4"), CLASSIC);
-  assert.equal(productStyle("Tablecloth", null), CLASSIC);
-  assert.equal(productStyle("Tablecloth", "Ridhi Ruby Red Stripe Hand Block Print Rectangle Tablecloth"), "Rectangle", "a stripe is a print, chosen with the colour");
-  assert.equal(productStyle("Tablecloth", "Ridhi Blush Pink Pomegranate Tablecloth 90 x 60", '90" x 60" (Rectangular)'), "Rectangle", "the size field says the shape when the name does not");
+  assert.equal(productStyle("Napkins", "CPC Cotton Napkins Set of 4"), "Cotton");
+  assert.equal(productStyle("Tablecloth", null), "Rectangle & Square", "never Classic for a tablecloth");
+  assert.equal(productStyle("Tablecloth", "Ridhi Ruby Red Stripe Hand Block Print Rectangle Tablecloth"), "Rectangle & Square", "a stripe is a print, chosen with the colour");
+  assert.equal(productStyle("Tablecloth", "Ridhi Blush Pink Pomegranate Tablecloth 90 x 60", '90" x 60" (Rectangular)'), "Rectangle & Square");
+  assert.equal(productStyle("Tote Bag", "CPC Test Plain Tote Bag"), CLASSIC, "other kinds keep Classic");
+  assert.equal(productStyle("Tissue Box Cover", "Ridhi Test Ruffle Tissue Box Cover"), "Ruffle", "other kinds keep their finish words");
   const form = readFileSync("src/app/select/[token]/selection-form.tsx", "utf8");
   assert.ok(form.includes('name="pick-style"') && form.includes("ofStyle.filter((product) => (product.color ?? \"\") === color)"), "prints are those of the chosen type");
   assert.ok(form.includes("const style = styles.length === 1 ? styles[0].key : pickedStyle;"), "one type only: no extra step");
   assert.ok(readFileSync("src/app/select/[token]/page.tsx", "utf8").includes("style: productStyle(title, listingName, size),"));
+});
+
+/* --------------------------------------------------------------------------
+ * 5 Dec 2026 (Aditi): the creator's link uses the Cotton Print Club website menu's groups, for both brands.
+ * Names below are made up, written like real Amazon titles.
+ * ------------------------------------------------------------------------ */
+
+test("Website menu groups: tablecloths are Rectangle & Square, Round, Ruffle, Marble, Digital or Mahjong", async () => {
+  const { productStyle } = await import("@/lib/product-style");
+  const t = (name: string, size?: string) => productStyle("Tablecloth", name, size);
+  assert.equal(t("CPC Hand Block Print Cotton Test Mist Marble Print Table Cloth 60x90 Inch"), "Marble", "marble was shown as Classic");
+  assert.equal(t("CPC Test Mist Marble Print Round Ruffle Tablecloth 90 Inch"), "Marble", "marble comes before ruffle and shape");
+  assert.equal(t("Ridhi Test Fern Digital Print Cotton Rectangle Tablecloth 60x120 Inch"), "Digital");
+  assert.equal(t("CPC Test Lilac Block Print Mahjong Tablecloth 36x36 Inch Square"), "Mahjong");
+  assert.equal(t("CPC Test Lilac Mah Jong Table Cover Ruffle 36x36"), "Mahjong", "mahjong before ruffle, either spelling");
+  assert.equal(t("Ridhi Test Coral Ruffled Round Tablecloth 70 Inch"), "Ruffle", "ruffle before round");
+  assert.equal(t("CPC Test Coral Block Print Frill Square Tablecloth 52x52 Inch"), "Ruffle");
+  assert.equal(t("CPC Test Coral Block Print Oval Tablecloth 60x84 Inch"), "Round", "oval goes with round");
+  assert.equal(t("CPC Test Coral Block Print Tablecloth", "70 Inch (Round)"), "Round", "the size field says round");
+  assert.equal(t("Ridhi Test Coral Block Print Square Tablecloth 52x52 Inch"), "Rectangle & Square");
+  assert.equal(t("Ridhi Test Coral Block Print Cotton Tablecloth"), "Rectangle & Square", "no shape word");
+  assert.equal(t("CPC Test Coral Block Print Tablecloth with Ruffles 60x90 Inch"), "Ruffle", "the plural Ruffles");
+  assert.equal(t("CPC Test Coral Block Print Tablecloth Perfect for Year Round Dining 60x90 Inch"), "Rectangle & Square", "Year Round is not a shape");
+  assert.equal(t("CPC Test Coral Block Print All-Round Use Tablecloth 60x90 Inch"), "Rectangle & Square", "All-Round is not a shape");
+  assert.equal(t("CPC Test Coral Block Print Round Tablecloth", '60" x 90" (Rectangular)'), "Rectangle & Square", "the size field's shape decides before the name");
+});
+
+test("Website menu groups: pillow covers are Ruffle, Boho, Piping, Bed Pillow and the sham covers", async () => {
+  const { productStyle } = await import("@/lib/product-style");
+  const p = (name: string, size?: string) => productStyle("Pillow Cover", name, size);
+  assert.equal(p("CPC Test Sage Block Print Ruffle Sham Cover 20x26 Inch Set of 2"), "Ruffle Sham");
+  assert.equal(p("Ridhi Test Sage Cotton Block Print Piping Sham Cover 20x36 Inch"), "Piping Sham");
+  assert.equal(p("CPC Test Sage Scallop Pillow Sham 20x26 Inch"), "Scallop Sham");
+  assert.equal(p("CPC Test Sage Block Print Pillow Shams King Set of 2"), "Sham");
+  assert.equal(p("CPC Test Sage Block Print Piping Pillow Cover 18x18 Inch"), "Piping");
+  assert.equal(p("Ridhi Test Sage Scalloped Throw Pillow Cover 20x20 Inch"), "Scallop");
+  assert.equal(p("CPC Test Sage Block Print Ruffle Pillow Cover 20x20 Inch Pack of 2", '20" x 20" (Pack of 2)'), "Ruffle");
+  for (const [inName, size] of [["12x20", '20" x 12"'], ["14x36", '36" x 14"'], ["20x54", '54" x 20"'], ["20x30", '30" x 20"'], ["20x36", '36" x 20"'], ["14x20", '20" x 14"']]) {
+    assert.equal(p(`CPC Test Sage Block Print Ruffle Pillow Cover ${inName} Inch Pack of 2`, size), "Bed Pillow", `${inName} is a bed pillow cover`);
+  }
+  assert.equal(p("Ridhi Test Sage Ruffled Lumbar Pillow Cover 12 x 20 Inch"), "Bed Pillow", "the name's size, when the size field has none");
+  assert.equal(p("Ridhi Test Sage Ruffle Pillow Cover 18 x 18 Inch"), "Ruffle");
+  assert.equal(p("CPC Test Sage Block Print Throw Pillow Cover 18x18 Inch"), "Boho", "a plain throw pillow cover");
+  assert.equal(p("CPC Test Sage Pom Pom Throw Pillow Cover 18x18 Inch"), "Boho");
+  assert.equal(p("Ridhi Test Sage Block Print Pillow Cover with Ruffles 14x36 Inch"), "Bed Pillow", "the plural Ruffles");
+  assert.equal(p("Ridhi Test Sage Block Print Pillow Cover with Ruffles 18x18 Inch"), "Ruffle");
+  assert.equal(p("CPC Test Sage Block Print Ruffles Sham Cover 20x26 Inch"), "Ruffle Sham");
+});
+
+test("Website menu groups: placemats by embroidery and shape, napkins Cotton or Embroidered", async () => {
+  const { productStyle } = await import("@/lib/product-style");
+  assert.equal(productStyle("Placemats", "CPC Test Ivory Embroidered Round Placemats Set of 4 15 Inch"), "Embroidered Round");
+  assert.equal(productStyle("Placemats", "CPC Test Ivory Embroidery Oval Place Mats Set of 6"), "Embroidered Round");
+  assert.equal(productStyle("Placemats", "CPC Test Ivory Hand Embroidered Placemats 13x19 Inch Set of 4"), "Embroidered Rectangle");
+  assert.equal(productStyle("Placemats", "Ridhi Test Ivory Block Print Round Placemats Set of 4"), "Round");
+  assert.equal(productStyle("Placemats", "Ridhi Test Ivory Scallop Placemats Set of 4", "15 Inch (Round)"), "Round", "scallop placemats go by shape");
+  assert.equal(productStyle("Placemats", "Ridhi Test Ivory Scallop Placemats 13x19 Inch Set of 4"), "Rectangle");
+  assert.equal(productStyle("Napkins", "CPC Test Ivory Embroidered Cotton Napkins Set of 4"), "Embroidered");
+  assert.equal(productStyle("Napkins", "Ridhi Test Ivory Embroidery Dinner Napkins 20x20"), "Embroidered");
+  assert.equal(productStyle("Napkins", "Ridhi Test Ivory Block Print Cloth Napkins Set of 6"), "Cotton");
+  assert.equal(productStyle("Placemats", "CPC Test Ivory Block Print Placemats for Year Round Dining 13x19 Inch"), "Rectangle", "Year Round is not a shape");
+});
+
+test("Website menu kinds: every Reversible Quilt is one type, not Classic and Reversible", async () => {
+  const { productStyle, CLASSIC } = await import("@/lib/product-style");
+  assert.equal(productStyle("Reversible Quilt", "CPC Test Indigo Reversible Cotton Queen Quilt 90x90 Inch"), CLASSIC);
+  assert.equal(productStyle("Reversible Quilt", "CPC Test Indigo Cotton King Quilt Coverlet"), CLASSIC);
+  assert.equal(productStyle("Reversible Quilt", "Ridhi Test Indigo Reversible Scallop Queen Quilt"), "Scallop", "other finishes still count");
+  assert.equal(productStyle("Tote Bag", "CPC Test Indigo Reversible Tote Bag"), "Reversible", "other kinds keep Reversible");
+});
+
+test("Website menu groups: types follow the website's order, with headings as the menu writes them", async () => {
+  const { sortStyles, styleHeading } = await import("@/lib/product-style");
+  const keys = (kind: string, list: [string, number][]) => sortStyles(kind, list.map(([key, prints]) => ({ key, prints }))).map((style) => style.key);
+  assert.deepEqual(
+    keys("Tablecloth", [["Mahjong", 50], ["Ruffle", 9], ["Digital", 1], ["Round", 3], ["Marble", 2], ["Rectangle & Square", 1]]),
+    ["Rectangle & Square", "Round", "Ruffle", "Marble", "Digital", "Mahjong"],
+    "the menu's order, not the most prints",
+  );
+  assert.deepEqual(
+    keys("Pillow Cover", [["Sham", 9], ["Scallop Sham", 8], ["Scallop", 7], ["Piping Sham", 6], ["Ruffle Sham", 5], ["Bed Pillow", 4], ["Piping", 3], ["Boho", 2], ["Ruffle", 1]]),
+    ["Ruffle", "Boho", "Piping", "Bed Pillow", "Ruffle Sham", "Piping Sham", "Scallop", "Scallop Sham", "Sham"],
+  );
+  assert.deepEqual(keys("Napkins", [["Embroidered", 9], ["Cotton", 1]]), ["Cotton", "Embroidered"]);
+  assert.deepEqual(keys("Tote Bag", [["Classic", 1], ["Ruffle", 4]]), ["Ruffle", "Classic"], "other kinds: the most prints first, as before");
+  assert.equal(styleHeading("Pillow Cover", "Ruffle"), "Ruffle Pillow Covers");
+  assert.equal(styleHeading("Pillow Cover", "Bed Pillow"), "Bed Pillow Covers");
+  assert.equal(styleHeading("Pillow Cover", "Ruffle Sham"), "Ruffle Sham Covers");
+  assert.equal(styleHeading("Pillow Cover", "Sham"), "Sham Covers");
+  assert.equal(styleHeading("Tablecloth", "Rectangle & Square"), "Rectangle & Square Tablecloths");
+  assert.equal(styleHeading("Placemats", "Embroidered Round"), "Embroidered Round Placemats");
+  assert.equal(styleHeading("Napkins", "Cotton"), "Cotton Napkins");
+  assert.equal(styleHeading("Tote Bag", "Ruffle"), "Ruffle Tote Bags", "other kinds in the menu's form too");
+  assert.equal(styleHeading("Tissue Box Cover", "Classic"), "Classic Tissue Box Covers");
+  assert.equal(styleHeading("Lampshade", "Ruffle"), "Ruffle Lampshades");
+  assert.equal(styleHeading("Coasters", "Classic"), "Classic Coasters", "an already plural kind gets no second s");
+  assert.equal(styleHeading("Desk Organizer", "Piping"), "Piping Desk Organizers");
+  const form = readFileSync("src/app/select/[token]/selection-form.tsx", "utf8");
+  assert.ok(form.includes("return sortStyles(\n      title,") && form.includes("`${styleHeading(title, style)}: print or colour`"), "the page uses the order and the headings");
+  // Every SKU is one size: two SKUs of one print in different sizes are both offered, none folded away.
+  assert.ok(form.includes('const sizes = [...new Set(ofColor.map((product) => product.size ?? ""))]') && form.includes("This comes in {matches.length} versions."), "each size is a choice, and two SKUs of one size are both reachable");
+});
+
+test("Website menu kinds: Photo Frame, Reversible Quilt, Lampshade, old stored titles shown and grouped under the new names", async () => {
+  const { categoryFor, categoryFromName } = await import("@/lib/amazon-listing");
+  const { kindLabel, kindLabels, kindWhere, renamedKind } = await import("@/lib/product-kind");
+  assert.equal(categoryFor("PICTURE_FRAME", "CPC Test Wood Block Print Photo Frame 4x6"), "Photo Frame");
+  assert.equal(categoryFor("BLANKET", "CPC Test Reversible Cotton Queen Quilt"), "Reversible Quilt");
+  assert.equal(categoryFor("BEDDING_SET", "Ridhi Test Quilt Set with 2 Shams"), "Reversible Quilt");
+  assert.equal(categoryFor("LAMPSHADE", "Ridhi Test Basil Pleated Lamp Shade"), "Lampshade");
+  assert.equal(categoryFor("LAMPSHAD_SMALL", "Ridhi Test Basil Block Print Lamp Shade Small"), "Lampshade", "a misspelt Amazon type");
+  assert.equal(categoryFor("SOMETHING_NEW", "Ridhi Test Basil Handmade Cotton Lampshade"), "Lampshade", "a lampshade by its name");
+  assert.equal(categoryFor("TABLECLOTH", "CPC Test Tablecloth"), "Tablecloth", "other kinds keep their names");
+  assert.equal(categoryFor("HOME", "Ridhi Test Basil Block Print Lamp Shade Drum 12 Inch"), "Lampshade", "a lampshade under a shared type");
+  assert.equal(categoryFor("HOME", "CPC Test Basil Block Print Christmas Stocking"), "Christmas Stocking");
+  assert.equal(categoryFor("HOME", "CPC Test Basil Block Print Door Stop"), "Home");
+  assert.equal(categoryFromName("CPC Test Wood Picture Frame 5x7"), "Photo Frame");
+  assert.equal(categoryFromName("Ridhi Test Pleated Lampshade E26"), "Lampshade");
+  assert.equal(categoryFromName("CPC Test King Quilt Coverlet"), "Reversible Quilt");
+
+  assert.equal(kindLabel("Picture Frame"), "Photo Frame");
+  assert.equal(kindLabel("Quilt"), "Reversible Quilt");
+  assert.equal(kindLabel("Lamp Shade"), "Lampshade");
+  assert.equal(kindLabel("Lampshad Small"), "Lampshade");
+  assert.equal(kindLabel("Photo Frame"), "Photo Frame", "a new name stays");
+  assert.equal(kindLabel("Tablecloth"), "Tablecloth");
+  assert.deepEqual(kindLabels(["Picture Frame", "Photo Frame", "Quilt", "Reversible Quilt", "Lamp Shade", "Lampshad Small", "Tablecloth", ""]), ["Photo Frame", "Reversible Quilt", "Lampshade", "Tablecloth"], "old and new titles are one group");
+
+  // The deploy-day script's mapping.
+  assert.equal(renamedKind("Picture Frame"), "Photo Frame");
+  assert.equal(renamedKind("Quilt"), "Reversible Quilt");
+  assert.equal(renamedKind("Lamp Shade"), "Lampshade");
+  assert.equal(renamedKind("Lampshad Small"), "Lampshade");
+  for (const keep of ["Photo Frame", "Reversible Quilt", "Lampshade", "Tablecloth", "Pillow Cover"]) assert.equal(renamedKind(keep), null, `${keep} keeps its title`);
+  const script = readFileSync("scripts/rename-product-kinds.ts", "utf8");
+  assert.ok(script.includes('const apply = process.argv.includes("--apply");') && script.includes("if (!apply) {"), "a dry run unless --apply");
+  assert.ok(!script.includes("giftOrder"), "gift history is not touched");
+
+  // A campaign offering the new name still offers products stored under the old one, and the other way round.
+  const titlesOf = (where: ReturnType<typeof kindWhere>) => (where.OR as { title: { in: string[] } }[])[0].title.in.slice().sort();
+  assert.deepEqual(titlesOf(kindWhere(["Photo Frame"])), ["Photo Frame", "Picture Frame"]);
+  assert.deepEqual(titlesOf(kindWhere(["Quilt"])), ["Quilt", "Reversible Quilt"]);
+  assert.deepEqual(titlesOf(kindWhere(["Tablecloth"])), ["Tablecloth"]);
+  assert.equal((kindWhere(["Lampshade"]).OR as unknown[]).length, 3, "misspelt lampshade titles too");
+
+  // Products screen search: the new names shown also find products still stored under the old titles.
+  const { productListWhere, renamedKindsMatching } = await import("@/lib/product-list");
+  assert.deepEqual(renamedKindsMatching("photo"), ["Photo Frame"]);
+  assert.deepEqual(renamedKindsMatching("LAMPSHADE"), ["Lampshade"]);
+  assert.deepEqual(renamedKindsMatching("reversible"), ["Reversible Quilt"]);
+  assert.deepEqual(renamedKindsMatching("sage"), []);
+  const searched = async (q: string) =>
+    (await db.product.findMany({ where: { AND: [{ brandId: "kinds-test" }, productListWhere({ q, brand: "", view: "" })] }, select: { sku: true }, orderBy: { sku: "asc" } })).map((row) => row.sku);
+  const { giftableProductsWhere } = await import("@/lib/gifts");
+  const amazonUrl = "https://www.amazon.com/dp/B0KINDTEST";
+  for (const [sku, title] of [["KT-PF", "Picture Frame"], ["KT-PH", "Photo Frame"], ["KT-LS", "Lampshad Small"], ["KT-QU", "Quilt"], ["KT-TC", "Tablecloth"]]) {
+    await db.product.create({ data: { brandId: "kinds-test", sku, title, stock: 2, amazonUrl } });
+  }
+  const offered = async (giftArticles: string[]) =>
+    (await db.product.findMany({ where: giftableProductsWhere({ brandId: "kinds-test", giftArticles }), select: { sku: true }, orderBy: { sku: "asc" } })).map((row) => row.sku);
+  assert.deepEqual(await offered(["Photo Frame"]), ["KT-PF", "KT-PH"], "a campaign offering Photo Frame offers the old Picture Frame titles too");
+  assert.deepEqual(await offered(["Lampshade"]), ["KT-LS"]);
+  assert.deepEqual(await offered(["Quilt"]), ["KT-QU"], "a campaign saved before the rename keeps offering its quilts");
+  assert.deepEqual(await offered(["Reversible Quilt", "Tablecloth"]), ["KT-QU", "KT-TC"]);
+  assert.equal((await offered([])).length, 5, "no kinds chosen: everything offered");
+  assert.deepEqual(await searched("photo frame"), ["KT-PF", "KT-PH"], "searching the new name finds old Picture Frame titles");
+  assert.deepEqual(await searched("lampshade"), ["KT-LS"]);
+  assert.deepEqual(await searched("reversible quilt"), ["KT-QU"]);
+  assert.deepEqual(await searched("tablecloth"), ["KT-TC"]);
+
+  // The words shown elsewhere (team screens, messages, Amazon page) use the new names too.
+  const { describeProduct } = await import("@/lib/product-list");
+  const { productLabel: amazonProductLabel } = await import("@/lib/amazon-stats");
+  assert.equal(describeProduct({ title: "Quilt", color: "Indigo", size: "Queen" }), "Reversible Quilt, Indigo, Queen");
+  assert.equal(amazonProductLabel({ title: "Picture Frame", color: "Sage", size: "4x6" }), "Photo Frame · Sage · 4x6");
+  const { waitingRows } = await import("@/lib/outreach-stats");
+  const arrived = new Date("2026-12-01T00:00:00Z");
+  const gift = (title: string) => ({ shippedAt: arrived, deliveredAt: arrived, product: { title }, lines: [] });
+  const [waiting] = waitingRows(
+    [{ id: "cc-kinds", status: "gifted", ownerId: null, followUpsSent: 0, contentDueAt: null, uploadSentAt: null, uploadOpenedAt: null, influencer: { id: "inf-kinds", name: "Test Creator" }, campaign: { name: "Test" }, giftOrders: [gift("Quilt"), gift("Reversible Quilt")], _count: { contentAssets: 0 } }],
+    new Date("2026-12-05T00:00:00Z"),
+  );
+  assert.deepEqual(waiting.products, ["Reversible Quilt"], "an old and a new title are one product in the waiting list");
+  assert.ok(readFileSync("src/actions/messages.ts", "utf8").includes("productPhrase({ ...gift.product, title: kindLabel(gift.product.title) })"), "messages to creators say the new names");
+  const stats = readFileSync("src/lib/amazon-stats.ts", "utf8");
+  assert.ok(stats.includes("kindLabel(product.title)]") && stats.includes("group(row.product ? kindLabel(row.product.title)"), "Amazon sales group old and new titles as one kind");
+  for (const file of ["src/components/gifts-table.tsx", "src/app/(app)/influencers/[id]/page.tsx", "src/app/(app)/search/page.tsx", "src/app/(app)/reports/performance/page.tsx", "src/app/(app)/reports/performance/export/route.ts"]) {
+    assert.ok(readFileSync(file, "utf8").includes("kindLabel("), `${file} shows the new kind names`);
+  }
+
+  // Shown and grouped by the new names wherever a kind is listed.
+  assert.ok(readFileSync("src/app/select/[token]/page.tsx", "utf8").includes("const named = offered.map((product) => ({ ...product, title: kindLabel(product.title) }));"));
+  assert.ok(readFileSync("src/actions/gift-entry.ts", "utf8").includes("const named = rows.map((row) => ({ ...row, title: kindLabel(row.title) }));"));
+  assert.ok(readFileSync("src/lib/gifts.ts", "utf8").includes("kindWhere(campaign.giftArticles)"));
+  assert.ok(readFileSync("src/components/journey-forms.tsx", "utf8").includes("defaultChecked={kindLabels(chosenArticles).includes(article)}"));
 });
 
 /* --------------------------------------------------------------------------

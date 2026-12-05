@@ -11,6 +11,7 @@ import { formatDay } from "@/lib/format";
 import { CAMPAIGN_TIMINGS_SELECT } from "@/lib/next-action";
 import { brandTargets } from "@/lib/outreach-stats";
 import { readerConfigured } from "@/lib/reply-reader-claude";
+import { kindLabels } from "@/lib/product-kind";
 import { OFFER_STATUS_WHERE } from "@/lib/product-list";
 import { activePromptFor } from "@/lib/scoring-prompts";
 import { SELECTION_LINK_DAYS } from "@/lib/selection";
@@ -51,7 +52,7 @@ export default async function SettingsPage() {
           : [],
         isAdmin ? db.brandSettings.findUnique({ where: { brandId: brand.id }, select: { mcfAutoSend: true, mcfAutoHoldMinutes: true, mcfAutoDailyCap: true } }) : null,
       ]);
-      return { brand, campaigns, articles: articles.map((product) => product.title), prompt, versions, autoSend };
+      return { brand, campaigns, articles: kindLabels(articles.map((product) => product.title)).sort((a, b) => a.localeCompare(b)), prompt, versions, autoSend };
     }),
   );
 

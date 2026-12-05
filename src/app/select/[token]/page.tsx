@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { brandName } from "@/lib/brands";
 import { db } from "@/lib/db";
 import { giftableProductsWhere } from "@/lib/gifts";
+import { kindLabel } from "@/lib/product-kind";
 import { productStyle } from "@/lib/product-style";
 import { TERMINAL_STATUSES } from "@/lib/next-action";
 import { callerIp, hitRateLimit, isRateLimited, RATE_LIMITS, recordHit } from "@/lib/rate-limit";
@@ -93,9 +94,11 @@ export default async function SelectPage({ params }: { params: Promise<{ token: 
     select: { id: true, title: true, listingName: true, color: true, size: true, amazonUrl: true, websiteUrl: true, imageUrl: true, imageUrls: true, stock: true },
   });
 
+  // Kinds as the website names them: an old stored title ("Picture Frame") joins the new one ("Photo Frame").
+  const named = offered.map((product) => ({ ...product, title: kindLabel(product.title) }));
   // Product types with the most stock come first; while stock is not known, the ones with the widest choice.
   const totals = new Map<string, { stock: number; choices: number }>();
-  for (const product of offered) {
+  for (const product of named) {
     const total = totals.get(product.title) ?? { stock: 0, choices: 0 };
     totals.set(product.title, { stock: total.stock + (product.stock ?? 0), choices: total.choices + 1 });
   }
@@ -104,7 +107,8 @@ export default async function SelectPage({ params }: { params: Promise<{ token: 
     .map(([title]) => title);
   // Stock numbers stay on the server: this page is public.
   // The main photo first, then the listing's other photos, for the full-screen view.
-  const products: SelectableProduct[] = offered.map(({ id, title, listingName, color, size, amazonUrl, websiteUrl, imageUrl, imageUrls }) => ({
+  // Every SKU stays its own choice: two sizes of one print are two products, so each size is offered.
+  const products: SelectableProduct[] = named.map(({ id, title, listingName, color, size, amazonUrl, websiteUrl, imageUrl, imageUrls }) => ({
     id, title, listingName, color, size, amazonUrl, websiteUrl, imageUrl,
     style: productStyle(title, listingName, size),
     photos: [...new Set([imageUrl, ...(imageUrls ?? [])].filter((url): url is string => Boolean(url)))],

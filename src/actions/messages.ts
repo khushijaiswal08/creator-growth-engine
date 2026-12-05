@@ -9,6 +9,7 @@ import { brandName } from "@/lib/brands";
 import type { Channel } from "@/lib/channels";
 import { ensureUploadUrl, uploadLinkExpiry } from "@/lib/content-upload";
 import { db } from "@/lib/db";
+import { kindLabel, kindWhere } from "@/lib/product-kind";
 import { profileLabel } from "@/lib/profile-url";
 import { ensureSelectionUrl } from "@/lib/selection";
 import { distinctLabels, productLabel, productPhrase } from "@/lib/template";
@@ -112,7 +113,10 @@ export async function checkMessageAllowed(campaignCreatorId: string, initialType
     // Reminders and follow-ups after a gift name the product the creator chose, with no dropdown.
     db.giftOrder.findFirst({ where: { campaignCreatorId, status: { not: "cancelled" } }, orderBy: { createdAt: "desc" }, select: { product: { select: { title: true, color: true } } } }),
   ]);
-  const productTypes = types.map((row) => row.title).filter((title) => title.trim() !== "");
+  // Kinds as the website names them: an old stored title adds its count to the new name's ("Quilt" to "Reversible Quilt").
+  const typeCounts = new Map<string, number>();
+  for (const row of types) if (row.title.trim() !== "") typeCounts.set(kindLabel(row.title), (typeCounts.get(kindLabel(row.title)) ?? 0) + row._count.title);
+  const productTypes = [...typeCounts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([title]) => title);
   return {
     ok: true,
     brand: brandName(sendable.creator.campaign.brandId),
@@ -125,7 +129,7 @@ export async function checkMessageAllowed(campaignCreatorId: string, initialType
     productTypes,
     // Only for a type the dropdown offers, exactly as the dialog would preselect it.
     initialProducts: wantedType && wantedProducts && productTypes.includes(wantedType) ? { type: wantedType, items: wantedProducts } : null,
-    giftProduct: gift ? productPhrase(gift.product) || null : null,
+    giftProduct: gift ? productPhrase({ ...gift.product, title: kindLabel(gift.product.title) }) || null : null,
   };
 }
 
@@ -145,12 +149,13 @@ export async function productsForMessage(campaignCreatorId: string, type: string
 /** The query behind productsForMessage, shared with checkMessageAllowed. Only ever called after loadSendable passed. */
 async function productsOfType(sendable: { creator: { campaign: { brandId: string } } }, type: string): Promise<MessageProduct[]> {
   const rows = await db.product.findMany({
-    where: { brandId: sendable.creator.campaign.brandId, title: type, giftable: true, archived: false },
+    where: { brandId: sendable.creator.campaign.brandId, giftable: true, archived: false, ...kindWhere([type]) },
     select: { id: true, sku: true, title: true, color: true, size: true, listingName: true },
     orderBy: [{ color: "asc" }, { size: "asc" }, { sku: "asc" }],
     take: 2000,
   });
-  return distinctLabels(rows.map((row) => ({ id: row.id, sku: row.sku, label: productLabel(row), phrase: productPhrase(row) }))).map(
+  const named = rows.map((row) => ({ ...row, title: kindLabel(row.title) }));
+  return distinctLabels(named.map((row) => ({ id: row.id, sku: row.sku, label: productLabel(row), phrase: productPhrase(row) }))).map(
     ({ id, label, phrase }) => ({ id, label, phrase }),
   );
 }

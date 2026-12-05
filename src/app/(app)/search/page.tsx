@@ -11,6 +11,7 @@ import { creatorSearchWhere } from "@/lib/creator-search";
 import { db } from "@/lib/db";
 import { formatDay } from "@/lib/format";
 import { GIFT_STATUS_LABELS, GIFT_STATUS_TONES } from "@/lib/gifts";
+import { kindLabel } from "@/lib/product-kind";
 import { displayHandle } from "@/lib/profile-url";
 import { requireUser } from "@/lib/session";
 
@@ -139,7 +140,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
                     {order.campaignCreator.influencer.name}
                   </Link>
                   <p className="truncate text-xs text-muted-foreground">
-                    {order.product.title}
+                    {kindLabel(order.product.title)}
                     {order.product.color ? `, ${order.product.color}` : ""} · {order.product.sku} · {order.campaignCreator.campaign.name} · {formatDay(order.createdAt)}
                     {order.orderNumber ? ` · ${order.orderNumber}` : ""}
                   </p>

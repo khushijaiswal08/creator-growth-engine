@@ -1,4 +1,5 @@
 import type { GiftOrderStatus, Prisma } from "@prisma/client";
+import { kindWhere } from "@/lib/product-kind";
 import { OFFER_STATUS_WHERE } from "@/lib/product-list";
 import type { StatusTone } from "@/lib/status";
 
@@ -53,11 +54,9 @@ export function amazonUrlFor(asin: string | null): string | null {
  * to look at), narrowed to the campaign's product types when it names any.
  */
 export function giftableProductsWhere(campaign: { brandId: string; giftArticles: string[] }): Prisma.ProductWhereInput {
-  return {
-    ...OFFER_STATUS_WHERE.offered,
-    brandId: campaign.brandId,
-    ...(campaign.giftArticles.length > 0 ? { title: { in: campaign.giftArticles } } : {}),
-  };
+  // The chosen kinds match old and new stored titles alike ("Picture Frame" and "Photo Frame": src/lib/product-kind.ts).
+  if (campaign.giftArticles.length === 0) return { ...OFFER_STATUS_WHERE.offered, brandId: campaign.brandId };
+  return { AND: [OFFER_STATUS_WHERE.offered, { brandId: campaign.brandId }, kindWhere(campaign.giftArticles)] };
 }
 
 /** Short reference used as the order id in the Amazon bulk file, so tracking can be matched back. */

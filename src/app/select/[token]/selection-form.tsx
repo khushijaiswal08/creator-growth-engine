@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { usePreservedForm } from "@/components/use-preserved-form";
 import { describeProduct } from "@/lib/product-list";
+import { sortStyles, styleHeading } from "@/lib/product-style";
 import { US_STATES } from "@/lib/us-states";
 
 export type SelectableProduct = {
@@ -24,7 +25,7 @@ export type SelectableProduct = {
   amazonUrl: string | null;
   websiteUrl: string | null;
   imageUrl: string | null;
-  /** The type within the product, e.g. "Ruffle Rectangle" (src/lib/product-style.ts). */
+  /** The type within the product, e.g. "Rectangle & Square" or "Bed Pillow" (src/lib/product-style.ts). */
   style: string;
   /** Every photo of the listing, main one first. */
   photos: string[];
@@ -121,7 +122,7 @@ export function SelectionForm({
     [products, title],
   );
 
-  // The product's types, the most prints first; each shows the photo of its best-stocked print.
+  // The product's types in the website menu's order (5 Dec 2026); each shows the photo of its best-stocked print.
   const styles = useMemo(() => {
     const found = new Map<string, { imageUrl: string | null; photos: string[]; prints: Set<string> }>();
     for (const product of ofTitle) {
@@ -130,10 +131,11 @@ export function SelectionForm({
       entry.prints.add(product.color ?? "");
       found.set(product.style, entry);
     }
-    return [...found]
-      .map(([key, entry]) => ({ key, imageUrl: entry.imageUrl, photos: entry.photos, prints: entry.prints.size }))
-      .sort((a, b) => b.prints - a.prints);
-  }, [ofTitle]);
+    return sortStyles(
+      title,
+      [...found].map(([key, entry]) => ({ key, imageUrl: entry.imageUrl, photos: entry.photos, prints: entry.prints.size })),
+    );
+  }, [ofTitle, title]);
   const style = styles.length === 1 ? styles[0].key : pickedStyle;
   const ofStyle = useMemo(() => (style === null ? [] : ofTitle.filter((product) => product.style === style)), [ofTitle, style]);
 
@@ -267,7 +269,7 @@ export function SelectionForm({
         {title && style !== null && colors.length > 1 ? (
           <fieldset className="grid gap-2">
             <legend className="mb-1.5 text-sm font-medium">
-              {styles.length > 1 ? `${style} ${title.toLowerCase()}: print or colour` : "Print or colour"}{" "}
+              {styles.length > 1 ? `${styleHeading(title, style)}: print or colour` : "Print or colour"}{" "}
               <span className="font-normal text-muted-foreground">
                 ({colors.length} to choose from)
               </span>

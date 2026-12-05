@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { isBrandId } from "@/lib/brands";
+import { KIND_RENAMES, kindLabel, kindWhere } from "@/lib/product-kind";
 import type { StatusTone } from "@/lib/status";
 
 /**
@@ -67,12 +68,21 @@ export function isOfferStatus(value: string): value is OfferStatus {
 /** What the Products screen is narrowed to: search words, one brand, one status. Empty strings mean "any". */
 export type ProductListFilter = { q: string; brand: string; view: string };
 
+/** The new kind names a search word is part of: "photo" -> ["Photo Frame"]. */
+export function renamedKindsMatching(word: string): string[] {
+  const lower = word.toLowerCase();
+  return [...new Set(Object.values(KIND_RENAMES))].filter((label) => label.toLowerCase().includes(lower));
+}
+
 export function productListWhere(filter: ProductListFilter): Prisma.ProductWhereInput {
   const and: Prisma.ProductWhereInput[] = [];
   // Every word must appear somewhere, so "sage tablecloth" finds sage green tablecloths.
   for (const word of filter.q.split(/\s+/).filter(Boolean).slice(0, 6)) {
     const contains = { contains: word, mode: "insensitive" as const };
-    and.push({ OR: [{ sku: contains }, { asin: contains }, { title: contains }, { listingName: contains }, { color: contains }, { size: contains }] });
+    // A word of a renamed kind's new name ("photo", "lampshade", "reversible") also finds products still
+    // stored under the old title ("Picture Frame", "Lamp Shade", "Quilt") until the rename script runs.
+    const renamed = renamedKindsMatching(word);
+    and.push({ OR: [{ sku: contains }, { asin: contains }, { title: contains }, { listingName: contains }, { color: contains }, { size: contains }, ...(renamed.length > 0 ? [kindWhere(renamed)] : [])] });
   }
   if (isBrandId(filter.brand)) and.push({ brandId: filter.brand });
   if (isOfferStatus(filter.view)) and.push(OFFER_STATUS_WHERE[filter.view]);
@@ -83,7 +93,7 @@ export function isFiltered(filter: ProductListFilter): boolean {
   return filter.q.trim() !== "" || isBrandId(filter.brand) || isOfferStatus(filter.view);
 }
 
-/** "Tablecloth, Sage Green, 60x90": the product as the team and creators see it. */
+/** "Tablecloth, Sage Green, 60x90": the product as the team and creators see it (kind as kindLabel shows it). */
 export function describeProduct(product: { title: string; color: string | null; size: string | null }): string {
-  return [product.title, product.color, product.size].filter(Boolean).join(", ");
+  return [kindLabel(product.title), product.color, product.size].filter(Boolean).join(", ");
 }

@@ -9,6 +9,7 @@ import { db, isUniqueViolation } from "@/lib/db";
 import { parseProfileUrl, profileLabel } from "@/lib/profile-url";
 import { field, type FormState } from "@/lib/form";
 import { giftableProductsWhere } from "@/lib/gifts";
+import { kindLabel } from "@/lib/product-kind";
 import { TERMINAL_STATUSES } from "@/lib/next-action";
 import { isEmail } from "@/lib/csv";
 import { checkAddress, MAX_LINES, saveGiftChoice, type GiftItem } from "@/lib/selection-flow";
@@ -64,7 +65,9 @@ async function giftProductsOf(campaign: { brandId: string; giftArticles: string[
     take: 3000,
   });
   if (rows.length === 0) return { ok: false, error: "This campaign offers no products right now. Check its Settings tab." };
-  return { ok: true, products: distinctLabels(rows.map((row) => ({ id: row.id, sku: row.sku, asin: row.asin, type: row.title, label: productLabel(row) }))).map(({ id, type, label, sku, asin }) => ({ id, type, label, sku, asin })) };
+  // Kinds as the website names them, old stored titles included ("Picture Frame" shows as "Photo Frame").
+  const named = rows.map((row) => ({ ...row, title: kindLabel(row.title) }));
+  return { ok: true, products: distinctLabels(named.map((row) => ({ id: row.id, sku: row.sku, asin: row.asin, type: row.title, label: productLabel(row) }))).map(({ id, type, label, sku, asin }) => ({ id, type, label, sku, asin })) };
 }
 
 /** The products this creator's campaign offers, for the two dropdowns, or why no gift can be entered. */

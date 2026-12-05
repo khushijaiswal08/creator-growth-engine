@@ -37,6 +37,7 @@ import { TIER_ORDER } from "@/lib/ranking";
 import { GIFT_STATUS_LABELS, GIFT_STATUS_TONES } from "@/lib/gifts";
 import { CAMPAIGN_TIMINGS_SELECT, deliverySteps, suggestedTemplate } from "@/lib/next-action";
 import { describeProduct } from "@/lib/product-list";
+import { kindLabel } from "@/lib/product-kind";
 import { displayHandle, PLATFORM_LABELS, PLATFORM_SHORT, profileUrl } from "@/lib/profile-url";
 import { requireUser } from "@/lib/session";
 import { CONTENT_STATUS_TONES, CREATOR_STATUS_LABELS, sendBlockedReason, USAGE_TONES } from "@/lib/status";
@@ -563,7 +564,7 @@ export default async function InfluencerPage({
                               {link.campaign.name}
                             </Link>
                             <p className="truncate text-xs text-muted-foreground">
-                              {link.giftOrders[0] ? [link.giftOrders[0].product.title, link.giftOrders[0].product.color].filter(Boolean).join(", ") : "No gift yet"}
+                              {link.giftOrders[0] ? [kindLabel(link.giftOrders[0].product.title), link.giftOrders[0].product.color].filter(Boolean).join(", ") : "No gift yet"}
                               {link.posts.length > 0 ? ` · ${plural(link.posts.length, "post")}` : ""}
                             </p>
                           </div>

@@ -7,6 +7,7 @@
  */
 
 import { capitalize } from "@/lib/format";
+import { LAMPSHADE } from "@/lib/product-kind";
 
 /** The sheet of the workbook that holds the listings. */
 export const LISTING_SHEET = "Template";
@@ -173,6 +174,9 @@ export function isAmazonCopy(listing: AmazonListing, asinsOfOwnSkus: Set<string>
 
 /* ------------------------------------------------------------ product names */
 
+/** "Lamp Shade", "Lampshade", "Lampshad...". */
+const LAMPSHADE_WORDS = /lamp ?shad/i;
+
 /** Amazon's product types, in the words a creator would use. */
 const CATEGORY_NAMES: Record<string, string> = {
   APRON: "Apron",
@@ -185,8 +189,9 @@ const CATEGORY_NAMES: Record<string, string> = {
   DRESS: "Dress",
   DRINK_COASTER: "Coasters",
   FACIAL_TISSUE_HOLDER: "Tissue Box Cover",
-  LAMPSHADE: "Lamp Shade",
-  PICTURE_FRAME: "Picture Frame",
+  // Named as the Cotton Print Club website menu names them (5 Dec 2026): src/lib/product-kind.ts.
+  LAMPSHADE: "Lampshade",
+  PICTURE_FRAME: "Photo Frame",
   PILLOWCASE: "Pillow Cover",
   PLACEMAT: "Placemats",
   RUG: "Rug",
@@ -199,8 +204,8 @@ const CATEGORY_NAMES: Record<string, string> = {
 
 /** Types Amazon uses for several different things: the listing's own name decides. */
 const CATEGORY_BY_WORDING: Record<string, { pattern: RegExp; name: string }[]> = {
-  BLANKET: [{ pattern: /quilt/i, name: "Quilt" }],
-  BEDDING_SET: [{ pattern: /quilt/i, name: "Quilt" }],
+  BLANKET: [{ pattern: /quilt/i, name: "Reversible Quilt" }],
+  BEDDING_SET: [{ pattern: /quilt/i, name: "Reversible Quilt" }],
   HOME: [{ pattern: /stocking/i, name: "Christmas Stocking" }],
   PILLOW: [
     { pattern: /insert/i, name: "Pillow Insert" },
@@ -229,7 +234,12 @@ function titleCase(raw: string): string {
 export function categoryFor(productType: string, listingName: string): string {
   const type = productType.trim().toUpperCase();
   const byWording = CATEGORY_BY_WORDING[type]?.find((rule) => rule.pattern.test(listingName));
-  return byWording?.name ?? CATEGORY_NAMES[type] ?? (titleCase(type) || "Other");
+  if (byWording) return byWording.name;
+  if (CATEGORY_NAMES[type]) return CATEGORY_NAMES[type];
+  // A type Amazon does not know well ("LAMPSHAD_SMALL" made "Lampshad Small") or a shared one ("HOME"):
+  // a listing whose name says lamp shade is a lampshade, whatever the type.
+  const name = titleCase(type) || "Other";
+  return LAMPSHADE_WORDS.test(name) || LAMPSHADE_WORDS.test(listingName) ? LAMPSHADE : name;
 }
 
 /**
@@ -270,14 +280,14 @@ const CATEGORY_BY_NAME: { pattern: RegExp; name: string }[] = [
   { pattern: /pillow insert|cushion insert/i, name: "Pillow Insert" },
   { pattern: /chair (?:pad|cushion)|seat (?:pad|cushion)/i, name: "Chair Cushion" },
   // A quilt set comes with shams: the quilt decides. "Quilted" alone does not make a quilt.
-  { pattern: /\bquilts?\b|quilt set|coverlet/i, name: "Quilt" },
+  { pattern: /\bquilts?\b|quilt set|coverlet/i, name: "Reversible Quilt" },
   { pattern: /pillow ?case|pillow cover|cushion cover|pillow sham|\bshams?\b/i, name: "Pillow Cover" },
   { pattern: /apron/i, name: "Apron" },
   { pattern: /curtain|drape/i, name: "Curtain" },
   { pattern: /\brugs?\b|\bdhurrie/i, name: "Rug" },
   { pattern: /\bdress(?:es)?\b/i, name: "Dress" },
-  { pattern: /lamp ?shade/i, name: "Lamp Shade" },
-  { pattern: /picture frame|photo frame/i, name: "Picture Frame" },
+  { pattern: /lamp ?shade/i, name: "Lampshade" },
+  { pattern: /picture frame|photo frame/i, name: "Photo Frame" },
   { pattern: /journal|notebook/i, name: "Journal" },
   { pattern: /bath towel/i, name: "Bath Towel" },
   { pattern: /dish ?cloth|wash ?cloth/i, name: "Dish Cloth" },

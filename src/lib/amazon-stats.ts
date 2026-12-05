@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { adGroupKey } from "@/lib/amazon-reports";
 import { db } from "@/lib/db";
 import { DAY_MS, dayValueInZone } from "@/lib/format";
+import { kindLabel } from "@/lib/product-kind";
 
 /**
  * What the imported Amazon files say, added up for the pages that show it.
@@ -194,7 +195,7 @@ export async function unitsByMonth(brandIds: string[], monthCount: number, now =
   ]);
   // Only the products whose ASIN a link names exactly (the match is case-sensitive, as the database's would be).
   const linkAsins = new Set(stats.map((row) => row.link.asin!));
-  const asinTitles = new Map(products.filter((product) => linkAsins.has(product.asin!)).map((product) => [product.asin!.toUpperCase(), product.title]));
+  const asinTitles = new Map(products.filter((product) => linkAsins.has(product.asin!)).map((product) => [product.asin!.toUpperCase(), kindLabel(product.title)]));
 
   const groups = new Map<string, { title: string; units: number[]; sales: number[]; fromCreators: number[] }>();
   const group = (title: string) => {
@@ -207,7 +208,8 @@ export async function unitsByMonth(brandIds: string[], monthCount: number, now =
     const at = index(row.month);
     if (at < 0) continue;
     imported[at] = true;
-    const target = group(row.product?.title ?? "Not in the catalogue");
+    // Kinds as shown ("Quilt" and "Reversible Quilt" are one row until the stored titles are renamed).
+    const target = group(row.product ? kindLabel(row.product.title) : "Not in the catalogue");
     target.units[at] += row.unitsOrdered;
     target.sales[at] = Math.round((target.sales[at] + Number(row.orderedProductSales)) * 100) / 100;
   }
@@ -295,7 +297,7 @@ const PRODUCT_LABEL_SELECT = { asin: true, sku: true, title: true, color: true, 
 /** "Tablecloth · Sage · 60 in", for a product row. */
 export function productLabel(product: Pick<ProductLabel, "title" | "color" | "size"> | null | undefined): string {
   if (!product) return "";
-  return [product.title, product.color, product.size].filter(Boolean).join(" · ");
+  return [kindLabel(product.title), product.color, product.size].filter(Boolean).join(" · ");
 }
 
 export type AmazonBrandReport = {

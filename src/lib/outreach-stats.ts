@@ -4,6 +4,7 @@ import { inBatches } from "@/lib/batches";
 import { allowed } from "@/lib/brand-scope";
 import { db } from "@/lib/db";
 import { DAY_MS, startOfDayInZone, startOfWeekInZone, wholePercent } from "@/lib/format";
+import { kindLabel } from "@/lib/product-kind";
 import { TIDY_NOTE } from "@/lib/tidy-up-rules";
 
 /**
@@ -232,7 +233,7 @@ export function waitingRows(creators: WaitingSource[], now = new Date()): Waitin
     if (!arrivedAt) continue;
     const products: string[] = [];
     for (const gift of creator.giftOrders) {
-      const titles = gift.lines.length > 0 ? gift.lines.filter((line) => line.approved !== false).map((line) => line.product.title) : [gift.product.title];
+      const titles = gift.lines.length > 0 ? gift.lines.filter((line) => line.approved !== false).map((line) => kindLabel(line.product.title)) : [kindLabel(gift.product.title)];
       for (const title of titles) if (!products.includes(title)) products.push(title);
     }
     rows.push({

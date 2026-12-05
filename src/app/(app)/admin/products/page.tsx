@@ -22,6 +22,7 @@ import {
   offerStatus,
   productListWhere,
 } from "@/lib/product-list";
+import { kindLabel } from "@/lib/product-kind";
 import { withQuery } from "@/lib/query-string";
 import { requireAdmin } from "@/lib/session";
 
@@ -155,7 +156,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
                         <div className="flex w-64 items-center gap-3 xl:w-80">
                           <ProductPhoto url={product.imageUrl} size={44} className="size-11 shrink-0 rounded-md border" />
                           <div className="min-w-0">
-                            <p className="font-medium">{[product.title, product.color, product.size].filter(Boolean).join(" · ")}</p>
+                            <p className="font-medium">{[kindLabel(product.title), product.color, product.size].filter(Boolean).join(" · ")}</p>
                             {product.listingName ? (
                               <p className="truncate text-xs text-muted-foreground" title={product.listingName}>
                                 {product.listingName}
