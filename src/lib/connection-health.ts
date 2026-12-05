@@ -33,6 +33,21 @@ export const HEALTH_SERVICES: Record<HealthService, { name: string; impact: stri
   },
 };
 
+/**
+ * What to do, from what actually went wrong: the general advice above fits a refused key, but Meta's
+ * "(#10) no permission" and an ERP that is too slow need different steps (seen on live, 5 Dec 2026).
+ */
+export function fixFor(service: HealthService, error: string | null): string {
+  const said = error ?? "";
+  if (service === "post_finder" && /\(#10\)|permission/i.test(said)) {
+    return "Meta has not given the app permission to read other accounts' posts (Business Discovery). The key is fine. This needs Meta's approval for the app (App Review, submitted 17 Nov). Until then, log creators' posts by hand on their page.";
+  }
+  if (service === "erp_products" && /did not answer in time/i.test(said)) {
+    return "The ERP takes longer than Setu can wait to send the product list. The key is fine. Ask Umesh to make the list answer faster (a ready-made list, and a quick \"no change\" reply). Sync now on Admin, Products waits a little longer and may still work.";
+  }
+  return HEALTH_SERVICES[service].fix;
+}
+
 /** A good result is noted at most this often; failures more often, so the time shown stays current. */
 const OK_EVERY_MS = 6 * 60 * 60 * 1000;
 const FAILED_EVERY_MS = 60 * 60 * 1000;
@@ -69,6 +84,6 @@ export async function connectionProblems(now = new Date()): Promise<ConnectionPr
   );
   return latest
     .filter(({ row }) => row && !row.ok && now.getTime() - row.createdAt.getTime() < SHOW_FOR_MS)
-    .map(({ service, row }) => ({ service, ...HEALTH_SERVICES[service], since: row!.createdAt, error: row!.error }))
+    .map(({ service, row }) => ({ service, ...HEALTH_SERVICES[service], fix: fixFor(service, row!.error), since: row!.createdAt, error: row!.error }))
     .sort((a, b) => b.since.getTime() - a.since.getTime());
 }

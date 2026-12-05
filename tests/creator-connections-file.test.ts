@@ -192,3 +192,11 @@ test("a brand's smaller label is found in a Creator Connections campaign name, o
   assert.equal(cornerOf("cotton-print-club", "CPC Block Print- Test product"), null);
   assert.equal(cornerOf("ridhi", "My Whimsical Corner Test"), null);
 });
+
+test("the Admin advice follows what went wrong: Meta's permission refusal and a slow ERP are not told to replace their key", async () => {
+  const { fixFor, HEALTH_SERVICES } = await import("../src/lib/connection-health");
+  assert.match(fixFor("post_finder", "Meta could not be used: (#10) Application does not have permission for this action"), /permission.*key is fine/s);
+  assert.equal(fixFor("post_finder", "Meta refused the key (META_ACCESS_TOKEN expired or invalid)."), HEALTH_SERVICES.post_finder.fix);
+  assert.match(fixFor("erp_products", "The ERP did not answer in time (TimeoutError). It is tried again next hour."), /Umesh.*faster/s);
+  assert.equal(fixFor("erp_products", "The ERP refused Creator Setu's key."), HEALTH_SERVICES.erp_products.fix);
+});
