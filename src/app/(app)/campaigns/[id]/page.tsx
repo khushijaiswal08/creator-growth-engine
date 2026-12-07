@@ -189,7 +189,7 @@ export default async function CampaignPage({ params, searchParams }: { params: P
           Review queue <span className={cn("count-pill", toReview > 0 && "bg-warning-soft text-warning-text")}>{toReview}</span>
         </Link>
         <Link href={tabHref("messages")} className="tab" aria-current={view === "messages" ? "true" : undefined}>
-          Messages
+          Products & messages
         </Link>
         {isAdmin ? (
           <Link href={tabHref("discovery")} className="tab" aria-current={view === "discovery" ? "true" : undefined}>
