@@ -14,15 +14,22 @@ import {
   type DiscoverySummary,
 } from "@/lib/discovery";
 import { checkMarketplaceFields, type FieldCheck } from "@/lib/fetching/adapters/creator-marketplace";
+import { parseMarketplaceFilters, type MarketplaceFilters } from "@/lib/marketplace-filters";
 import { requireUser } from "@/lib/session";
 
 type DiscoveryActionResult ={ ok: true; summary: DiscoverySummary } | { ok: false; error: string };
 
-/** Admin only. Starts a discovery for the campaign and does its first slice. */
-export async function startDiscoveryAction(campaignId: string, source: string): Promise<DiscoveryActionResult> {
+/** Admin only. Starts a discovery for the campaign and does its first slice. `marketplaceFilters` is used for the Creator Marketplace only and kept on the run. */
+export async function startDiscoveryAction(campaignId: string, source: string, marketplaceFilters?: unknown): Promise<DiscoveryActionResult> {
   const user = await requireUser();
   if (user.role !== "admin") return { ok: false, error: "Only an admin can run discovery." };
   if (!DISCOVERY_SOURCES.includes(source as DiscoverySource)) return { ok: false, error: "Unknown discovery source." };
+  let marketplace: MarketplaceFilters | undefined;
+  if (source === "meta_marketplace" && marketplaceFilters !== undefined && marketplaceFilters !== null) {
+    const parsed = parseMarketplaceFilters(marketplaceFilters);
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    marketplace = parsed.filters;
+  }
 
   const campaign = await db.campaign.findFirst({ where: { id: campaignId, ...allowed(user).campaigns }, select: { id: true } });
   if (!campaign) return { ok: false, error: "This campaign no longer exists." };
@@ -33,7 +40,7 @@ export async function startDiscoveryAction(campaignId: string, source: string): 
   });
   if (running) return { ok: false, error: "A discovery is already running for this campaign. Wait for it to finish." };
 
-  const summary = await startDiscovery({ campaignId, source: source as DiscoverySource, userId: user.id });
+  const summary = await startDiscovery({ campaignId, source: source as DiscoverySource, userId: user.id, marketplace });
   revalidateCampaign(campaignId);
   return { ok: true, summary };
 }

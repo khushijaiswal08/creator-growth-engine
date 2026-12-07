@@ -153,6 +153,24 @@ before(async () => {
         if (marketplaceCreator) return answer(200, { id: marketplaceCreator[1], metadata: { fields: [{ name: "username" }, { name: "followers_count" }, { name: "biography" }, { name: "name" }, { name: "username" }] } });
         // Ids only unless fields were asked for, like the Graph API Explorer test of 6 Nov 2026.
         const asked = (url.searchParams.get("fields") ?? "").split(",");
+        // One creator by username, with insights (Meta's documented shape: insights.data[].total_value.value).
+        const lookup = url.searchParams.get("username");
+        if (lookup) {
+          if (lookup === "mk_ghost") return answer(200, { data: [] });
+          if (lookup === "mk_strict" && (url.searchParams.get("fields") ?? "").includes("total_followers,creator_reach")) return answer(400, { error: { message: "(#100) The input period is not supported by the provided metrics", code: 100 } });
+          const periodAsked = (url.searchParams.get("fields") ?? "").includes("time_range(last_14_days)");
+          // Answers 200 but leaves reach out of the combined call; the 14-day call does not say its period.
+          if (lookup === "mk_partial") {
+            const partial = periodAsked ? [{ name: "creator_reach", total_value: { value: 4_100 } }, { name: "creator_engaged_accounts", total_value: { value: 300 } }] : [{ name: "total_followers", total_value: { value: 15_000 } }];
+            return answer(200, { data: [{ id: "c-mk_partial", username: "mk_partial", biography: "Partial", insights: { data: partial } }] });
+          }
+          // One creator on its own, not wrapped in data.
+          if (lookup === "mk_bare") return answer(200, { id: "c-mk_bare", username: "mk_bare", biography: "Bare", insights: { data: [{ name: "total_followers", total_value: { value: 2_000 } }, { name: "creator_reach", time_range: "this_month", total_value: { value: 900 } }, { name: "creator_engaged_accounts", time_range: "this_month", total_value: { value: 80 } }] } });
+          const insights = periodAsked
+            ? [{ name: "creator_reach", period: "overall", time_range: "last_14_days", total_value: { value: 5_400 } }, { name: "creator_engaged_accounts", period: "overall", time_range: "last_14_days", total_value: { value: 800 } }]
+            : [{ name: "total_followers", total_value: { value: 12_000 } }, ...(lookup === "mk_strict" ? [] : [{ name: "creator_reach", time_range: "this_month", total_value: { value: 9_000 } }, { name: "creator_engaged_accounts", values: [{ value: 700 }] }])];
+          return answer(200, { data: [{ id: `c-${lookup}`, username: lookup, biography: `Bio of ${lookup}. Write to hello@${lookup}.example`, country: "IN", is_account_verified: true, category: "Home decor", insights: { data: insights } }] });
+        }
         const shape = (creator: Record<string, unknown>) => (asked.includes("username") ? creator : { id: creator.id });
         const pageOne = [
           { id: "c1", username: "mk_maya", name: "Maya Market", biography: "Table linens and slow living", followers_count: 12_000 },
@@ -3526,13 +3544,114 @@ test("Creator Marketplace: reads pages with the after cursor, adds new creators 
   assert.equal(await db.campaignCreator.count({ where: { campaignId: campaign.id, influencerId: known.id } }), 0, "a known creator is not merged or re-added");
   assert.equal(await db.apiCall.count({ where: { service: "creator_marketplace", ok: true } }) >= 2, true);
 
-  // Without a field list Meta returns ids only: nobody can be added, and the run says what to do.
+  // Without the setting, Meta's documented basic fields are asked for.
+  marketplace.requests.length = 0;
+  const { campaign: basic } = await makeUserAndCampaign("marketplace-basic", ["table linens"]);
+  await withMarketplaceEnv({ META_ACCESS_TOKEN: PAGE_TOKEN, META_MARKETPLACE_FIELDS: undefined }, () => runDiscovery({ campaignId: basic.id, source: "meta_marketplace", userId: user.id }));
+  assert.equal(new URLSearchParams(marketplace.requests[0].query).get("fields"), "id,username,biography,country,is_account_verified,onboarded_status,badges,category,portfolio_url,profile_picture_url");
+
+  // Asking for ids only: nobody can be added, and the run says so.
   marketplace.requests.length = 0;
   const { campaign: idsOnly } = await makeUserAndCampaign("marketplace-ids", ["table linens"]);
-  const bare = await withMarketplaceEnv({ META_ACCESS_TOKEN: PAGE_TOKEN, META_MARKETPLACE_FIELDS: undefined }, () => runDiscovery({ campaignId: idsOnly.id, source: "meta_marketplace", userId: user.id }));
+  const bare = await withMarketplaceEnv({ META_ACCESS_TOKEN: PAGE_TOKEN, META_MARKETPLACE_FIELDS: "id" }, () => runDiscovery({ campaignId: idsOnly.id, source: "meta_marketplace", userId: user.id }));
   assert.deepEqual([bare.status, bare.found, bare.added], ["completed", 0, 0]);
-  assert.equal(marketplace.requests.some((call) => new URLSearchParams(call.query).has("fields")), false, "no fields asked for");
-  assert.match(bare.note ?? "", /returned 6 creators as ids only\. Use "Check available fields"/);
+  assert.equal(new URLSearchParams(marketplace.requests[0].query).get("fields"), "id");
+  assert.match(bare.note ?? "", /6 creators came back without a username and were not added/);
+});
+
+test("Creator Marketplace filters: kept on the run, sent on every slice as Meta's parameters, and the 'not filtered' note goes", async () => {
+  const { startDiscovery, discoverySlice } = await import("@/lib/discovery");
+  const { parseMarketplaceFilters } = await import("@/lib/marketplace-filters");
+  const { user, campaign } = await makeUserAndCampaign("marketplace-filters", ["table linens"]);
+  const parsed = parseMarketplaceFilters({ query: "block print", interests: ["HOME_AND_GARDEN"], minFollowers: 10_000, maxFollowers: 100_000, audienceCountries: ["in"], audienceAgeBuckets: ["25_to_34"] });
+  assert.ok(parsed.ok);
+
+  marketplace.mode = "ok";
+  marketplace.requests.length = 0;
+  const summary = await withMarketplaceEnv({ META_ACCESS_TOKEN: PAGE_TOKEN, META_MARKETPLACE_FIELDS: FIELDS }, async () => {
+    const first = await startDiscovery({ campaignId: campaign.id, source: "meta_marketplace", userId: user.id, marketplace: parsed.filters });
+    assert.equal(first.done, false);
+    // The second slice rebuilds the brief from the stored run, as the job tick does.
+    return discoverySlice(first.runId);
+  });
+  assert.equal(summary.done, true);
+  const run = await db.discoveryRun.findUniqueOrThrow({ where: { id: summary.runId } });
+  assert.deepEqual((run.query as { marketplace?: { interests: string[] } }).marketplace?.interests, ["HOME_AND_GARDEN"]);
+
+  const calls = marketplace.requests.filter((call) => call.path.endsWith("/creator_marketplace_creators"));
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    const query = new URLSearchParams(call.query);
+    assert.equal(query.get("query"), "block print");
+    assert.equal(query.get("creator_interests"), '["HOME_AND_GARDEN"]');
+    assert.equal(query.get("creator_min_followers"), "10000");
+    assert.equal(query.get("creator_max_followers"), "100000");
+    assert.equal(query.get("major_audience_countries"), '["IN"]');
+    assert.equal(query.get("major_audience_age_bucket"), '["25_to_34"]');
+    assert.equal(query.has("access_token"), false);
+  }
+  assert.doesNotMatch(summary.note ?? "", /Not filtered/);
+  assert.match(String((summary.report as { filters?: string }).filters), /Home and garden; keywords "block print"; 10k to 100k followers; audience in IN, aged 25 to 34/);
+});
+
+test("Creator Marketplace live search: one page of rows with the cursor, a creator's details from insights, and picked creators go to the Review queue through the normal checks", async () => {
+  const { searchMarketplaceOnce, getCreatorInsights, marketplaceCandidate } = await import("@/lib/fetching/adapters/creator-marketplace");
+  const { admitPickedCreators } = await import("@/lib/discovery");
+  const { emptyMarketplaceFilters } = await import("@/lib/marketplace-filters");
+  const caller = { token: PAGE_TOKEN, igUserId: "1789" };
+
+  marketplace.mode = "ok";
+  marketplace.requests.length = 0;
+  const filters = { ...emptyMarketplaceFilters(), creatorCountries: ["IN"], verifiedOnly: true };
+  const page = await withMarketplaceEnv({ META_ACCESS_TOKEN: undefined }, () => searchMarketplaceOnce(caller, filters));
+  assert.deepEqual(page.rows.map((row) => row.username), ["mk_maya", "mk_known"]);
+  assert.equal(page.withoutUsername, 1);
+  assert.equal(page.after, "AFTER1", "the cursor only, never paging.next");
+  assert.deepEqual(page.rows[0], { id: "c1", username: "mk_maya", biography: "Table linens and slow living", country: null, verified: null, onboarded: null, badges: [], category: null, portfolioUrl: null, profilePictureUrl: null });
+  const sent = new URLSearchParams(marketplace.requests[0].query);
+  assert.equal(sent.get("creator_countries"), '["IN"]');
+  assert.equal(sent.get("verified_account"), "true");
+  assert.match(sent.get("fields") ?? "", /^id,username,biography,country,is_account_verified/);
+  assert.equal(marketplace.requests[0].auth, `Bearer ${PAGE_TOKEN}`, "the connection's token, in the header");
+  const more = await withMarketplaceEnv({}, () => searchMarketplaceOnce(caller, filters, page.after));
+  assert.equal(more.after, null, "no paging.next on the last page");
+  assert.equal(new URLSearchParams(marketplace.requests.at(-1)!.query).get("after"), "AFTER1");
+
+  // Details: all three metrics in one call.
+  marketplace.requests.length = 0;
+  const maya = await withMarketplaceEnv({}, () => getCreatorInsights(caller, "@mk_maya"));
+  assert.deepEqual(maya && [maya.username, maya.followers, maya.reach, maya.engagedAccounts, maya.period, maya.country, maya.verified], ["mk_maya", 12_000, 9_000, 700, "this_month", "IN", true]);
+  assert.equal(marketplace.requests.length, 1);
+  const asked = new URLSearchParams(marketplace.requests[0].query);
+  assert.equal(asked.get("username"), "mk_maya");
+  assert.equal(asked.get("fields"), "username,biography,country,is_account_verified,category,insights.metrics(total_followers,creator_reach,creator_engaged_accounts)");
+  // Meta refuses the combination: followers, then reach and engaged accounts over the last 14 days.
+  const strict = await withMarketplaceEnv({}, () => getCreatorInsights(caller, "mk_strict"));
+  assert.deepEqual(strict && [strict.followers, strict.reach, strict.engagedAccounts, strict.period], [12_000, 5_400, 800, "last_14_days"]);
+  assert.equal(await withMarketplaceEnv({}, () => getCreatorInsights(caller, "mk_ghost")), null);
+  // Meta answers but leaves reach out: asked again for the last 14 days only, and the period is not left unsaid.
+  marketplace.requests.length = 0;
+  const partial = await withMarketplaceEnv({}, () => getCreatorInsights(caller, "mk_partial"));
+  assert.deepEqual(partial && [partial.followers, partial.reach, partial.engagedAccounts, partial.period], [15_000, 4_100, 300, "last_14_days"]);
+  assert.equal(marketplace.requests.length, 2);
+  // One creator returned without the data wrapper is still read.
+  const bareOne = await withMarketplaceEnv({}, () => getCreatorInsights(caller, "mk_bare"));
+  assert.deepEqual(bareOne && [bareOne.username, bareOne.followers, bareOne.reach], ["mk_bare", 2_000, 900]);
+
+  // Picked creators: added as Discovered with Meta's details; the known one and the do-not-contact one are not added.
+  const { user, campaign } = await makeUserAndCampaign("marketplace-pick", ["table linens"]);
+  await db.suppression.create({ data: { platform: "instagram", handle: "mk_pick_blocked", reason: "asked us to stop" } });
+  await db.influencer.create({ data: { name: "Known pick", profiles: { create: { platform: "instagram", handle: "mk_pick_known" } } } });
+  const details = await withMarketplaceEnv({}, () => Promise.all(["mk_pick_new", "mk_pick_known", "mk_pick_blocked"].map((name) => getCreatorInsights(caller, name))));
+  const picked = await admitPickedCreators({ campaignId: campaign.id, userId: user.id, candidates: details.map((item) => marketplaceCandidate(item!)), filters, quotaUsed: 3, note: null });
+  assert.deepEqual([picked.added, picked.alreadyKnown, picked.skipped], [1, 1, 1]);
+  assert.deepEqual(picked.outcomes, { mk_pick_new: "added", mk_pick_known: "known", mk_pick_blocked: "blocked" });
+  const profile = await db.socialProfile.findUniqueOrThrow({ where: { platform_handle: { platform: "instagram", handle: "mk_pick_new" } }, include: { influencer: { include: { campaigns: true } } } });
+  assert.deepEqual([profile.source, profile.followers, profile.country, profile.influencer.campaigns[0].status, profile.influencer.campaigns[0].discoveryRunId], ["meta_marketplace", 12_000, "IN", "discovered", picked.runId]);
+  const run = await db.discoveryRun.findUniqueOrThrow({ where: { id: picked.runId } });
+  assert.deepEqual([run.status, run.found, run.added, run.quotaUsed, run.cursor], ["completed", 3, 1, 3, null], "a finished run the job tick never picks up");
+  assert.match(run.note ?? "", /Picked by hand from a Creator Marketplace search \(creators in IN; verified only\)/);
+  assert.equal(JSON.stringify(run).includes(PAGE_TOKEN), false);
 });
 
 test("Creator Marketplace: a bad token (190), missing permission, missing settings and Meta's rate limit each stop with a clear message", async () => {
@@ -6293,4 +6412,25 @@ test("Edit details still works when two creators already share an Amazon handle,
   assert.deepEqual(await checkAmazonHandleEdit(first.id, "other_handle", scope), { ok: false, error: "Amazon @other_handle already belongs to Someone Else." });
   const clash = await checkAmazonHandleEdit(other.id, "twin_handle", scope);
   assert.ok(!clash.ok && /^Amazon @twin_handle already belongs to Twin (One|Two)\.$/.test(clash.error));
+});
+
+test("Facebook Login on the live site needs APP_URL, so the return address never comes from the request's Host header", async () => {
+  const { missingMetaLoginSettings } = await import("@/lib/meta-connection");
+  const env = process.env as Record<string, string | undefined>;
+  const saved = { NODE_ENV: env.NODE_ENV, APP_URL: env.APP_URL, META_APP_ID: env.META_APP_ID, META_APP_SECRET: env.META_APP_SECRET, META_LOGIN_CONFIG_ID: env.META_LOGIN_CONFIG_ID };
+  try {
+    Object.assign(env, { META_APP_ID: "1", META_APP_SECRET: "fake", META_LOGIN_CONFIG_ID: "2", APP_URL: "" });
+    env.NODE_ENV = "production";
+    assert.deepEqual(missingMetaLoginSettings(), ["APP_URL"]);
+    env.APP_URL = "https://example.test";
+    assert.deepEqual(missingMetaLoginSettings(), []);
+    env.NODE_ENV = "test";
+    env.APP_URL = "";
+    assert.deepEqual(missingMetaLoginSettings(), [], "local runs may use the request's address");
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+  }
 });

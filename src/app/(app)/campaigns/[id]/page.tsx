@@ -9,12 +9,15 @@ import { ActionMenu, MENU_ITEM_CLASS } from "@/components/action-menu";
 import { Avatar } from "@/components/avatar";
 import { BoardFilter, type BoardFilters } from "@/components/board-filter";
 import { DiscoveryPanel } from "@/components/discovery-panel";
+import { MarketplaceSearch } from "@/components/marketplace-search";
+import { marketplaceSearchOptions } from "@/lib/marketplace-options";
 import { AutomationSettingsForm, CampaignBriefForm, CreatorConnectionsCampaignForm } from "@/components/journey-forms";
 import { CampaignTemplateForm, FeaturedProductsForm } from "@/components/campaign-messages-forms";
 import { MessageButton, MessageComposer } from "@/components/message-button";
 import { EmptyRow } from "@/components/panel";
 import { PipelineBoard, type BoardCard } from "@/components/pipeline-board";
 import { marketplaceFields, missingMarketplaceSettings } from "@/lib/fetching/adapters/creator-marketplace";
+import { marketplaceConnection } from "@/lib/meta-connection";
 import { isWarmth } from "@/lib/reply-reader";
 import { ProfileLinks } from "@/components/profile-links";
 import { ScoringButton } from "@/components/scoring-button";
@@ -728,10 +731,13 @@ async function MessagesView({ campaign }: { campaign: { id: string; name: string
 }
 
 async function DiscoveryView({ campaign }: { campaign: { id: string; nicheKeywords: string[]; negativeKeywords: string[] } }) {
-  const [runs, unscored] = await Promise.all([
+  const [runs, unscored, connection] = await Promise.all([
     db.discoveryRun.findMany({ where: { campaignId: campaign.id }, orderBy: { startedAt: "desc" }, take: 8, include: { startedBy: { select: { name: true } } } }),
     db.campaignCreator.count({ where: unscoredWhere(campaign.id) }),
+    marketplaceConnection().catch(() => null),
   ]);
+  // Only who the search runs as goes to the browser, never the token.
+  const searchAccount = connection ? { igUsername: connection.igUsername, source: connection.source } : null;
   return (
     <div className="grid gap-5">
       <section className="card overflow-hidden">
@@ -747,6 +753,7 @@ async function DiscoveryView({ campaign }: { campaign: { id: string; nicheKeywor
           <ScoringButton campaignId={campaign.id} unscored={unscored} />
         </div>
       </section>
+      <MarketplaceSearch campaignId={campaign.id} account={searchAccount} options={marketplaceSearchOptions()} />
       {runs.length > 0 ? (
         <section className="card overflow-hidden">
           <div className="border-b px-4 py-3">

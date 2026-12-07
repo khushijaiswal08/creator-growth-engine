@@ -36,7 +36,7 @@ function ReportLines({ source, report }: { source: string; report: Record<string
         </li>
         <li>Fields asked for: {r.fieldsRequested && r.fieldsRequested.length > 0 ? r.fieldsRequested.join(", ") : "none yet (Meta returns ids only)"}.</li>
         {r.fieldsReturned && r.fieldsReturned.length > 0 ? <li>Fields Meta returned: {r.fieldsReturned.join(", ")}.</li> : null}
-        <li>{r.keywordFilter ? `Filtered by: ${r.keywordFilter}.` : "Not filtered by the campaign's keywords: Meta's filter for this list is not confirmed yet."}</li>
+        <li>{r.filters ? `Filters sent to Meta: ${r.filters}.` : r.keywordFilter ? `Filtered by: ${r.keywordFilter}.` : "No Marketplace filters were set for this run. To choose creators by industry, reach and audience, use Search Instagram Creator Marketplace below."}</li>
       </ul>
     );
   }
@@ -130,7 +130,7 @@ export function DiscoveryPanel({ campaignId, hasKeywords, marketplace }: { campa
         ) : null}
         <p className="text-muted-foreground">
           {source === "meta_marketplace"
-            ? `Meta's Creator Marketplace list for the connected Instagram business account. Not filtered by this campaign's keywords yet (Meta's filter is not confirmed): a run reads up to 100 creators and AI fit scoring sorts them against the brief. New creators are added as Discovered; nobody is contacted.${marketplace.missing.length === 0 ? "" : ` Not configured yet: ${marketplace.missing.join(" and ")} ${marketplace.missing.length > 1 ? "are" : "is"} missing on the server (the token must be a Page access token).`}${marketplace.fields.length === 0 ? " No creator fields are requested yet, so Meta returns ids only and nobody can be added until the username field is listed." : ""}`
+            ? `Meta's Creator Marketplace list for the Instagram business account in the server settings, without filters: a run reads up to 100 creators and AI fit scoring sorts them against the brief. To search with filters and pick creators by hand, use Search Instagram Creator Marketplace below. New creators are added as Discovered; nobody is contacted.${marketplace.missing.length === 0 ? "" : ` Not configured yet: ${marketplace.missing.join(" and ")} ${marketplace.missing.length > 1 ? "are" : "is"} missing on the server (the token must be a Page access token).`}${marketplace.fields.length === 0 ? " No creator fields are requested yet, so Meta returns ids only and nobody can be added until the username field is listed." : ""}`
             : hasKeywords
               ? "Searches with this campaign's niche keywords and adds new creators as Discovered. Nobody is contacted. A run continues by itself if you leave the page."
               : "Add niche keywords to this campaign before running discovery."}

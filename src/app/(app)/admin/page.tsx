@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { ArchiveSampleButton, SendSummaryButton } from "@/components/admin-forms";
+import { InstagramConnectionPanel } from "@/components/instagram-connection-panel";
 import { MarketplaceFieldsButton } from "@/components/marketplace-fields";
 import { PageHeader, Panel } from "@/components/panel";
 import { db } from "@/lib/db";
@@ -13,6 +14,7 @@ import { hashtagBudget, HASHTAG_LIMIT } from "@/lib/hashtag-quota";
 import { marketplaceStatus } from "@/lib/marketplace-status";
 import { RUN_STATUS_LABELS } from "@/lib/discovery-labels";
 import { mcfConfigured } from "@/lib/mcf";
+import { missingMetaLoginSettings, readLoginConnection } from "@/lib/meta-connection";
 import { BRANDS } from "@/lib/brands";
 import { storageMode } from "@/lib/content-storage";
 import { scoringConfigured, scoringModel } from "@/lib/scoring";
@@ -20,8 +22,11 @@ import { requireAdmin } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Admin" };
 
-export default async function AdminPage() {
+export default async function AdminPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   await requireAdmin();
+  const metaResult = (await searchParams).meta;
+  const missingLogin = missingMetaLoginSettings();
+  const loginConnected = (await readLoginConnection()) !== null;
 
   const [sampleCreators, sampleCampaigns, budget, lastScoring, marketplace, problems] = await Promise.all([
     db.influencer.count({ where: { isSample: true, archived: false } }),
@@ -41,7 +46,9 @@ export default async function AdminPage() {
       // The same two settings as the Creator Marketplace: name only the ones that are empty.
       setting: marketplace.missing.join(" and "),
     },
-    { name: "Instagram Creator Marketplace", ready: marketplace.configured, setting: marketplace.missing.map((name) => (name === "META_ACCESS_TOKEN" ? "META_ACCESS_TOKEN (a Page access token)" : name)).join(" and ") },
+    // Ready with the server settings, or for this browser after "Connect Instagram with Facebook" (one hour).
+    { name: "Instagram Creator Marketplace", ready: marketplace.configured || loginConnected, setting: marketplace.missing.map((name) => (name === "META_ACCESS_TOKEN" ? "META_ACCESS_TOKEN (a Page access token)" : name)).join(" and ") },
+    { name: "Connect Instagram with Facebook (Facebook Login for Business)", ready: missingLogin.length === 0, setting: missingLogin.length > 1 ? `${missingLogin.slice(0, -1).join(", ")} and ${missingLogin.at(-1)}` : missingLogin.join("") },
     { name: `AI fit scoring (${scoringModel()})`, ready: scoringConfigured(), setting: "ANTHROPIC_API_KEY" },
     { name: "Product list from the ERP (hourly)", ready: erpProductsConfigured(), setting: "ERP_PRODUCTS_URL and ERP_PRODUCTS_KEY" },
     { name: "Dropbox for creators' clips", ready: dropboxConfigured(), setting: "DROPBOX_APP_KEY, DROPBOX_APP_SECRET and DROPBOX_REFRESH_TOKEN" },
@@ -93,6 +100,8 @@ export default async function AdminPage() {
             Keys are set in the server environment (.env locally, Site configuration › Environment variables on Netlify) and are never shown here.
           </p>
         </Panel>
+
+        <InstagramConnectionPanel result={typeof metaResult === "string" ? metaResult : null} />
 
         <Panel title="Instagram Creator Marketplace">
           <div className="grid gap-2 p-4">

@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { RUN_STATUS_LABELS, SOURCE_LABELS, type DiscoverySource } from "@/lib/discovery-labels";
 import { getCreatorSource, NotImplementedError, type Candidate, type DiscoveryStep } from "@/lib/fetching";
 import { lookupInstagramAccount, type MetaReport, type PendingPost } from "@/lib/fetching/adapters/meta-free";
+import { describeMarketplaceFilters, parseMarketplaceFilters, type MarketplaceFilters } from "@/lib/marketplace-filters";
 import { normalizeHandle, profileLabel } from "@/lib/profile-url";
 import { profilePostRows } from "@/lib/public-posts";
 import { SLICE_LOCK_MS, unlocked } from "@/lib/run-lock";
@@ -134,14 +135,19 @@ async function admitCandidates(
 }
 
 /** Starts a run and does its first slice. The screen or the job tick does the rest. */
-export async function startDiscovery(args: { campaignId: string; source: DiscoverySource; userId: string }): Promise<DiscoverySummary> {
+export async function startDiscovery(args: { campaignId: string; source: DiscoverySource; userId: string; marketplace?: MarketplaceFilters }): Promise<DiscoverySummary> {
   const campaign = await db.campaign.findUniqueOrThrow({ where: { id: args.campaignId }, select: { id: true, nicheKeywords: true, negativeKeywords: true } });
   const run = await db.discoveryRun.create({
     data: {
       campaignId: campaign.id,
       startedById: args.userId,
       source: args.source,
-      query: { nicheKeywords: campaign.nicheKeywords, negativeKeywords: campaign.negativeKeywords },
+      query: {
+        nicheKeywords: campaign.nicheKeywords,
+        negativeKeywords: campaign.negativeKeywords,
+        // Kept on the run so every slice, from the screen or the job tick, sends the same filters.
+        ...(args.source === "meta_marketplace" && args.marketplace ? { marketplace: args.marketplace as unknown as Prisma.InputJsonObject } : {}),
+      },
       cursor: { phase: "start" },
     },
   });
@@ -177,6 +183,7 @@ export async function discoverySlice(runId: string, now = new Date()): Promise<D
       negativeKeywords: run.campaign.negativeKeywords,
       // YouTube: what is left of today's 80% allowance, counting this run's earlier slices too.
       ...(run.source === "youtube" ? { quotaBudget: (await youtubeBudget(now)).remaining } : {}),
+      ...(run.source === "meta_marketplace" ? { marketplace: runMarketplaceFilters(run.query) ?? undefined } : {}),
     };
     if (adapter.discoverStep) step = await adapter.discoverStep(brief, started ? cursor : null);
     else if (adapter.discover) step = { ...(await adapter.discover(brief)), cursor: null, done: true };
@@ -238,8 +245,73 @@ export async function discoverySlice(runId: string, now = new Date()): Promise<D
   return summarise(updated, step.done);
 }
 
+/** The Creator Marketplace filters stored on a run, or null for a run without them (older runs included). */
+export function runMarketplaceFilters(query: unknown): MarketplaceFilters | null {
+  const stored = query && typeof query === "object" ? (query as { marketplace?: unknown }).marketplace : undefined;
+  if (!stored) return null;
+  const parsed = parseMarketplaceFilters(stored);
+  return parsed.ok ? parsed.filters : null;
+}
+
+export type PickedOutcome = { runId: string; added: number; alreadyKnown: number; skipped: number; outcomes: Record<string, "added" | "known" | "blocked"> };
+
+/**
+ * Creators a person picked from a live Creator Marketplace search go into the
+ * campaign as Discovered through the same checks as a run (already in the
+ * portal, do-not-contact list). The pick is recorded as a finished run, so it
+ * shows under Recent runs and the Review queue can trace it. Nobody is contacted.
+ */
+export async function admitPickedCreators(args: { campaignId: string; userId: string; candidates: Candidate[]; filters: MarketplaceFilters | null; quotaUsed: number; note: string | null }): Promise<PickedOutcome> {
+  const campaign = await db.campaign.findUniqueOrThrow({ where: { id: args.campaignId }, select: { id: true, name: true, nicheKeywords: true, negativeKeywords: true } });
+  const now = new Date();
+  const run = await db.discoveryRun.create({
+    data: {
+      campaignId: campaign.id,
+      startedById: args.userId,
+      source: "meta_marketplace",
+      // Finished from the start: the job tick only picks up running runs, and there is nothing more to fetch.
+      status: "completed",
+      finishedAt: now,
+      query: {
+        nicheKeywords: campaign.nicheKeywords,
+        negativeKeywords: campaign.negativeKeywords,
+        picked: args.candidates.map((candidate) => candidate.handle),
+        ...(args.filters ? { marketplace: args.filters as unknown as Prisma.InputJsonObject } : {}),
+      },
+    },
+  });
+  const admitted = await admitCandidates({ id: run.id, source: "meta_marketplace", campaignId: campaign.id, campaignName: campaign.name }, args.candidates, args.userId);
+  const filterText = args.filters ? describeMarketplaceFilters(args.filters) : null;
+  const note = [`Picked by hand from a Creator Marketplace search${filterText && filterText !== "No filters" ? ` (${filterText})` : ""}.`, args.note].filter(Boolean).join(" ");
+  await db.discoveryRun.update({
+    where: { id: run.id },
+    data: {
+      found: args.candidates.length,
+      added: admitted.added,
+      alreadyKnown: admitted.alreadyKnown,
+      skipped: admitted.skipped,
+      quotaUsed: args.quotaUsed,
+      note,
+    },
+  });
+  await db.activity.create({
+    data: {
+      userId: args.userId,
+      kind: "discovery_run",
+      body: `Sent ${args.candidates.length} creators from a Creator Marketplace search to the Review queue of "${campaign.name}": ${admitted.added} new, ${admitted.alreadyKnown} already known, ${admitted.skipped} on the do-not-contact list.`,
+    },
+  });
+  return {
+    runId: run.id,
+    added: admitted.added,
+    alreadyKnown: admitted.alreadyKnown,
+    skipped: admitted.skipped,
+    outcomes: Object.fromEntries([...admitted.outcomes].map(([key, outcome]) => [key.replace(/^instagram:/, ""), outcome])),
+  };
+}
+
 /** The whole run in one call, for scripts and tests. The screen uses start + slices. */
-export async function runDiscovery(args: { campaignId: string; source: DiscoverySource; userId: string }): Promise<DiscoverySummary> {
+export async function runDiscovery(args: { campaignId: string; source: DiscoverySource; userId: string; marketplace?: MarketplaceFilters }): Promise<DiscoverySummary> {
   let summary = await startDiscovery(args);
   while (!summary.done) summary = await discoverySlice(summary.runId);
   return summary;

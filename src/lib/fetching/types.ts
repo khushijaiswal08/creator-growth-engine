@@ -1,4 +1,5 @@
 import type { DataSource, Platform } from "@prisma/client";
+import type { MarketplaceFilters } from "@/lib/marketplace-filters";
 
 /**
  * What a campaign is looking for. `input` carries the raw payload for the
@@ -13,6 +14,8 @@ export type Brief = {
   input?: string;
   /** For sources with a daily quota: units this run may still spend. Undefined means no cap. */
   quotaBudget?: number;
+  /** Instagram Creator Marketplace only: the filters sent to Meta, kept on the run so every slice sends the same ones. */
+  marketplace?: MarketplaceFilters;
 };
 
 /**
