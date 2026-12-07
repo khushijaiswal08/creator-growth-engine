@@ -6,6 +6,7 @@ import { z } from "zod";
 import { logActivity } from "@/lib/activity";
 import { allowed } from "@/lib/brand-scope";
 import { brandName, isBrandId } from "@/lib/brands";
+import { setCampaignCreatorConnections } from "@/lib/campaign-flags";
 import { deleteEmptyCampaign, setCampaignArchived as archiveOrRestore, type RemovalResult } from "@/lib/campaign-removal";
 import { db } from "@/lib/db";
 import { field, splitKeywords, type FormState } from "@/lib/form";
@@ -75,6 +76,8 @@ export async function createCampaign(_prev: FormState, formData: FormData): Prom
         ...parsed.data,
         nicheKeywords: splitKeywords(field(formData, "nicheKeywords")),
         negativeKeywords: splitKeywords(field(formData, "negativeKeywords")),
+        // 7 Dec 2026: an Amazon Creator Connections campaign, where Send message goes to Amazon first.
+        creatorConnections: formData.get("creatorConnections") === "on",
       },
     });
     await logActivity(tx, {
@@ -109,5 +112,19 @@ export async function updateCampaignBrief(_prev: FormState, formData: FormData):
     await logActivity(tx, { userId: user.id, kind: "campaign_created", body: `Brief and keywords of "${campaign.name}" changed: niche ${nicheKeywords.join(", ") || "none"}; avoid ${negativeKeywords.join(", ") || "none"}.` });
   });
   revalidatePath(`/campaigns/${campaign.id}`);
+  return { message: "Saved." };
+}
+
+/**
+ * 7 Dec 2026: marks a campaign as an Amazon Creator Connections campaign (Send message opens Amazon) or not.
+ * Anyone who may change the campaign's other settings may set it, only for campaigns of their own brand.
+ */
+export async function saveCampaignCreatorConnections(_prev: FormState, formData: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const campaignId = field(formData, "campaignId");
+  const result = await setCampaignCreatorConnections(campaignId, formData.get("creatorConnections") === "on", { userId: user.id, scope: allowed(user) });
+  if (!result.ok) return { error: result.error };
+  revalidatePath(`/campaigns/${campaignId}`);
+  revalidatePath("/today");
   return { message: "Saved." };
 }

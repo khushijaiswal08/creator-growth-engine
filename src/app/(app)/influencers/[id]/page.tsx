@@ -21,6 +21,8 @@ import { CreatorStatusPill, Pill } from "@/components/status-pill";
 import { StatusSelect } from "@/components/status-select";
 import { Tabs } from "@/components/tabs";
 import { openAddress } from "@/lib/address-crypto";
+import { amazonStorefrontUrl } from "@/lib/amazon-handle";
+import { isAmazonCreator } from "@/lib/channels";
 import { suggestedAdGroupName } from "@/lib/amazon-reports";
 import { conversionRate } from "@/lib/amazon-stats";
 import { presignView } from "@/lib/content-storage";
@@ -124,6 +126,7 @@ export default async function InfluencerPage({
               select: {
                 id: true,
                 name: true,
+                creatorConnections: true,
                 ...CAMPAIGN_TIMINGS_SELECT,
               },
             },
@@ -235,7 +238,7 @@ export default async function InfluencerPage({
   const engagement = influencer.profiles.find((profile) => profile.engagementRate !== null)?.engagementRate ?? null;
   const lastPost = influencer.profiles.reduce<Date | null>((best, profile) => (profile.lastPostAt && (!best || profile.lastPostAt > best) ? profile.lastPostAt : best), null);
   const gmv = influencer.amazonMonthlyGmvUsd === null ? null : Number(influencer.amazonMonthlyGmvUsd);
-  const details = { id: influencer.id, name: influencer.name, email: influencer.email, location: influencer.location, usSignal: influencer.usSignal, notes: influencer.notes, affiliateQuote: influencer.affiliateQuote };
+  const details = { id: influencer.id, name: influencer.name, email: influencer.email, location: influencer.location, usSignal: influencer.usSignal, notes: influencer.notes, affiliateQuote: influencer.affiliateQuote, amazonHandle: influencer.amazonHandle };
 
   const targetFor = (link: (typeof links)[number]) => ({
     campaignCreatorId: link.id,
@@ -243,7 +246,9 @@ export default async function InfluencerPage({
     status: link.status,
     profiles: messageProfiles,
     email: influencer.email,
-    amazonCreator: influencer.amazonTier !== null,
+    amazonCreator: isAmazonCreator(influencer),
+    amazonHandle: influencer.amazonHandle,
+    creatorConnections: link.campaign.creatorConnections,
     blockedReason: sendBlockedReason(link.status, suppressed, influencer.archived),
     purpose: suggestedTemplate(link.status, link.nextAction),
   });
@@ -261,7 +266,7 @@ export default async function InfluencerPage({
 
       {notice === "exists" ? (
         <p role="status" className="card mb-4 px-4 py-2.5 text-sm">
-          That profile was already in the system, so you were taken to the existing creator instead of creating a duplicate.
+          That profile or Amazon handle was already in the system, so you were taken to the existing creator instead of creating a duplicate.
         </p>
       ) : null}
 
@@ -284,8 +289,13 @@ export default async function InfluencerPage({
                 {displayHandle(profile.handle)}
               </a>
             ))}
+            {influencer.amazonHandle ? (
+              <a href={amazonStorefrontUrl(influencer.amazonHandle)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 font-semibold text-primary-text hover:underline" title="Amazon storefront">
+                <span className="chip px-1.5 py-0 text-[11px]">Amazon</span>@{influencer.amazonHandle}
+              </a>
+            ) : null}
             {influencer.email ? <span className="text-muted-foreground">{influencer.email}</span> : null}
-            {influencer.profiles.length === 0 && !influencer.email ? <span className="text-muted-foreground">No contact details yet</span> : null}
+            {influencer.profiles.length === 0 && !influencer.email && !influencer.amazonHandle ? <span className="text-muted-foreground">No contact details yet</span> : null}
           </div>
           <dl className="mt-1 flex flex-wrap gap-x-7 gap-y-2">
             <Stat label="Followers" value={followers === null ? "–" : formatCount(followers)} />
@@ -527,6 +537,16 @@ export default async function InfluencerPage({
                     <dd className="break-words">{influencer.email ?? "Not known"}</dd>
                     <dt className="text-muted-foreground">Location</dt>
                     <dd>{influencer.location ?? "Not known"}</dd>
+                    <dt className="text-muted-foreground">Amazon handle</dt>
+                    <dd>
+                      {influencer.amazonHandle ? (
+                        <a href={amazonStorefrontUrl(influencer.amazonHandle)} target="_blank" rel="noopener noreferrer" className="link">
+                          @{influencer.amazonHandle}
+                        </a>
+                      ) : (
+                        <span className="text-muted-foreground">None</span>
+                      )}
+                    </dd>
                     <dt className="text-muted-foreground">US signal</dt>
                     <dd>{influencer.usSignal ?? "Not assessed"}</dd>
                     {influencer.amazonTier || gmv !== null ? (

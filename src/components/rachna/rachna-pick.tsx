@@ -87,7 +87,7 @@ export function RachnaPick({ row }: { row: TaskRow | null }) {
           className="w-full"
           label={buttonLabel(row)}
           icon={verbIcon(row.verb, "size-4")}
-          target={{ campaignCreatorId: row.id, influencerName: row.name, status: row.status, profiles: row.profiles, email: row.email, amazonCreator: row.amazonCreator, blockedReason: row.blockedReason, purpose: row.purpose }}
+          target={{ campaignCreatorId: row.id, influencerName: row.name, status: row.status, profiles: row.profiles, email: row.email, amazonCreator: row.amazonCreator, amazonHandle: row.amazonHandle, creatorConnections: row.creatorConnections, blockedReason: row.blockedReason, purpose: row.purpose }}
         />
       )}
     </section>

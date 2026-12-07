@@ -21,7 +21,7 @@ function FormMessage({ state }: { state: FormState }) {
 }
 
 /** The details the Edit form changes. */
-export type EditableInfluencer = { id: string; name: string; email: string | null; location: string | null; usSignal: number | null; notes: string | null; affiliateQuote: string | null };
+export type EditableInfluencer = { id: string; name: string; email: string | null; location: string | null; usSignal: number | null; notes: string | null; affiliateQuote: string | null; amazonHandle: string | null };
 
 export function EditInfluencerForm({ influencer }: { influencer: EditableInfluencer }) {
   const { state, onSubmit, pending } = usePreservedForm(updateInfluencer);
@@ -45,6 +45,10 @@ export function EditInfluencerForm({ influencer }: { influencer: EditableInfluen
         <div className="grid gap-1.5">
           <Label htmlFor="inf-affiliate">Affiliate quote</Label>
           <Input id="inf-affiliate" name="affiliateQuote" maxLength={200} placeholder="e.g. 10% commission, code PRIYA10" defaultValue={influencer.affiliateQuote ?? ""} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="inf-amazon">Amazon handle</Label>
+          <Input id="inf-amazon" name="amazonHandle" maxLength={200} placeholder="@handle or amazon.com/shop/handle" defaultValue={influencer.amazonHandle ?? ""} />
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="inf-signal">US signal (0-100)</Label>

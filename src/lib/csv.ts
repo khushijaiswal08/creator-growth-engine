@@ -1,5 +1,6 @@
 import type { CreatorStatus, Platform } from "@prisma/client";
 import Papa from "papaparse";
+import { normalizeAmazonHandle } from "@/lib/amazon-handle";
 import { normalizeHandle, parsePlatform } from "@/lib/profile-url";
 import { parseCreatorStatus } from "@/lib/status";
 
@@ -14,9 +15,13 @@ const CSV_COLUMNS = [
   "status",
   "notes",
   "owner_email",
+  "amazon_handle",
 ] as const;
 
 const CSV_REQUIRED_COLUMNS = ["handle", "platform"] as const;
+
+/** Other names a sheet may give the Amazon handle column (after normalizeHeader): "Amazon", "Amazon storefront". */
+const AMAZON_HANDLE_ALIASES = new Set(["amazon", "amazon_handle", "amazon_storefront", "amazon_shop", "amazon_storefront_handle"]);
 
 export const CSV_MAX_ROWS = 2000;
 
@@ -33,15 +38,20 @@ type CsvRow = {
   status: CreatorStatus | null;
   notes: string | null;
   ownerEmail: string | null;
+  /** The creator's Amazon storefront handle, when the row gives one (7 Dec 2026). */
+  amazonHandle: string | null;
   /** Problems with optional cells; the row is still imported. */
   warnings: string[];
 };
+
+/** A row with an Amazon handle and no social profile (7 Dec 2026: Amazon Creator Connections creators). */
+export type AmazonCsvRow = Omit<CsvRow, "platform" | "handle" | "amazonHandle"> & { platform: null; handle: null; amazonHandle: string };
 
 type CsvRowError = { row: number; handle: string; platform: string; reason: string };
 
 type CsvParseResult =
   | { ok: false; error: string }
-  | { ok: true; rows: CsvRow[]; errors: CsvRowError[]; ignoredColumns: string[] };
+  | { ok: true; rows: CsvRow[]; amazonRows: AmazonCsvRow[]; errors: CsvRowError[]; ignoredColumns: string[] };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -88,11 +98,17 @@ export function parseCreatorCsv(text: string): CsvParseResult {
   const parsed = Papa.parse<Record<string, string>>(text, {
     header: true,
     skipEmptyLines: "greedy",
-    transformHeader: normalizeHeader,
+    // "Amazon", "Amazon handle" and "Amazon storefront" all mean the amazon_handle column.
+    transformHeader: (header) => {
+      const name = normalizeHeader(header);
+      return AMAZON_HANDLE_ALIASES.has(name) ? "amazon_handle" : name;
+    },
   });
 
   const headers = parsed.meta.fields ?? [];
-  const missing = CSV_REQUIRED_COLUMNS.filter((column) => !headers.includes(column));
+  // A list of Amazon creators may have no handle or platform column at all: amazon_handle is enough then.
+  const amazonOnly = headers.includes("amazon_handle") && !headers.includes("handle") && !headers.includes("platform");
+  const missing = amazonOnly ? [] : CSV_REQUIRED_COLUMNS.filter((column) => !headers.includes(column));
   if (missing.length > 0) {
     return {
       ok: false,
@@ -110,6 +126,7 @@ export function parseCreatorCsv(text: string): CsvParseResult {
   const ignoredColumns = headers.filter((header) => header && !known.has(header));
 
   const rows: CsvRow[] = [];
+  const amazonRows: AmazonCsvRow[] = [];
   const errors: CsvRowError[] = [];
 
   parsed.data.forEach((record, index) => {
@@ -118,16 +135,36 @@ export function parseCreatorCsv(text: string): CsvParseResult {
 
     const rawHandle = cell("handle");
     const rawPlatform = cell("platform");
+    const rawAmazon = cell("amazon_handle");
     const reject = (reason: string) =>
-      errors.push({ row, handle: rawHandle, platform: rawPlatform, reason });
+      errors.push({ row, handle: rawHandle || rawAmazon, platform: rawPlatform || (rawAmazon ? "amazon" : ""), reason });
 
-    if (!rawHandle) return reject("Handle is empty.");
-    const platform = parsePlatform(rawPlatform);
-    if (!platform) return reject(`Unknown platform "${rawPlatform}".`);
-    const handle = normalizeHandle(platform, rawHandle);
-    if (!handle) return reject(`"${rawHandle}" is not a valid ${platform} handle.`);
+    const amazonHandle = rawAmazon ? normalizeAmazonHandle(rawAmazon) : null;
+    // No social profile: the Amazon handle alone is enough (7 Dec 2026). Only a handle makes the row a social one: a
+    // platform alone (a sheet that fills "Instagram" on every row) does not, so an Amazon-only row is still imported.
+    const socialGiven = Boolean(rawHandle);
+    if (!socialGiven && !rawAmazon) return reject("Handle is empty.");
+    if (!socialGiven && !amazonHandle) return reject(`"${rawAmazon}" is not a valid Amazon handle.`);
 
     const warnings: string[] = [];
+    let platform: Platform | null = null;
+    let handle: string | null = null;
+    if (socialGiven) {
+      platform = parsePlatform(rawPlatform);
+      handle = platform ? normalizeHandle(platform, rawHandle) : null;
+      if (!platform || !handle) {
+        const reason = platform ? `"${rawHandle}" is not a valid ${platform} handle.` : `Unknown platform "${rawPlatform}".`;
+        // A valid Amazon handle still adds the creator; the social handle is left out with a note.
+        if (!amazonHandle) return reject(reason);
+        warnings.push(`${reason} Added by Amazon handle only.`);
+        platform = null;
+        handle = null;
+      } else if (rawAmazon && !amazonHandle) {
+        warnings.push(`Amazon handle "${rawAmazon}" is not valid and was ignored.`);
+      }
+    } else if (rawPlatform) {
+      warnings.push(`Platform "${rawPlatform}" was given without a handle, so it was ignored.`);
+    }
 
     let email: string | null = cell("email").toLowerCase() || null;
     if (email && !isEmail(email)) {
@@ -155,10 +192,8 @@ export function parseCreatorCsv(text: string): CsvParseResult {
       ownerEmail = null;
     }
 
-    rows.push({
+    const rest = {
       row,
-      platform,
-      handle,
       name: cell("name") || null,
       email,
       followers,
@@ -168,8 +203,11 @@ export function parseCreatorCsv(text: string): CsvParseResult {
       notes: cell("notes") || null,
       ownerEmail,
       warnings,
-    });
+    };
+    if (platform && handle) rows.push({ ...rest, platform, handle, amazonHandle });
+    else if (amazonHandle) amazonRows.push({ ...rest, platform: null, handle: null, amazonHandle });
   });
 
-  return { ok: true, rows, errors, ignoredColumns };
+  return { ok: true, rows, amazonRows, errors, ignoredColumns };
 }
+

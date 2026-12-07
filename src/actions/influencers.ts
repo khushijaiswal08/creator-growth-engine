@@ -1,73 +1,16 @@
 "use server";
 
-import type { Platform, Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { logActivity } from "@/lib/activity";
+import { addCreator, attachToCampaign, checkAmazonHandleEdit, enrichProfile, profileFields } from "@/lib/add-creator";
 import { allowed } from "@/lib/brand-scope";
 import { isEmail } from "@/lib/csv";
 import { db, isUniqueViolation } from "@/lib/db";
-import { getCreatorSource, NotImplementedError, type ProfileData } from "@/lib/fetching";
 import { field, optionalField, type FormState } from "@/lib/form";
 import { parseProfileUrl, profileLabel } from "@/lib/profile-url";
 import { requireUser } from "@/lib/session";
-
-/** Asks the configured creator source for profile data; stub adapters fall back to manual entry. */
-async function enrich(platform: Platform, handle: string): Promise<ProfileData> {
-  try {
-    return await getCreatorSource().enrichProfile(platform, handle);
-  } catch (error) {
-    if (error instanceof NotImplementedError) {
-      return getCreatorSource("manual").enrichProfile(platform, handle);
-    }
-    throw error;
-  }
-}
-
-function profileFields(data: ProfileData) {
-  return {
-    platform: data.platform,
-    handle: data.handle,
-    followers: data.followers,
-    engagementRate: data.engagementRate,
-    bio: data.bio,
-    website: data.website,
-    lastFetchedAt: data.fetchedAt,
-    country: data.country,
-    lastPostAt: data.lastPostAt,
-    lastPostUrl: data.lastPostUrl,
-    recentCaptions: data.recentCaptions,
-    fetchNote: data.fetchNote,
-    // Only a source that actually fetched something gets credit for the row.
-    source: data.fetchedAt ? data.source : ("manual" as const),
-  };
-}
-
-/** Adds the influencer to the campaign unless already there. Returns true when a row was created. */
-async function attachToCampaign(
-  tx: Prisma.TransactionClient,
-  args: { campaignId: string; campaignName: string; influencerId: string; userId: string },
-): Promise<boolean> {
-  const existing = await tx.campaignCreator.findUnique({
-    where: {
-      campaignId_influencerId: { campaignId: args.campaignId, influencerId: args.influencerId },
-    },
-    select: { id: true },
-  });
-  if (existing) return false;
-
-  const created = await tx.campaignCreator.create({
-    data: { campaignId: args.campaignId, influencerId: args.influencerId, ownerId: args.userId },
-  });
-  await logActivity(tx, {
-    userId: args.userId,
-    kind: "added_to_campaign",
-    campaignCreatorId: created.id,
-    influencerId: args.influencerId,
-    body: `Added to campaign "${args.campaignName}".`,
-  });
-  return true;
-}
 
 /** True when the creator is also in a campaign outside the given brand's campaigns. */
 async function sharedWithAnotherBrand(influencerId: string, ownCreators: Prisma.CampaignCreatorWhereInput): Promise<boolean> {
@@ -77,83 +20,23 @@ async function sharedWithAnotherBrand(influencerId: string, ownCreators: Prisma.
 export async function addInfluencerByUrl(_prev: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser();
 
-  const parsed = parseProfileUrl(field(formData, "url"));
-  if (!parsed.ok) return { error: parsed.error };
-  const { platform, handle } = parsed.profile;
-
-  const email = optionalField(formData, "email")?.toLowerCase() ?? null;
-  if (email && !isEmail(email)) return { error: "Email is not valid." };
-
-  const scope = allowed(user);
-  const campaignId = optionalField(formData, "campaignId");
-  const campaign = campaignId
-    ? await db.campaign.findFirst({ where: { id: campaignId, ...scope.campaigns }, select: { id: true, name: true } })
-    : null;
-  if (campaignId && !campaign) return { error: "That campaign no longer exists." };
-  // A creator belongs to a brand through a campaign. Without one, someone tied to a brand
-  // would add a creator they could not see afterwards.
-  if (!campaign && scope.brandId) return { error: "Choose a campaign, so the creator is added to your brand." };
-
-  const existing = await db.socialProfile.findUnique({
-    where: { platform_handle: { platform, handle } },
-    select: { influencerId: true },
-  });
-
-  let influencerId: string;
-  let notice = "";
-
-  if (existing) {
-    // One influencer exists once: reuse the record instead of creating a twin.
-    influencerId = existing.influencerId;
-    notice = "exists";
-    if (campaign) {
-      await db.$transaction((tx) =>
-        attachToCampaign(tx, {
-          campaignId: campaign.id,
-          campaignName: campaign.name,
-          influencerId,
-          userId: user.id,
-        }),
-      );
-    }
-  } else {
-    const data = await enrich(platform, handle);
-    const label = profileLabel(platform, handle);
-    try {
-      influencerId = await db.$transaction(async (tx) => {
-        const influencer = await tx.influencer.create({
-          data: {
-            name: optionalField(formData, "name") ?? data.name ?? handle,
-            email: email ?? data.email,
-            location: optionalField(formData, "location") ?? data.location,
-            profiles: { create: profileFields(data) },
-          },
-        });
-        await logActivity(tx, {
-          userId: user.id,
-          kind: "influencer_created",
-          influencerId: influencer.id,
-          body: `Created from profile URL (${label}).`,
-        });
-        if (campaign) {
-          await attachToCampaign(tx, {
-            campaignId: campaign.id,
-            campaignName: campaign.name,
-            influencerId: influencer.id,
-            userId: user.id,
-          });
-        }
-        return influencer.id;
-      });
-    } catch (error) {
-      if (isUniqueViolation(error)) return { error: `${label} was just added by someone else.` };
-      throw error;
-    }
-  }
+  // 7 Dec 2026: a profile link, an Amazon handle, or both (Creator Connections creators often have no profile we know).
+  const result = await addCreator(
+    {
+      url: field(formData, "url"),
+      amazonHandle: field(formData, "amazonHandle"),
+      name: optionalField(formData, "name"),
+      email: optionalField(formData, "email"),
+      location: optionalField(formData, "location"),
+      campaignId: optionalField(formData, "campaignId"),
+    },
+    { userId: user.id, scope: allowed(user) },
+  );
+  if (!result.ok) return { error: result.error };
 
   revalidatePath("/influencers");
-  if (campaign) revalidatePath(`/campaigns/${campaign.id}`);
-  redirect(`/influencers/${influencerId}${notice ? `?notice=${notice}` : ""}`);
+  if (result.campaignId) revalidatePath(`/campaigns/${result.campaignId}`);
+  redirect(`/influencers/${result.influencerId}${result.existed ? "?notice=exists" : ""}`);
 }
 
 export async function addProfileToInfluencer(_prev: FormState, formData: FormData): Promise<FormState> {
@@ -181,7 +64,7 @@ export async function addProfileToInfluencer(_prev: FormState, formData: FormDat
     return { error: owner ? `${label} already belongs to ${owner.name}.` : `${label} already belongs to another creator in the portal.` };
   }
 
-  const data = await enrich(platform, handle);
+  const data = await enrichProfile(platform, handle);
   try {
     await db.$transaction(async (tx) => {
       await tx.socialProfile.create({ data: { influencerId, ...profileFields(data) } });
@@ -218,6 +101,18 @@ export async function updateInfluencer(_prev: FormState, formData: FormData): Pr
     return { error: "US signal must be a whole number from 0 to 100." };
   }
 
+  const scope = allowed(user);
+  const current = await db.influencer.findFirst({ where: { id: influencerId, ...scope.influencers } });
+  if (!current) return { error: "This influencer no longer exists." };
+
+  // 7 Dec 2026: the Amazon storefront handle; a form without the field leaves it as it is.
+  let amazonHandle = current.amazonHandle;
+  if (formData.has("amazonHandle")) {
+    const checked = await checkAmazonHandleEdit(influencerId, field(formData, "amazonHandle"), scope);
+    if (!checked.ok) return { error: checked.error };
+    amazonHandle = checked.handle;
+  }
+
   const next = {
     name,
     email,
@@ -225,10 +120,8 @@ export async function updateInfluencer(_prev: FormState, formData: FormData): Pr
     usSignal,
     notes: optionalField(formData, "notes"),
     affiliateQuote: optionalField(formData, "affiliateQuote"),
+    amazonHandle,
   };
-
-  const current = await db.influencer.findFirst({ where: { id: influencerId, ...allowed(user).influencers } });
-  if (!current) return { error: "This influencer no longer exists." };
 
   const changed = (Object.keys(next) as (keyof typeof next)[]).filter(
     (key) => next[key] !== current[key],
@@ -241,7 +134,7 @@ export async function updateInfluencer(_prev: FormState, formData: FormData): Pr
       userId: user.id,
       kind: "influencer_updated",
       influencerId,
-      body: `Edited ${changed.map((key) => (key === "usSignal" ? "US signal" : key)).join(", ")}.`,
+      body: `Edited ${changed.map((key) => (key === "usSignal" ? "US signal" : key === "amazonHandle" ? "Amazon handle" : key)).join(", ")}.`,
     });
   });
 

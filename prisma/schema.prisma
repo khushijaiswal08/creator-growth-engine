@@ -206,6 +206,9 @@ model Influencer {
   amazonGmvAsOf       DateTime? @db.Date
   // What the creator asks for an affiliate or paid deal, in their words: "10% commission, code PRIYA10".
   affiliateQuote      String?
+  // The creator's Amazon storefront handle, as in amazon.com/shop/<handle>: lowercase, no @ (7 Dec 2026). Setting it
+  // makes them a Creator Connections creator. Not unique, but Add creator and the import treat it as the same person.
+  amazonHandle        String?
   archived            Boolean   @default(false)
   isSample            Boolean   @default(false) // seed data, archived in one click from /admin
   createdAt           DateTime  @default(now())
@@ -220,6 +223,7 @@ model Influencer {
   @@index([email])
   @@index([archived])
   @@index([name])
+  @@index([amazonHandle])
 }
 
 model SocialProfile {
@@ -344,6 +348,8 @@ model Campaign {
   // Products this campaign features (Product ids, in the order the team set): {campaign_products} lists them and
   // the selection link offers only them. Empty means the general behaviour (5 Dec 2026).
   featuredProductIds  String[]       @default([])
+  // An Amazon Creator Connections campaign: Send message goes to Amazon first, whatever the status (7 Dec 2026).
+  creatorConnections  Boolean        @default(false)
   createdAt           DateTime       @default(now())
   updatedAt           DateTime       @updatedAt
 

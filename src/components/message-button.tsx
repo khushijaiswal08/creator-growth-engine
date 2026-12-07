@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { mergeTemplates } from "@/lib/campaign-messages";
-import { AMAZON_CONSOLE_URL, defaultDestination, destinationsFor, mailtoFor, pickTemplate, type Destination, type MessageTarget } from "@/lib/channels";
+import { defaultDestination, destinationsFor, mailtoFor, pickTemplate, type Destination, type MessageTarget } from "@/lib/channels";
 import { messageUrl } from "@/lib/profile-url";
 import { PRE_CONTACT_STATUSES } from "@/lib/status";
 import { fillTemplate, firstName, remainingPlaceholders } from "@/lib/template";
@@ -193,9 +193,16 @@ function ComposerDialog({
     profiles: target.profiles,
     email: target.email ?? (allowed?.ok ? allowed.email : null),
     amazonCreator: target.amazonCreator || (allowed?.ok ? allowed.amazonCreator : false),
+    amazonHandle: target.amazonHandle || (allowed?.ok ? allowed.amazonHandle : null),
+    creatorConnections: target.creatorConnections || (allowed?.ok ? allowed.creatorConnections : false),
   });
+  // An Amazon Creator Connections campaign starts on Amazon, whatever the status (7 Dec 2026).
+  const creatorConnections = Boolean(target.creatorConnections || (allowed?.ok && allowed.creatorConnections));
   const [destinationKey, setDestinationKey] = useState<string | null>(null);
-  const destination = destinations.find((item) => item.key === destinationKey) ?? defaultDestination(destinations, target.status);
+  const destination = destinations.find((item) => item.key === destinationKey) ?? defaultDestination(destinations, target.status, creatorConnections);
+  // The brand's Creator Connections page. Without it the Amazon option only copies: an admin adds the page in Settings.
+  const connectionsUrl = allowed?.ok ? allowed.creatorConnectionsUrl : null;
+  const amazonWithoutPage = destination?.channel === "amazon" && Boolean(allowed?.ok) && !connectionsUrl;
 
   // The general templates until the check returns this creator's campaign messages; then the campaign's own versions
   // replace the general ones they stand in for, and another campaign's never appear (mergeTemplates).
@@ -261,7 +268,9 @@ function ComposerDialog({
       : "");
   const unfilled = remainingPlaceholders(body);
   const where = placeName(destination);
-  const verb = destination?.channel === "email" ? "Open mail app" : `Copy and open ${where}`;
+  // Who to look for in Amazon: their storefront handle when known, else their first name.
+  const amazonName = destination?.channel === "amazon" && destination.handle ? `@${destination.handle}` : firstName(target.influencerName);
+  const verb = destination?.channel === "email" ? "Open mail app" : amazonWithoutPage ? "Copy message" : `Copy and open ${where}`;
 
   function chooseDestination(key: string) {
     setDestinationKey(key);
@@ -277,7 +286,8 @@ function ComposerDialog({
     if (destination.channel === "dm" && destination.platform && destination.handle) {
       url = messageUrl(destination.platform, destination.handle);
     } else if (destination.channel === "amazon") {
-      url = (allowed?.ok && allowed.creatorConnectionsUrl) || AMAZON_CONSOLE_URL;
+      // No page saved for the brand: nothing is opened (7 Dec 2026), the message is only copied.
+      url = connectionsUrl ?? "";
     } else {
       url = mailtoFor(destination.email ?? "", allowed?.ok ? `A gift from ${allowed.brand}` : "A gift for you", text);
     }
@@ -304,7 +314,9 @@ function ComposerDialog({
         );
 
     let opened = false;
-    if (destination.channel === "email") {
+    if (!url) {
+      // Amazon without the brand's Creator Connections page: copy only.
+    } else if (destination.channel === "email") {
       // A mail link hands the message to the mail app and leaves the portal where it is.
       window.location.assign(url);
       opened = true;
@@ -347,10 +359,15 @@ function ComposerDialog({
                 Open it again
               </a>
             </li>
+          ) : outcome.channel === "amazon" && !outcome.url ? (
+            <li>
+              Amazon was not opened: this brand has no Creator Connections page saved yet. An admin pastes the page address in
+              Settings. For now, open Creator Connections yourself, find {amazonName} and paste the message into the thread.
+            </li>
           ) : outcome.channel === "amazon" ? (
             <li>
               {outcome.opened ? "Amazon opened in a new tab. " : "Your browser blocked the new tab. "}
-              In Creator Connections, open the campaign, find {firstName(target.influencerName)} and paste the message into the thread.{" "}
+              In Creator Connections, open the campaign, find {amazonName} and paste the message into the thread.{" "}
               <a href={outcome.url} target="_blank" rel="noopener noreferrer" className="link underline">
                 Open Amazon
               </a>
@@ -386,7 +403,11 @@ function ComposerDialog({
       <DialogHeader>
         <DialogTitle>Message {target.influencerName}</DialogTitle>
         <DialogDescription>
-          {destination?.channel === "email" ? "Opens your mail app with the message ready. " : `Copies the message and opens ${where || "the profile"}. `}
+          {destination?.channel === "email"
+            ? "Opens your mail app with the message ready. "
+            : amazonWithoutPage
+              ? "Copies the message. "
+              : `Copies the message and opens ${where || "the profile"}. `}
           Nothing is sent automatically.
         </DialogDescription>
       </DialogHeader>
@@ -534,8 +555,12 @@ function ComposerDialog({
             </span>
           ) : edited !== null ? (
             "Edited by hand. Changing the channel, template or product resets your edits."
+          ) : amazonWithoutPage ? (
+            <span className="text-warning-text">
+              This brand has no Creator Connections page saved, so Amazon will not open. An admin pastes the page address in Settings.
+            </span>
           ) : destination?.channel === "amazon" ? (
-            "Amazon opens in a new tab. Open the campaign there, find the creator and paste the message into the thread."
+            `Amazon opens in a new tab. Open the campaign there, find ${amazonName} and paste the message into the thread.`
           ) : (
             "You can edit the text before copying."
           )}

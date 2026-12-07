@@ -13,8 +13,9 @@ export const metadata: Metadata = { title: "CSV import" };
 export const maxDuration = 300;
 
 const COLUMNS: { name: string; required?: boolean; help: string }[] = [
-  { name: "handle", required: true, help: "@handle, handle or the profile URL." },
-  { name: "platform", required: true, help: "instagram, tiktok or youtube (ig, tt, yt also work)." },
+  { name: "handle", required: true, help: "@handle, handle or the profile URL. Can be empty when the row has an amazon_handle." },
+  { name: "platform", required: true, help: "instagram, tiktok or youtube (ig, tt, yt also work). Empty with the handle for an Amazon-only creator." },
+  { name: "amazon_handle", help: "The creator's Amazon storefront handle or link (amazon.com/shop/handle). Enough on its own for Amazon Creator Connections creators. Also read from a column called Amazon, Amazon handle or Amazon storefront." },
   { name: "name", help: "The creator's name. Defaults to the handle." },
   { name: "email", help: "Also used to recognise the same person on another platform." },
   { name: "followers", help: "A number. 12,500 and 12.5k both work." },
@@ -54,8 +55,8 @@ export default async function ImportPage() {
             ))}
           </dl>
           <p className="border-t px-4 py-2.5 text-muted-foreground">
-            Rows are matched on platform and handle. An existing profile is never overwritten: only its
-            blank fields are filled.
+            Rows are matched on platform and handle, then email, then Amazon handle. An existing profile is never
+            overwritten: only its blank fields are filled.
           </p>
         </Panel>
       </div>

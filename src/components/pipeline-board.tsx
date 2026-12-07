@@ -32,6 +32,10 @@ export type BoardCard = {
   profiles: { id: string; platform: Platform; handle: string }[];
   email: string | null;
   amazonCreator: boolean;
+  /** Their Amazon storefront handle, when known (7 Dec 2026). */
+  amazonHandle: string | null;
+  /** The campaign is an Amazon Creator Connections campaign: Send message starts on Amazon. */
+  creatorConnections: boolean;
   blockedReason: string | null;
   purpose: TemplatePurpose | null;
   /** The latest reply as Rachna read it. */
@@ -238,7 +242,7 @@ export function PipelineBoard({ cards, done, reviewHref, listHref, now }: { card
                             size="xs"
                             variant={variant}
                             label={verb}
-                            target={{ campaignCreatorId: card.id, influencerName: card.name, status, profiles: card.profiles, email: card.email, amazonCreator: card.amazonCreator, blockedReason: card.blockedReason, purpose: card.purpose }}
+                            target={{ campaignCreatorId: card.id, influencerName: card.name, status, profiles: card.profiles, email: card.email, amazonCreator: card.amazonCreator, amazonHandle: card.amazonHandle, creatorConnections: card.creatorConnections, blockedReason: card.blockedReason, purpose: card.purpose }}
                           />
                         ) : (
                           <span className="shrink-0 text-xs font-semibold text-muted-foreground">Waiting</span>

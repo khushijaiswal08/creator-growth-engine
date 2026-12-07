@@ -5991,3 +5991,306 @@ test("MCF (7 Dec 2026): a seller account's own app keys work without the shared 
   assert.equal(mcfConfigured("cotton-print-club"), false, "restored: CPC has no keys in the other tests");
   assert.equal(mcfConfigured("ridhi"), true);
 });
+
+/* --------------------------------------------------------------------------
+ * Amazon Creator Connections (7 Dec 2026): creators added by their Amazon storefront handle alone, campaigns
+ * marked as Creator Connections campaigns, and the Amazon messages. All names and handles below are made up.
+ * ------------------------------------------------------------------------ */
+
+test("Amazon handle: @name, name and storefront links all give the handle; junk gives nothing", async () => {
+  const { normalizeAmazonHandle, amazonStorefrontUrl } = await import("@/lib/amazon-handle");
+  assert.equal(normalizeAmazonHandle("@Maya.Home"), "maya.home");
+  assert.equal(normalizeAmazonHandle("maya_home"), "maya_home");
+  assert.equal(normalizeAmazonHandle("amazon.com/shop/mayahome"), "mayahome");
+  assert.equal(normalizeAmazonHandle("www.amazon.com/shop/MayaHome/"), "mayahome");
+  assert.equal(normalizeAmazonHandle("https://www.amazon.com/shop/mayahome?ref=cm_sw_r_cp_ud_aipsfshop&listId=X"), "mayahome");
+  assert.equal(normalizeAmazonHandle("amazon.com/shop/influencer-abc123"), "influencer-abc123");
+  assert.equal(normalizeAmazonHandle("https://www.amazon.co.uk/shop/maya-home"), "maya-home");
+  for (const junk of ["", "   ", "@", "a", "maya home", "https://www.instagram.com/mayahome/", "https://www.amazon.com/dp/B0TEST0001", "amazon.com/shop/", "not a handle!", "https://evil.example/shop/maya", null, undefined]) {
+    assert.equal(normalizeAmazonHandle(junk), null, String(junk));
+  }
+  assert.equal(amazonStorefrontUrl("mayahome"), "https://www.amazon.com/shop/mayahome");
+});
+
+test("Add creator: an Amazon handle alone is enough, the same handle is the same person, and one brand cannot reach into another", async () => {
+  const { addCreator, checkAmazonHandleEdit } = await import("@/lib/add-creator");
+  const { allowed, viewed } = await import("@/lib/brand-scope");
+  const { isAmazonCreator } = await import("@/lib/channels");
+  const RIDHI = "ridhi";
+  const CPC = "cotton-print-club";
+  const person = (name: string) => db.user.create({ data: { name, email: `${name}@amazon-add.example`, passwordHash: "x" } });
+  const [aditi, yahika] = await Promise.all([person("aditi-amz"), person("yahika-amz")]);
+  const onCpc = { id: aditi.id, brandId: CPC, viewBrand: CPC };
+  const onRidhi = { id: yahika.id, brandId: RIDHI, viewBrand: RIDHI };
+  const campaign = (name: string, brandId: string) => db.campaign.create({ data: { name, brandId, brief: "Gift linens.", nicheKeywords: [], negativeKeywords: [] } });
+  const [cpcCampaign, ridhiCampaign] = await Promise.all([campaign("AMZ add CPC", CPC), campaign("AMZ add Ridhi", RIDHI)]);
+  const base = { url: "", amazonHandle: "", name: null, email: null, location: null, campaignId: cpcCampaign.id };
+
+  // Neither a profile link nor an Amazon handle: a clear message, nothing written.
+  const none = await addCreator(base, { userId: aditi.id, scope: allowed(onCpc) });
+  assert.deepEqual(none, { ok: false, error: "Paste a profile link or type their Amazon handle. One of the two is needed." });
+  const junk = await addCreator({ ...base, amazonHandle: "not a handle!" }, { userId: aditi.id, scope: allowed(onCpc) });
+  assert.equal(junk.ok, false);
+
+  // The Amazon handle alone: a new creator with no social profile, in the campaign, a Creator Connections creator.
+  const added = await addCreator({ ...base, amazonHandle: "https://www.amazon.com/shop/AmzOnlyMaya?ref=x", name: "Maya Amazon" }, { userId: aditi.id, scope: allowed(onCpc) });
+  assert.ok(added.ok && !added.existed);
+  const maya = await db.influencer.findUniqueOrThrow({ where: { id: added.influencerId }, include: { profiles: true, campaigns: true } });
+  assert.deepEqual([maya.name, maya.amazonHandle, maya.profiles.length, maya.campaigns.map((link) => link.campaignId)], ["Maya Amazon", "amzonlymaya", 0, [cpcCampaign.id]]);
+  assert.equal(isAmazonCreator(maya), true, "an Amazon handle makes them a Creator Connections creator");
+
+  // The same handle typed again, in any spelling: the same person, never a twin.
+  const again = await addCreator({ ...base, amazonHandle: "@AMZONLYMAYA" }, { userId: aditi.id, scope: allowed(onCpc) });
+  assert.ok(again.ok && again.existed && again.influencerId === maya.id);
+  assert.equal(await db.influencer.count({ where: { amazonHandle: "amzonlymaya" } }), 1);
+  // A profile link with the same Amazon handle: the profile is added to her, not a new person.
+  const withProfile = await addCreator({ ...base, url: "https://www.instagram.com/amz_maya_ig/", amazonHandle: "amzonlymaya" }, { userId: aditi.id, scope: allowed(onCpc) });
+  assert.ok(withProfile.ok && withProfile.influencerId === maya.id);
+  assert.deepEqual((await db.socialProfile.findMany({ where: { influencerId: maya.id } })).map((p) => p.handle), ["amz_maya_ig"]);
+
+  // Brand isolation: a Ridhi-only person cannot put anyone in a CPC campaign, cannot open or edit the CPC creator,
+  // and a clash with a CPC creator's handle never names her.
+  const intoCpc = await addCreator({ ...base, amazonHandle: "amz_ridhi_try" }, { userId: yahika.id, scope: allowed(onRidhi) });
+  assert.deepEqual(intoCpc, { ok: false, error: "That campaign no longer exists." });
+  assert.equal(await db.influencer.count({ where: { amazonHandle: "amz_ridhi_try" } }), 0);
+  const noCampaign = await addCreator({ ...base, campaignId: null, amazonHandle: "amz_ridhi_try" }, { userId: yahika.id, scope: allowed(onRidhi) });
+  assert.equal(noCampaign.ok, false, "someone tied to a brand must choose a campaign");
+  assert.equal(await db.influencer.findFirst({ where: { id: maya.id, ...allowed(onRidhi).influencers } }), null, "the CPC creator is not found from Ridhi");
+  assert.equal(await db.influencer.count({ where: { amazonHandle: "amzonlymaya", ...viewed(onRidhi).influencers } }), 0, "nor her Amazon handle");
+  const ridhiOwn = await addCreator({ ...base, campaignId: ridhiCampaign.id, amazonHandle: "amz_ridhi_own" }, { userId: yahika.id, scope: allowed(onRidhi) });
+  assert.ok(ridhiOwn.ok);
+  const clash = await checkAmazonHandleEdit(ridhiOwn.influencerId, "amzonlymaya", allowed(onRidhi));
+  assert.deepEqual(clash, { ok: false, error: "Amazon @amzonlymaya already belongs to another creator in the portal." }, "the other brand's creator is not named");
+  const clashSeen = await checkAmazonHandleEdit(ridhiOwn.influencerId, "amzonlymaya", allowed({ id: aditi.id, brandId: null, viewBrand: null }));
+  assert.deepEqual(clashSeen, { ok: false, error: "Amazon @amzonlymaya already belongs to Maya Amazon." });
+  assert.deepEqual(await checkAmazonHandleEdit(ridhiOwn.influencerId, "", allowed(onRidhi)), { ok: true, handle: null }, "blank clears it");
+  assert.deepEqual(await checkAmazonHandleEdit(ridhiOwn.influencerId, "amazon.com/shop/amz_ridhi_new", allowed(onRidhi)), { ok: true, handle: "amz_ridhi_new" });
+  // The edit action finds the creator through the person's own brand before it reads the handle.
+  const actions = readFileSync("src/actions/influencers.ts", "utf8");
+  const update = actions.slice(actions.indexOf("export async function updateInfluencer"));
+  assert.ok(update.indexOf("...scope.influencers") > 0 && update.indexOf("...scope.influencers") < update.indexOf("checkAmazonHandleEdit("), "update: inside the brand first");
+  assert.ok(actions.includes("addCreator(") && actions.includes("scope: allowed(user)"), "Add creator uses the person's brand scope");
+});
+
+test("CSV import: a row with only an Amazon handle adds the creator once, and the same handle later links to them", async () => {
+  const { importCreators } = await import("@/lib/creator-import");
+  const { parseCreatorCsv } = await import("@/lib/csv");
+  const { allowed } = await import("@/lib/brand-scope");
+  const user = await db.user.create({ data: { name: "csv amz", email: "csv-amz@example.com", passwordHash: "x" } });
+  const CPC = "cotton-print-club";
+  const [mine, theirs] = await Promise.all([
+    db.campaign.create({ data: { name: "AMZ import CPC", brandId: CPC, brief: "Gift linens.", nicheKeywords: [], negativeKeywords: [] } }),
+    db.campaign.create({ data: { name: "AMZ import Ridhi", brandId: "ridhi", brief: "Gift linens.", nicheKeywords: [], negativeKeywords: [] } }),
+  ]);
+  const onCpc = { id: user.id, brandId: CPC, viewBrand: CPC };
+
+  // The column may be called "Amazon", "Amazon handle" or "Amazon storefront"; a sheet of only Amazon creators needs no handle or platform.
+  for (const header of ["Amazon", "Amazon handle", "Amazon storefront", "amazon_handle"]) {
+    const parsed = parseCreatorCsv(`name,${header}\nOne,amazon.com/shop/csv_alias_one\n`);
+    assert.ok(parsed.ok && parsed.amazonRows[0]?.amazonHandle === "csv_alias_one" && parsed.rows.length === 0, header);
+  }
+
+  const csv = [
+    "handle,platform,name,email,amazon handle,campaign,status",
+    ",,Amazon Only,,https://www.amazon.com/shop/csv_amz_only?ref=abc,,",
+    "@csv_amz_ig,instagram,Both Ways,,csv_amz_both,,contacted",
+    ",,,,@CSV_AMZ_ONLY,,",
+    ",,Junk,,not a handle!,,",
+    "csv_amz_second_ig,instagram,,,csv_amz_only,AMZ import Ridhi,",
+  ].join("\n");
+  const report = await importCreators(csv, { userId: user.id, scope: allowed(onCpc), fallbackCampaignId: mine.id, fileName: "amazon.csv" });
+  assert.ok(report.ok);
+  assert.deepEqual([report.added, report.updated, report.skipped], [3, 0, 2], JSON.stringify(report.details));
+  assert.equal(report.details.find((detail) => detail.row === 5)?.outcome, "skipped", "an invalid Amazon handle is skipped with a reason");
+
+  const only = await db.influencer.findMany({ where: { amazonHandle: "csv_amz_only" }, include: { profiles: true, campaigns: true } });
+  assert.equal(only.length, 1, "the same Amazon handle twice is one person");
+  assert.equal(only[0].name, "Amazon Only");
+  // The later row with a profile and the same Amazon handle added the profile to her, in the brand's campaign only.
+  assert.deepEqual(only[0].profiles.map((profile) => profile.handle), ["csv_amz_second_ig"]);
+  assert.deepEqual(only[0].campaigns.map((link) => link.campaignId), [mine.id]);
+  assert.equal(await db.campaignCreator.count({ where: { campaignId: theirs.id } }), 0, "the other brand's campaign cannot be named");
+  const both = await db.influencer.findFirstOrThrow({ where: { profiles: { some: { handle: "csv_amz_ig" } } } });
+  assert.equal(both.amazonHandle, "csv_amz_both");
+
+  // The same file again: nothing new.
+  const again = await importCreators(csv, { userId: user.id, scope: allowed(onCpc), fallbackCampaignId: mine.id, fileName: "amazon.csv" });
+  assert.ok(again.ok);
+  assert.equal(again.added, 0);
+  assert.equal(await db.influencer.count({ where: { amazonHandle: { in: ["csv_amz_only", "csv_amz_both"] } } }), 2);
+
+  // The old column set still needs handle and platform.
+  const old = parseCreatorCsv("name,email\nX,x@example.com\n");
+  assert.equal(old.ok, false);
+});
+
+test("Creator Connections campaigns: Send message starts on Amazon whatever the status; elsewhere Instagram stays first; Amazon templates are picked there", async () => {
+  const { destinationsFor, defaultDestination, pickTemplate } = await import("@/lib/channels");
+  const { DEFAULT_TEMPLATES } = await import("@/lib/default-templates");
+  const profiles = [{ id: "p1", platform: "instagram" as const, handle: "cc_maya" }];
+
+  // In a Creator Connections campaign: Amazon first and default, even once contacted, even with Instagram.
+  const inCc = destinationsFor({ profiles, email: "m@example.com", amazonHandle: "ccmaya", creatorConnections: true });
+  assert.deepEqual(inCc.map((destination) => destination.channel), ["amazon", "dm", "email"]);
+  assert.equal(inCc[0].label, "Amazon Creator Connections @ccmaya");
+  for (const status of ["approved", "contacted", "interested", "content_expected"] as const) {
+    assert.equal(defaultDestination(inCc, status, true)?.channel, "amazon", status);
+  }
+  // A creator with no Amazon details at all still gets the Amazon option inside such a campaign.
+  assert.deepEqual(destinationsFor({ profiles, creatorConnections: true }).map((destination) => destination.label), ["Amazon Creator Connections", "Instagram DM @cc_maya"]);
+
+  // Elsewhere: today's rule. Instagram stays default for a contacted creator, and a creator with no Amazon signal has no Amazon option.
+  assert.deepEqual(destinationsFor({ profiles }).map((destination) => destination.channel), ["dm"]);
+  const outside = destinationsFor({ profiles, amazonHandle: "ccmaya" });
+  assert.deepEqual(outside.map((destination) => destination.channel), ["dm", "amazon"]);
+  assert.equal(defaultDestination(outside, "contacted")?.channel, "dm");
+  assert.equal(defaultDestination(outside, "approved")?.channel, "amazon", "not yet contacted: Amazon, where they applied");
+
+  // The Amazon templates: no greeting, no teammate, picked only on the Amazon channel.
+  const names = DEFAULT_TEMPLATES.map((template) => template.name);
+  assert.ok(names.includes("Amazon: product selection link") && names.includes("Amazon: collab and affiliate"));
+  const selection = DEFAULT_TEMPLATES.find((template) => template.name === "Amazon: product selection link")!;
+  const plainSelection = DEFAULT_TEMPLATES.find((template) => template.name === "Product selection link")!;
+  assert.equal(selection.purpose, plainSelection.purpose);
+  assert.ok(selection.body.includes("{selection_link}"));
+  const collab = DEFAULT_TEMPLATES.find((template) => template.name === "Amazon: collab and affiliate")!;
+  assert.match(collab.body, /collaborate/);
+  assert.match(collab.body, /email or your Instagram/);
+  for (const template of [selection, collab]) assert.ok(!/^\s*(Hi|Hello|Hey|Dear)\b/i.test(template.body) && !template.body.includes("{sender}") && !template.body.includes("{name}"), template.name);
+  const templates = DEFAULT_TEMPLATES.map((template, index) => ({ id: `t${index}`, ...template }));
+  const idOf = (name: string) => templates.find((template) => template.name === name)!.id;
+  assert.equal(pickTemplate(templates, "selection", "amazon")?.id, idOf("Amazon: product selection link"));
+  assert.equal(pickTemplate(templates, "selection", "dm")?.id, idOf("Product selection link"));
+  assert.equal(pickTemplate(templates, "other", "amazon")?.id, idOf("Amazon: collab and affiliate"));
+  assert.equal(pickTemplate(templates, "other", "dm")?.id, idOf("Thank you"));
+  assert.equal(pickTemplate(templates, "first", "amazon")?.id, idOf("Amazon: first message"));
+
+  // Every page that builds a Message target passes the new signals.
+  for (const file of ["src/app/(app)/campaigns/[id]/page.tsx", "src/app/(app)/influencers/[id]/page.tsx", "src/app/(app)/today/page.tsx", "src/actions/find-creators.ts", "src/lib/creator-card-data.ts", "src/components/task-list.tsx", "src/components/rachna/rachna-pick.tsx", "src/components/pipeline-board.tsx", "src/components/home-actions.tsx"]) {
+    const text = readFileSync(file, "utf8");
+    assert.ok(text.includes("amazonHandle") && text.includes("creatorConnections"), file);
+    assert.ok(!text.includes("amazonCreator: row.influencer.amazonTier !== null") && !text.includes("amazonCreator: influencer.amazonTier !== null"), `${file} uses isAmazonCreator`);
+  }
+  const window = readFileSync("src/components/message-button.tsx", "utf8");
+  assert.ok(window.includes("defaultDestination(destinations, target.status, creatorConnections)"));
+  assert.ok(!window.includes("AMAZON_CONSOLE_URL"), "no page saved: nothing is opened instead of a guess");
+});
+
+test("Creator Connections campaigns: the migration marks campaigns named so, the checkbox stays inside the brand, and the server tells the Message window", async () => {
+  const { setCampaignCreatorConnections } = await import("@/lib/campaign-flags");
+  const { allowed } = await import("@/lib/brand-scope");
+  const { addMissingAmazonTemplates, AMAZON_DEFAULT_TEMPLATES } = await import("@/lib/amazon-templates");
+
+  // The migration's own UPDATE, run again on campaigns made now: names with "Creator Connections" in any case only.
+  const sql = readFileSync("prisma/migrations/20261207120000_amazon_creator_connections/migration.sql", "utf8");
+  assert.ok(!/\b(DROP|DELETE|TRUNCATE)\b/i.test(sql), "additive only");
+  const update = /UPDATE "Campaign"[^;]+;/.exec(sql)?.[0];
+  assert.ok(update);
+  const make = (name: string) => db.campaign.create({ data: { name, brandId: "cotton-print-club", brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const [named, lower, plain] = await Promise.all([make("CPC Creator Connections Dec"), make("mig creator connections test"), make("CPC Christmas gifting")]);
+  assert.equal((await db.campaign.findUniqueOrThrow({ where: { id: named.id } })).creatorConnections, false, "off by default");
+  await db.$executeRawUnsafe(update);
+  const flags = await db.campaign.findMany({ where: { id: { in: [named.id, lower.id, plain.id] } }, select: { id: true, creatorConnections: true } });
+  assert.deepEqual(Object.fromEntries(flags.map((row) => [row.id, row.creatorConnections])), { [named.id]: true, [lower.id]: true, [plain.id]: false });
+
+  // The checkbox: inside the brand only.
+  const user = await db.user.create({ data: { name: "flag person", email: "flag@amazon-cc.example", passwordHash: "x" } });
+  const onRidhi = allowed({ id: user.id, brandId: "ridhi", viewBrand: "ridhi" });
+  const onCpc = allowed({ id: user.id, brandId: "cotton-print-club", viewBrand: "cotton-print-club" });
+  assert.deepEqual(await setCampaignCreatorConnections(plain.id, true, { userId: user.id, scope: onRidhi }), { ok: false, error: "This campaign no longer exists." });
+  assert.equal((await db.campaign.findUniqueOrThrow({ where: { id: plain.id } })).creatorConnections, false);
+  assert.deepEqual(await setCampaignCreatorConnections(plain.id, true, { userId: user.id, scope: onCpc }), { ok: true, changed: true });
+  assert.equal((await db.campaign.findUniqueOrThrow({ where: { id: plain.id } })).creatorConnections, true);
+  const action = readFileSync("src/actions/campaigns.ts", "utf8");
+  const save = action.slice(action.indexOf("export async function saveCampaignCreatorConnections"));
+  assert.ok(save.indexOf("requireUser()") > 0 && save.indexOf("scope: allowed(user)") > save.indexOf("requireUser()"), "signed in, inside the brand");
+  assert.ok(action.includes('creatorConnections: formData.get("creatorConnections") === "on"'), "New campaign has the checkbox");
+
+  // The Message window's server check returns the campaign flag and the Amazon handle with the creator.
+  const messages = readFileSync("src/actions/messages.ts", "utf8");
+  assert.ok(messages.includes("creatorConnections: campaign.creatorConnections") && messages.includes("amazonHandle: sendable.creator.influencer.amazonHandle"));
+
+  // Deploy-day script logic: a dry run writes nothing, apply adds only the missing ones, never touching an existing one.
+  const edited = await db.template.create({ data: { name: "Amazon: product selection link", purpose: "selection", body: "The team's own words {selection_link}" } });
+  const dry = await addMissingAmazonTemplates(db, false);
+  assert.deepEqual(dry.sort(), AMAZON_DEFAULT_TEMPLATES.map((t) => t.name).filter((name) => name !== "Amazon: product selection link").sort());
+  assert.equal(await db.template.count({ where: { name: "Amazon: collab and affiliate" } }), 0, "dry run writes nothing");
+  await addMissingAmazonTemplates(db, true);
+  assert.equal(await db.template.count({ where: { name: "Amazon: collab and affiliate", campaignId: null } }), 1);
+  assert.equal((await db.template.findUniqueOrThrow({ where: { id: edited.id } })).body, "The team's own words {selection_link}", "an existing template is never overwritten");
+  assert.deepEqual(await addMissingAmazonTemplates(db, true), [], "a second run adds nothing");
+  const script = readFileSync("scripts/add-amazon-templates.ts", "utf8");
+  assert.ok(script.indexOf("DATABASE_URL") < script.indexOf('import("@prisma/client")') && script.includes("process.exit(1)"), "refuses to run without DATABASE_URL");
+});
+
+test("Home's Creator Connections tab, column and counts include creators added by Amazon handle and rows in Creator Connections campaigns (7 Dec 2026)", async () => {
+  const { CREATOR_CONNECTIONS_ROW } = await import("@/lib/channels");
+  const CPC = "cotton-print-club";
+  const make = (name: string, creatorConnections: boolean) =>
+    db.campaign.create({ data: { name, brandId: CPC, brief: "Gift linens.", nicheKeywords: [], negativeKeywords: [], creatorConnections } });
+  const [ccCampaign, plainCampaign] = await Promise.all([make("Home CC campaign", true), make("Home plain campaign", false)]);
+  const creator = (name: string, data: { amazonHandle?: string; amazonTier?: string } = {}) => db.influencer.create({ data: { name, ...data } });
+  const [byHandle, byTier, plainInCc, plainElsewhere] = await Promise.all([
+    creator("Home handle only", { amazonHandle: "home_handle_only" }),
+    creator("Home tier only", { amazonTier: "Gold" }),
+    creator("Home plain in CC"),
+    creator("Home plain elsewhere"),
+  ]);
+  const link = (campaignId: string, influencerId: string) => db.campaignCreator.create({ data: { campaignId, influencerId } });
+  const rows = await Promise.all([link(plainCampaign.id, byHandle.id), link(plainCampaign.id, byTier.id), link(ccCampaign.id, plainInCc.id), link(plainCampaign.id, plainElsewhere.id)]);
+  const ids = rows.map((row) => row.id);
+  // The rule sits inside AND next to another OR, the way Home combines it with its own checks.
+  const found = await db.campaignCreator.findMany({
+    where: { id: { in: ids }, OR: [{ status: { not: "completed" } }], AND: [CREATOR_CONNECTIONS_ROW], influencer: { archived: false } },
+    select: { influencerId: true },
+  });
+  assert.deepEqual(new Set(found.map((row) => row.influencerId)), new Set([byHandle.id, byTier.id, plainInCc.id]), "handle, tier and Creator Connections campaign count; a plain creator in a plain campaign does not");
+
+  // Home uses the shared rule everywhere, not the old tier-only check.
+  const home = readFileSync("src/app/(app)/today/page.tsx", "utf8");
+  assert.ok(!home.includes("amazonTier: { not: null }"), "no tier-only rule left on Home");
+  assert.ok(home.includes("AND: [CREATOR_CONNECTIONS_ROW]"));
+  assert.ok(/narrowed = \{ \.\.\.\(amazonOnly \? ccRow/.test(home), "the ?source=amazon list uses the rule");
+  assert.ok(home.includes("where: { ...dueAny, ...ccRow }"), "the Creator Connections due count uses the rule");
+});
+
+test("CSV import: an Amazon-only row is kept when the sheet fills the platform column but the handle is blank (7 Dec 2026)", async () => {
+  const { parseCreatorCsv } = await import("@/lib/csv");
+  const parsed = parseCreatorCsv(
+    [
+      "handle,platform,name,amazon_handle",
+      ",Instagram,Priya,@priyafinds",
+      "bad handle!,Instagram,Bad Social,@goodamazon",
+      "someone,Myspace,Wrong Platform,amazon.com/shop/wrongplatformamz",
+      ",Instagram,Nothing,",
+      "@real_ig,Instagram,Real,",
+    ].join("\n"),
+  );
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.amazonRows.map((row) => row.amazonHandle), ["priyafinds", "goodamazon", "wrongplatformamz"]);
+  assert.match(parsed.amazonRows[0].warnings.join(" "), /Platform "Instagram" was given without a handle/);
+  assert.match(parsed.amazonRows[1].warnings.join(" "), /not a valid instagram handle\. Added by Amazon handle only\./);
+  assert.match(parsed.amazonRows[2].warnings.join(" "), /Unknown platform "Myspace"\. Added by Amazon handle only\./);
+  assert.deepEqual(parsed.rows.map((row) => row.handle), ["real_ig"]);
+  assert.deepEqual(parsed.errors.map((error) => [error.row, error.reason]), [[5, "Handle is empty."]], "a platform alone with no Amazon handle is still refused");
+});
+
+test("Edit details still works when two creators already share an Amazon handle, while a new clash is refused (7 Dec 2026)", async () => {
+  const { checkAmazonHandleEdit } = await import("@/lib/add-creator");
+  const { allowed } = await import("@/lib/brand-scope");
+  const user = await db.user.create({ data: { name: "twin editor", email: "twin-editor@amazon-edit.example", passwordHash: "x" } });
+  const scope = allowed({ id: user.id, brandId: null, viewBrand: null });
+  // Two near-simultaneous adds left two creators with the same handle.
+  const [first, second, other] = await Promise.all([
+    db.influencer.create({ data: { name: "Twin One", amazonHandle: "twin_handle" } }),
+    db.influencer.create({ data: { name: "Twin Two", amazonHandle: "twin_handle" } }),
+    db.influencer.create({ data: { name: "Someone Else", amazonHandle: "other_handle" } }),
+  ]);
+  // The edit form posts the unchanged handle (in any spelling): accepted on both.
+  assert.deepEqual(await checkAmazonHandleEdit(first.id, "twin_handle", scope), { ok: true, handle: "twin_handle" });
+  assert.deepEqual(await checkAmazonHandleEdit(second.id, "@Twin_Handle", scope), { ok: true, handle: "twin_handle" });
+  // Changing to a handle someone else has is still refused.
+  assert.deepEqual(await checkAmazonHandleEdit(first.id, "other_handle", scope), { ok: false, error: "Amazon @other_handle already belongs to Someone Else." });
+  const clash = await checkAmazonHandleEdit(other.id, "twin_handle", scope);
+  assert.ok(!clash.ok && /^Amazon @twin_handle already belongs to Twin (One|Two)\.$/.test(clash.error));
+});

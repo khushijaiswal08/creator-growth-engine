@@ -30,8 +30,12 @@ type Reachable = {
   profiles: { id: string; platform: Platform; handle: string }[];
   /** The creator's email, when known. */
   email?: string | null;
-  /** True for creators who came through Amazon Creator Connections (they carry an Amazon tier). */
+  /** True for creators who came through Amazon Creator Connections (they carry an Amazon tier or an Amazon handle). */
   amazonCreator?: boolean;
+  /** Their Amazon storefront handle, when known: named on the Amazon option (7 Dec 2026). */
+  amazonHandle?: string | null;
+  /** The campaign is an Amazon Creator Connections campaign: everyone in it can be reached in Amazon (7 Dec 2026). */
+  creatorConnections?: boolean;
 };
 
 export type MessageTarget = {
@@ -47,7 +51,25 @@ export type MessageTarget = {
   email?: string | null;
   /** A Creator Connections creator: offers the Amazon channel. */
   amazonCreator?: boolean;
+  /** Their Amazon storefront handle, when known (7 Dec 2026). */
+  amazonHandle?: string | null;
+  /** The creator's campaign is an Amazon Creator Connections campaign: Amazon is offered first, whatever the status. */
+  creatorConnections?: boolean;
 };
+
+/** A Creator Connections creator: one with an Amazon tier or an Amazon handle (7 Dec 2026). */
+export function isAmazonCreator(influencer: { amazonTier: string | null; amazonHandle: string | null }): boolean {
+  return influencer.amazonTier !== null || influencer.amazonHandle !== null;
+}
+
+/**
+ * The same rule for a database query (7 Dec 2026): a campaign row belongs to Creator Connections when the creator has
+ * an Amazon tier or an Amazon handle, or when their campaign is marked as a Creator Connections campaign. Home's
+ * Creator Connections tab, column and counts use it. Put it inside AND, so it never replaces another OR.
+ */
+export const CREATOR_CONNECTIONS_ROW = {
+  OR: [{ influencer: { amazonTier: { not: null } } }, { influencer: { amazonHandle: { not: null } } }, { campaign: { creatorConnections: true } }],
+} satisfies Prisma.CampaignCreatorWhereInput;
 
 /** What a list selects about a creator so the Message button can reach them, plus followers for the card. */
 export const REACHABLE_INFLUENCER_SELECT = {
@@ -55,6 +77,7 @@ export const REACHABLE_INFLUENCER_SELECT = {
   name: true,
   email: true,
   amazonTier: true,
+  amazonHandle: true,
   profiles: { select: { id: true, platform: true, handle: true, followers: true }, orderBy: { platform: "asc" } },
 } as const satisfies Prisma.InfluencerSelect;
 
@@ -69,8 +92,12 @@ export function destinationsFor(target: Reachable): Destination[] {
     label: `${profile.platform === "instagram" ? "Instagram DM" : PLATFORM_LABELS[profile.platform]} @${profile.handle}`,
     platformWord: PLATFORM_LABELS[profile.platform],
   }));
-  if (target.amazonCreator) {
-    out.push({ key: "amazon", channel: "amazon", socialProfileId: null, platform: null, handle: null, email: null, label: "Amazon Creator Connections", platformWord: "Amazon" });
+  if (target.amazonCreator || target.amazonHandle || target.creatorConnections) {
+    const handle = target.amazonHandle || null;
+    const amazon: Destination = { key: "amazon", channel: "amazon", socialProfileId: null, platform: null, handle, email: null, label: handle ? `Amazon Creator Connections @${handle}` : "Amazon Creator Connections", platformWord: "Amazon" };
+    // In a Creator Connections campaign the Amazon thread is the way in, so it is listed first.
+    if (target.creatorConnections) out.unshift(amazon);
+    else out.push(amazon);
   }
   if (target.email) {
     out.push({ key: "email", channel: "email", socialProfileId: null, platform: null, handle: null, email: target.email, label: `Email ${target.email}`, platformWord: "email" });
@@ -79,19 +106,21 @@ export function destinationsFor(target: Reachable): Destination[] {
 }
 
 /** The line under a creator's name: their handle, else where they can be reached, else "No profile". */
-export function reachLabel(target: { handle: string | null; amazonCreator: boolean; email: string | null }): string {
-  return target.handle ?? (target.amazonCreator ? "Amazon Creator Connections" : (target.email ?? "No profile"));
+export function reachLabel(target: { handle: string | null; amazonCreator: boolean; email: string | null; amazonHandle?: string | null }): string {
+  return target.handle ?? (target.amazonHandle ? `Amazon @${target.amazonHandle}` : target.amazonCreator ? "Amazon Creator Connections" : (target.email ?? "No profile"));
 }
 
 /**
  * Where to start: a Creator Connections creator who has not been contacted yet
  * is reached inside Amazon first (that is where they applied); afterwards the
  * conversation moves to a DM or email, so those come first once they exist.
+ * In an Amazon Creator Connections campaign Amazon always comes first, whatever
+ * the status (7 Dec 2026: Aditi works those campaigns inside Amazon).
  */
-export function defaultDestination(destinations: Destination[], status: CreatorStatus): Destination | null {
+export function defaultDestination(destinations: Destination[], status: CreatorStatus, creatorConnections = false): Destination | null {
   if (destinations.length === 0) return null;
   const amazon = destinations.find((destination) => destination.channel === "amazon");
-  if (amazon && PRE_CONTACT_STATUSES.has(status)) return amazon;
+  if (amazon && (creatorConnections || PRE_CONTACT_STATUSES.has(status))) return amazon;
   return destinations.find((destination) => destination.channel !== "amazon") ?? destinations[0];
 }
 

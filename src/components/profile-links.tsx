@@ -1,4 +1,5 @@
 import type { Platform } from "@prisma/client";
+import { amazonStorefrontUrl } from "@/lib/amazon-handle";
 import { formatCount } from "@/lib/format";
 import { displayHandle, PLATFORM_LABELS, PLATFORM_SHORT, profileUrl } from "@/lib/profile-url";
 
@@ -9,11 +10,14 @@ import { displayHandle, PLATFORM_LABELS, PLATFORM_SHORT, profileUrl } from "@/li
 export function ProfileLinks({
   profiles,
   inline = false,
+  amazonHandle = null,
 }: {
   profiles: { id: string; platform: Platform; handle: string; followers: number | null }[];
   inline?: boolean;
+  /** The creator's Amazon storefront handle, listed after the profiles (7 Dec 2026; table cells only). */
+  amazonHandle?: string | null;
 }) {
-  if (profiles.length === 0) return inline ? null : <span className="text-muted-foreground">None</span>;
+  if (profiles.length === 0 && !(amazonHandle && !inline)) return inline ? null : <span className="text-muted-foreground">None</span>;
 
   if (inline) {
     return (
@@ -51,6 +55,16 @@ export function ProfileLinks({
           ) : null}
         </li>
       ))}
+      {amazonHandle ? (
+        <li className="flex min-w-0 items-baseline gap-1.5">
+          <abbr title="Amazon storefront" className="min-w-5 text-xs font-semibold text-muted-foreground no-underline">
+            AMZ
+          </abbr>
+          <a href={amazonStorefrontUrl(amazonHandle)} target="_blank" rel="noopener noreferrer" className="link min-w-0 truncate" title={`@${amazonHandle}`}>
+            @{amazonHandle}
+          </a>
+        </li>
+      ) : null}
     </ul>
   );
 }

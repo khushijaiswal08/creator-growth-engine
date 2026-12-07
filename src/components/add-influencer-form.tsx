@@ -26,21 +26,29 @@ export function AddInfluencerForm({
 
   return (
     <form onSubmit={onSubmit} className="grid gap-4 p-4">
-      <div className="grid gap-1.5">
-        <Label htmlFor="url">Profile URL</Label>
-        <Input
-          id="url"
-          name="url"
-          required
-          autoFocus={!defaultUrl}
-          defaultValue={defaultUrl}
-          inputMode="url"
-          placeholder="https://www.instagram.com/handle/"
-        />
-        <p className="text-xs text-muted-foreground">
-          Instagram, TikTok or YouTube. The platform and handle are read from the URL. If the profile is
-          already in the system you are taken to the existing influencer.
-        </p>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-1.5">
+          <Label htmlFor="url">Profile URL</Label>
+          <Input
+            id="url"
+            name="url"
+            autoFocus={!defaultUrl}
+            defaultValue={defaultUrl}
+            inputMode="url"
+            placeholder="https://www.instagram.com/handle/"
+          />
+          <p className="text-xs text-muted-foreground">
+            Instagram, TikTok or YouTube. The platform and handle are read from the URL. If the profile is
+            already in the system you are taken to the existing influencer.
+          </p>
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="amazonHandle">Amazon handle</Label>
+          <Input id="amazonHandle" name="amazonHandle" maxLength={200} placeholder="@handle or amazon.com/shop/handle" />
+          <p className="text-xs text-muted-foreground">
+            For Amazon Creator Connections creators. Fill in the profile URL, the Amazon handle, or both.
+          </p>
+        </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">

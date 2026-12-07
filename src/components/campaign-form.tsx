@@ -73,6 +73,14 @@ export function CampaignForm({ brands, defaultBrand }: { brands: { id: string; n
         </div>
       </div>
 
+      <label className="flex items-start gap-2 text-sm">
+        <input type="checkbox" name="creatorConnections" value="on" className="mt-1" />
+        <span>
+          Amazon Creator Connections campaign (Send message opens Amazon)
+          <span className="block text-xs text-muted-foreground">Tick this when you work the campaign inside Amazon Creator Connections.</span>
+        </span>
+      </label>
+
       <FormError state={state} />
 
       <div className="flex justify-end gap-2">

@@ -2,6 +2,7 @@
 
 import type { CreatorStatus, Platform, TemplatePurpose } from "@prisma/client";
 import { viewed } from "@/lib/brand-scope";
+import { isAmazonCreator } from "@/lib/channels";
 import { db } from "@/lib/db";
 import { openCampaignIn } from "@/lib/due";
 import { suggestedTemplate } from "@/lib/next-action";
@@ -20,6 +21,10 @@ export type CreatorToMessage = {
   profiles: { id: string; platform: Platform; handle: string }[];
   email: string | null;
   amazonCreator: boolean;
+  /** Their Amazon storefront handle, when known (7 Dec 2026). */
+  amazonHandle: string | null;
+  /** Their campaign is an Amazon Creator Connections campaign: Send message starts on Amazon. */
+  creatorConnections: boolean;
   blockedReason: string | null;
   purpose: TemplatePurpose | null;
 };
@@ -38,7 +43,7 @@ export async function findCreatorsToMessage(rawQuery: string): Promise<CreatorTo
       campaign: openCampaignIn(view),
       influencer: {
         archived: false,
-        OR: [{ name: { contains: q, mode: "insensitive" } }, { profiles: { some: { handle: { contains: q.toLowerCase() } } } }],
+        OR: [{ name: { contains: q, mode: "insensitive" } }, { profiles: { some: { handle: { contains: q.toLowerCase() } } } }, { amazonHandle: { contains: q.toLowerCase() } }],
       },
     },
     orderBy: [{ influencer: { name: "asc" } }, { createdAt: "desc" }],
@@ -47,8 +52,8 @@ export async function findCreatorsToMessage(rawQuery: string): Promise<CreatorTo
       id: true,
       status: true,
       nextAction: true,
-      campaign: { select: { name: true } },
-      influencer: { select: { id: true, name: true, email: true, amazonTier: true, profiles: { select: { id: true, platform: true, handle: true }, orderBy: { platform: "asc" } } } },
+      campaign: { select: { name: true, creatorConnections: true } },
+      influencer: { select: { id: true, name: true, email: true, amazonTier: true, amazonHandle: true, profiles: { select: { id: true, platform: true, handle: true }, orderBy: { platform: "asc" } } } },
     },
   });
   const suppressions = await loadSuppressions(rows.map((row) => row.influencer));
@@ -65,7 +70,9 @@ export async function findCreatorsToMessage(rawQuery: string): Promise<CreatorTo
       handle: row.influencer.profiles[0] ? `@${row.influencer.profiles[0].handle}` : null,
       profiles: row.influencer.profiles,
       email: row.influencer.email,
-      amazonCreator: row.influencer.amazonTier !== null,
+      amazonCreator: isAmazonCreator(row.influencer),
+      amazonHandle: row.influencer.amazonHandle,
+      creatorConnections: row.campaign.creatorConnections,
       blockedReason: sendBlockedReason(row.status, suppressed),
       purpose: suggestedTemplate(row.status, row.nextAction),
     };

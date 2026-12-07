@@ -2,7 +2,7 @@ import { createId } from "@paralleldrive/cuid2";
 import type { CreatorStatus, Platform, Prisma } from "@prisma/client";
 import type { ActivityKind } from "@/lib/activity";
 import type { BrandScope } from "@/lib/brand-scope";
-import { parseCreatorCsv } from "@/lib/csv";
+import { parseCreatorCsv, type AmazonCsvRow } from "@/lib/csv";
 import { db } from "@/lib/db";
 import { displayHandle } from "@/lib/profile-url";
 import { CREATOR_STATUS_LABELS } from "@/lib/status";
@@ -51,6 +51,8 @@ type KnownInfluencer = {
   email: string | null;
   location: string | null;
   notes: string | null;
+  /** The Amazon storefront handle (7 Dec 2026). */
+  amazonHandle: string | null;
   archived: boolean;
   isNew: boolean;
 };
@@ -73,7 +75,7 @@ type KnownLink = {
   isNew: boolean;
 };
 
-type InfluencerFills = Partial<Pick<KnownInfluencer, "name" | "email" | "location" | "notes">>;
+type InfluencerFills = Partial<Pick<KnownInfluencer, "name" | "email" | "location" | "notes" | "amazonHandle">>;
 
 const profileKey = (platform: Platform, handle: string) => `${platform}:${handle}`;
 const linkKey = (campaignId: string, influencerId: string) => `${campaignId}:${influencerId}`;
@@ -84,8 +86,10 @@ export const IMPORTED_NOTE = "Imported note: ";
 export const CSV_IMPORT_MARK = "by CSV import";
 
 /**
- * Imports creators from CSV text. Dedupes on (platform, handle); for profiles
- * that already exist only blank fields are filled, never overwritten.
+ * Imports creators from CSV text. Dedupes on (platform, handle), then on email,
+ * then on the Amazon handle (7 Dec 2026: a row may have an Amazon handle and no
+ * social profile); for people who already exist only blank fields are filled,
+ * never overwritten.
  *
  * The file is first worked out entirely in memory, then saved in one
  * transaction with a handful of bulk statements. That keeps a large file to a
@@ -103,14 +107,16 @@ export async function importCreators(text: string, options: ImportOptions): Prom
 
   const parsed = parseCreatorCsv(text);
   if (!parsed.ok) return { ok: false, error: parsed.error };
-  const { rows } = parsed;
+  const { rows, amazonRows } = parsed;
 
   if (scope.brandId && !fallbackCampaignId) return { ok: false, error: "Choose the campaign these creators belong to." };
 
   // Load everything the rows can refer to up front.
-  const influencerSelect = { id: true, name: true, email: true, location: true, notes: true, archived: true };
-  const emails = [...new Set(rows.flatMap((row) => (row.email ? [row.email] : [])))];
-  const [existingProfiles, existingByEmail, campaigns, users] = await Promise.all([
+  const influencerSelect = { id: true, name: true, email: true, location: true, notes: true, amazonHandle: true, archived: true };
+  const allRows = [...rows, ...amazonRows];
+  const emails = [...new Set(allRows.flatMap((row) => (row.email ? [row.email] : [])))];
+  const amazonHandles = [...new Set(allRows.flatMap((row) => (row.amazonHandle ? [row.amazonHandle] : [])))];
+  const [existingProfiles, existingByEmail, existingByAmazon, campaigns, users] = await Promise.all([
     // Handles are unique across all brands, so the lookups that dedupe are deliberately not limited to one.
     db.socialProfile.findMany({
       where: { handle: { in: [...new Set(rows.map((row) => row.handle))] } },
@@ -121,6 +127,10 @@ export async function importCreators(text: string, options: ImportOptions): Prom
       select: influencerSelect,
       orderBy: { createdAt: "asc" },
     }),
+    // Amazon handles, like social handles, find the same person whichever brand added them.
+    amazonHandles.length > 0
+      ? db.influencer.findMany({ where: { amazonHandle: { in: amazonHandles } }, select: influencerSelect, orderBy: { createdAt: "asc" } })
+      : [],
     // Only campaigns inside the scope can be named in the file or chosen on the form.
     db.campaign.findMany({ where: scope.campaigns, select: { id: true, name: true } }),
     db.user.findMany({ select: { id: true, email: true } }),
@@ -162,9 +172,15 @@ export async function importCreators(text: string, options: ImportOptions): Prom
     if (shared.email && !influencerByEmail.has(shared.email)) influencerByEmail.set(shared.email, shared);
   }
 
+  const influencerByAmazon = new Map<string, KnownInfluencer>();
+  for (const found of existingByAmazon) {
+    const shared = shareInfluencer(found);
+    if (shared.amazonHandle && !influencerByAmazon.has(shared.amazonHandle)) influencerByAmazon.set(shared.amazonHandle, shared);
+  }
+
   const referencedCampaignIds = [
     ...new Set(
-      rows.flatMap((row) => {
+      allRows.flatMap((row) => {
         const campaign = campaignFor(row);
         return campaign ? [campaign.id] : [];
       }),
@@ -205,10 +221,11 @@ export async function importCreators(text: string, options: ImportOptions): Prom
     notes: [error.reason],
   }));
 
-  for (const row of rows) {
+  // Rows in file order, so a person named twice is created once and filled by the later row.
+  const ordered: ((typeof rows)[number] | AmazonCsvRow)[] = [...allRows].sort((a, b) => a.row - b.row);
+  for (const row of ordered) {
     const notes = [...row.warnings];
-    const label = `${row.platform} ${displayHandle(row.handle)}`;
-    const key = profileKey(row.platform, row.handle);
+    const label = row.platform ? `${row.platform} ${displayHandle(row.handle)}` : `Amazon @${row.amazonHandle}`;
     let outcome: ImportOutcome = "skipped";
 
     const campaign = campaignFor(row);
@@ -225,9 +242,35 @@ export async function importCreators(text: string, options: ImportOptions): Prom
     if (row.ownerEmail && !ownerId) notes.push(`Owner ${row.ownerEmail} is not a user; left unassigned.`);
 
     let influencer: KnownInfluencer;
-    const known = profileMap.get(key);
+    const key = row.platform ? profileKey(row.platform, row.handle) : "";
+    const known = row.platform ? profileMap.get(key) : undefined;
+    const sameAmazon = row.amazonHandle ? influencerByAmazon.get(row.amazonHandle) : undefined;
 
-    if (known) {
+    if (!row.platform) {
+      // An Amazon creator with no social profile: the same Amazon handle, else the same email, is the same person.
+      const sameEmail = row.email ? influencerByEmail.get(row.email) : undefined;
+      const found = sameAmazon ?? sameEmail;
+      if (found) {
+        influencer = found;
+        if (!sameAmazon) notes.push(`Matched to ${found.name} (same email).`);
+      } else {
+        influencer = {
+          id: createId(),
+          name: row.name ?? row.amazonHandle,
+          email: row.email,
+          location: row.location,
+          notes: row.notes,
+          amazonHandle: row.amazonHandle,
+          archived: false,
+          isNew: true,
+        };
+        newInfluencers.push(influencer);
+        influencerById.set(influencer.id, influencer);
+        if (influencer.email && !influencerByEmail.has(influencer.email)) influencerByEmail.set(influencer.email, influencer);
+        log("influencer_created", `Created ${CSV_IMPORT_MARK} (${label}).`, { influencerId: influencer.id });
+        outcome = "added";
+      }
+    } else if (known) {
       influencer = known.influencer;
       if (known.followers === null && row.followers !== null) {
         known.followers = row.followers;
@@ -244,6 +287,13 @@ export async function importCreators(text: string, options: ImportOptions): Prom
           influencerId: influencer.id,
         });
         notes.push(`Added as a new profile of ${influencer.name} (same email).`);
+      } else if (sameAmazon) {
+        // Known by their Amazon handle: the profile is added to them.
+        influencer = sameAmazon;
+        log("profile_added", `Added profile ${label} ${CSV_IMPORT_MARK} (matched on Amazon handle).`, {
+          influencerId: influencer.id,
+        });
+        notes.push(`Added as a new profile of ${influencer.name} (same Amazon handle).`);
       } else {
         influencer = {
           id: createId(),
@@ -251,6 +301,7 @@ export async function importCreators(text: string, options: ImportOptions): Prom
           email: row.email,
           location: row.location,
           notes: row.notes,
+          amazonHandle: row.amazonHandle,
           archived: false,
           isNew: true,
         };
@@ -273,18 +324,26 @@ export async function importCreators(text: string, options: ImportOptions): Prom
       profileMap.set(key, profile);
       outcome = "added";
     }
+    if (influencer.amazonHandle && !influencerByAmazon.has(influencer.amazonHandle)) influencerByAmazon.set(influencer.amazonHandle, influencer);
 
     // Fill blank influencer fields. A name equal to the handle is a placeholder, so it counts as blank.
     const fills: InfluencerFills = {};
-    if (row.name && row.name !== influencer.name && influencer.name === row.handle) fills.name = row.name;
+    // A name equal to the handle (social or Amazon) is a placeholder too.
+    if (row.name && row.name !== influencer.name && (influencer.name === row.handle || influencer.name === influencer.amazonHandle)) fills.name = row.name;
     if (!influencer.email && row.email) fills.email = row.email;
     if (!influencer.location && row.location) fills.location = row.location;
     if (!influencer.notes && row.notes) fills.notes = row.notes;
+    // An Amazon handle is filled only when blank, and only when nobody else has it already.
+    if (!influencer.amazonHandle && row.amazonHandle && !influencerByAmazon.has(row.amazonHandle)) fills.amazonHandle = row.amazonHandle;
+    if (influencer.amazonHandle && row.amazonHandle && influencer.amazonHandle !== row.amazonHandle) {
+      notes.push(`Already has Amazon handle @${influencer.amazonHandle}; @${row.amazonHandle} not saved.`);
+    }
 
     const filled = Object.keys(fills);
     if (filled.length > 0) {
       Object.assign(influencer, fills);
       if (fills.email && !influencerByEmail.has(fills.email)) influencerByEmail.set(fills.email, influencer);
+      if (fills.amazonHandle) influencerByAmazon.set(fills.amazonHandle, influencer);
       // A record created by this import simply gets inserted with the filled values.
       if (!influencer.isNew) {
         influencerUpdates.set(influencer.id, { ...influencerUpdates.get(influencer.id), ...fills });
@@ -355,7 +414,7 @@ export async function importCreators(text: string, options: ImportOptions): Prom
 
     if (outcome === "skipped") notes.push("Already exists; no blank fields to fill.");
     if (influencer.archived) notes.push("Influencer is archived.");
-    details.push({ row: row.row, platform: row.platform, handle: row.handle, outcome, notes });
+    details.push({ row: row.row, platform: row.platform ?? "amazon", handle: row.handle ?? row.amazonHandle, outcome, notes });
   }
 
   details.sort((a, b) => a.row - b.row);
@@ -374,7 +433,7 @@ export async function importCreators(text: string, options: ImportOptions): Prom
   if (newInfluencers.length > 0) {
     writes.push(
       db.influencer.createMany({
-        data: newInfluencers.map(({ id, name, email, location, notes }) => ({ id, name, email, location, notes })),
+        data: newInfluencers.map(({ id, name, email, location, notes, amazonHandle }) => ({ id, name, email, location, notes, amazonHandle })),
       }),
     );
   }

@@ -2,7 +2,7 @@ import type { CollaborationType, CreatorStatus, GiftOrderStatus, Platform, Prism
 import { attributionByCampaignCreator, attributionSalesRows } from "@/lib/amazon-stats";
 import { brandName } from "@/lib/brands";
 import type { BrandScope } from "@/lib/brand-scope";
-import type { MessageTarget } from "@/lib/channels";
+import { isAmazonCreator, type MessageTarget } from "@/lib/channels";
 import { type ConnectionsTotals, totalsByBrand } from "@/lib/creator-connections";
 import { contentLinksOf } from "@/lib/creator-connections-data";
 import { CONTENT_KIND_LABEL } from "@/lib/creator-connections-file";
@@ -118,6 +118,7 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
       location: true,
       usSignal: true,
       amazonTier: true,
+      amazonHandle: true,
       amazonMonthlyGmvUsd: true,
       amazonGmvDetail: true,
       amazonGmvAsOf: true,
@@ -138,7 +139,7 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
           fitScore: true,
           nextAction: true,
           nextActionDueAt: true,
-          campaign: { select: { id: true, name: true } },
+          campaign: { select: { id: true, name: true, creatorConnections: true } },
           giftOrders: {
             where: { status: { not: "cancelled" } },
             orderBy: { createdAt: "desc" },
@@ -278,7 +279,9 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
         status: open.status,
         profiles: row.profiles.map(({ id, platform, handle }) => ({ id, platform, handle })),
         email: row.email,
-        amazonCreator: row.amazonTier !== null,
+        amazonCreator: isAmazonCreator(row),
+        amazonHandle: row.amazonHandle,
+        creatorConnections: open.campaign.creatorConnections,
         blockedReason: SEND_BLOCKED_STATUSES.has(open.status) ? "Do not contact." : null,
         purpose: suggestedTemplate(open.status, open.nextAction),
       }

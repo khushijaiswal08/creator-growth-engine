@@ -7,7 +7,7 @@ import { refreshNextAction } from "@/lib/automation";
 import { allowed, type BrandScope } from "@/lib/brand-scope";
 import { brandName } from "@/lib/brands";
 import { campaignProductsText, inSavedOrder } from "@/lib/campaign-messages";
-import type { Channel } from "@/lib/channels";
+import { isAmazonCreator, type Channel } from "@/lib/channels";
 import { ensureUploadUrl, uploadLinkExpiry } from "@/lib/content-upload";
 import { db } from "@/lib/db";
 import { kindLabel, kindWhere } from "@/lib/product-kind";
@@ -42,7 +42,7 @@ const UPLOAD_STAGES: ReadonlySet<CreatorStatus> = new Set(["address_collected", 
 async function loadSendable(campaignCreatorId: string, scope: BrandScope) {
   const creator = await db.campaignCreator.findFirst({
     where: { id: campaignCreatorId, ...scope.creators },
-    include: { influencer: { include: { profiles: true } }, campaign: { select: { id: true, name: true, brandId: true, featuredProductIds: true } } },
+    include: { influencer: { include: { profiles: true } }, campaign: { select: { id: true, name: true, brandId: true, featuredProductIds: true, creatorConnections: true } } },
   });
   if (!creator) return { ok: false as const, error: "This creator is no longer in the campaign." };
 
@@ -71,6 +71,10 @@ export type MessageAllowed =
       amazonUrl: string | null;
       email: string | null;
       amazonCreator: boolean;
+      /** Their Amazon storefront handle, when known (7 Dec 2026). */
+      amazonHandle: string | null;
+      /** The creator's campaign is an Amazon Creator Connections campaign: Amazon first, whatever the status. */
+      creatorConnections: boolean;
       creatorConnectionsUrl: string | null;
       /** The campaign brand's giftable product types, the most-stocked first, for the Product dropdown. */
       productTypes: string[];
@@ -149,7 +153,9 @@ export async function checkMessageAllowed(campaignCreatorId: string, initialType
     uploadUrl,
     amazonUrl: amazonLink?.url ?? null,
     email: sendable.creator.influencer.email,
-    amazonCreator: sendable.creator.influencer.amazonTier !== null,
+    amazonCreator: isAmazonCreator(sendable.creator.influencer),
+    amazonHandle: sendable.creator.influencer.amazonHandle,
+    creatorConnections: campaign.creatorConnections,
     creatorConnectionsUrl: settings?.creatorConnectionsUrl ?? null,
     productTypes,
     // Only for a type the dropdown offers, exactly as the dialog would preselect it.

@@ -76,6 +76,24 @@ Thank you!`,
 
 Could you share the best email or Instagram handle to reach you on? We will send a private link where you choose your piece and tell us where to ship it.`,
   },
+  // 7 Dec 2026: the Creator Connections versions of the selection link and of asking about a collaboration. Names
+  // with "Amazon" are used only on the Amazon channel (pickTemplate), and Creator Connections threads stay short.
+  {
+    name: "Amazon: product selection link",
+    purpose: "selection",
+    body: `Thank you for working with {brand} on Creator Connections! Please choose the piece you'd love and tell us where to send it here:
+
+{selection_link}
+
+It takes about a minute, and the link is just for you.`,
+  },
+  {
+    name: "Amazon: collab and affiliate",
+    purpose: "other",
+    body: `We're {brand}, and we love your Amazon storefront. Would you like to collaborate with us and promote our pieces through your storefront?
+
+If it's easier, share an email or your Instagram handle and we will follow up there.`,
+  },
   {
     name: "Thank you",
     purpose: "other",

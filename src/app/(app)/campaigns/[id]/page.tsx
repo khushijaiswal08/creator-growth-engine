@@ -9,7 +9,7 @@ import { ActionMenu, MENU_ITEM_CLASS } from "@/components/action-menu";
 import { Avatar } from "@/components/avatar";
 import { BoardFilter, type BoardFilters } from "@/components/board-filter";
 import { DiscoveryPanel } from "@/components/discovery-panel";
-import { AutomationSettingsForm, CampaignBriefForm } from "@/components/journey-forms";
+import { AutomationSettingsForm, CampaignBriefForm, CreatorConnectionsCampaignForm } from "@/components/journey-forms";
 import { CampaignTemplateForm, FeaturedProductsForm } from "@/components/campaign-messages-forms";
 import { MessageButton, MessageComposer } from "@/components/message-button";
 import { EmptyRow } from "@/components/panel";
@@ -24,7 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { allowed } from "@/lib/brand-scope";
 import { brandName } from "@/lib/brands";
-import { REACHABLE_INFLUENCER_SELECT } from "@/lib/channels";
+import { isAmazonCreator, REACHABLE_INFLUENCER_SELECT } from "@/lib/channels";
 import { creatorSearchWhere } from "@/lib/creator-search";
 import { db } from "@/lib/db";
 import { RUN_STATUS_LABELS, SOURCE_LABELS } from "@/lib/discovery";
@@ -238,8 +238,8 @@ export default async function CampaignPage({ params, searchParams }: { params: P
         </div>
       ) : null}
 
-      {board ? <BoardView campaignId={id} data={board} keep={keep} templates={templates} senderName={user.name} now={now} /> : null}
-      {list ? <ListView campaignId={id} data={list} keep={keep} filter={filter} page={page} countByStatus={countByStatus} total={total} templates={templates} senderName={user.name} now={now} /> : null}
+      {board ? <BoardView campaignId={id} data={board} keep={keep} templates={templates} senderName={user.name} now={now} creatorConnections={campaign.creatorConnections} /> : null}
+      {list ? <ListView campaignId={id} data={list} keep={keep} filter={filter} page={page} countByStatus={countByStatus} total={total} templates={templates} senderName={user.name} now={now} creatorConnections={campaign.creatorConnections} /> : null}
       {view === "messages" ? <MessagesView campaign={campaign} /> : null}
       {view === "discovery" && isAdmin ? <DiscoveryView campaign={campaign} /> : null}
       {view === "settings" && isAdmin ? <SettingsView campaign={campaign} creators={total} /> : null}
@@ -282,6 +282,7 @@ async function BoardView({
   templates,
   senderName,
   now,
+  creatorConnections,
 }: {
   campaignId: string;
   data: Awaited<ReturnType<typeof loadBoard>>;
@@ -289,6 +290,8 @@ async function BoardView({
   templates: Templates;
   senderName: string;
   now: Date;
+  /** An Amazon Creator Connections campaign: Send message starts on Amazon (7 Dec 2026). */
+  creatorConnections: boolean;
 }) {
   const suppressions = await loadSuppressions(rows.map((row) => row.influencer));
   const cards: BoardCard[] = rows.map((row) => {
@@ -309,7 +312,9 @@ async function BoardView({
       readSummary: row.replyRead,
       profiles: row.influencer.profiles.map(({ id, platform, handle }) => ({ id, platform, handle })),
       email: row.influencer.email,
-      amazonCreator: row.influencer.amazonTier !== null,
+      amazonCreator: isAmazonCreator(row.influencer),
+      amazonHandle: row.influencer.amazonHandle,
+      creatorConnections,
       blockedReason: sendBlockedReason(row.status, suppressed),
       purpose: suggestedTemplate(row.status, row.nextAction),
     };
@@ -352,6 +357,7 @@ async function loadList(base: Prisma.CampaignCreatorWhereInput, filter: CreatorS
             archived: true,
             email: true,
             amazonTier: true,
+            amazonHandle: true,
             profiles: { orderBy: { platform: "asc" }, select: { id: true, platform: true, handle: true, followers: true } },
           },
         },
@@ -373,6 +379,7 @@ async function ListView({
   templates,
   senderName,
   now,
+  creatorConnections,
 }: {
   campaignId: string;
   data: Awaited<ReturnType<typeof loadList>>;
@@ -384,6 +391,8 @@ async function ListView({
   templates: Templates;
   senderName: string;
   now: Date;
+  /** An Amazon Creator Connections campaign: Send message starts on Amazon (7 Dec 2026). */
+  creatorConnections: boolean;
 }) {
   const suppressions = await loadSuppressions(creators.map((creator) => creator.influencer));
   const lastPage = Math.max(1, Math.ceil(matching / PAGE_SIZE));
@@ -447,7 +456,7 @@ async function ListView({
                       </div>
                     </TableCell>
                     <TableCell>
-                      <ProfileLinks profiles={influencer.profiles} />
+                      <ProfileLinks profiles={influencer.profiles} amazonHandle={influencer.amazonHandle} />
                     </TableCell>
                     <TableCell>
                       <CreatorStatusPill status={creator.status} />
@@ -479,7 +488,9 @@ async function ListView({
                             status: creator.status,
                             profiles: influencer.profiles.map(({ id, platform, handle }) => ({ id, platform, handle })),
                             email: influencer.email,
-                            amazonCreator: influencer.amazonTier !== null,
+                            amazonCreator: isAmazonCreator(influencer),
+                            amazonHandle: influencer.amazonHandle,
+                            creatorConnections,
                             blockedReason,
                             purpose: suggestedTemplate(creator.status, creator.nextAction),
                           }}
@@ -521,7 +532,7 @@ async function ListView({
  * A campaign's own products and messages (5 Dec 2026, Yahika: "Christmas 2026" sends Christmas pieces with
  * Christmas wording). Anyone on the campaign's brand may change them, like the campaign's timers.
  */
-async function MessagesView({ campaign }: { campaign: { id: string; name: string; brandId: string; featuredProductIds: string[] } }) {
+async function MessagesView({ campaign }: { campaign: { id: string; name: string; brandId: string; featuredProductIds: string[]; creatorConnections: boolean } }) {
   const [found, offered, general, own, settings] = await Promise.all([
     campaign.featuredProductIds.length > 0
       ? db.product.findMany({
@@ -559,6 +570,13 @@ async function MessagesView({ campaign }: { campaign: { id: string; name: string
 
   return (
     <div className="grid gap-5">
+      {/* Here, not in the admin-only Settings tab (7 Dec 2026): the person running the campaign (Aditi) switches it herself. */}
+      <section className="card overflow-hidden">
+        <div className="border-b px-4 py-3">
+          <h2>Amazon Creator Connections</h2>
+        </div>
+        <CreatorConnectionsCampaignForm campaignId={campaign.id} on={campaign.creatorConnections} />
+      </section>
       <section className="card overflow-hidden">
         <div className="border-b px-4 py-3">
           <h2>Products for this campaign</h2>
@@ -796,6 +814,7 @@ async function SettingsView({
     contentReminderDays: number;
     contentDueDays: number;
     noContentAfterDays: number;
+    creatorConnections: boolean;
   };
 }) {
   const [articles, discoveryRuns] = await Promise.all([

@@ -35,6 +35,10 @@ export type TaskRow = {
   profiles: { id: string; platform: Platform; handle: string }[];
   email: string | null;
   amazonCreator: boolean;
+  /** Their Amazon storefront handle, when known (7 Dec 2026). */
+  amazonHandle: string | null;
+  /** Their campaign is an Amazon Creator Connections campaign: Send message starts on Amazon. */
+  creatorConnections: boolean;
   blockedReason: string | null;
   purpose: TemplatePurpose | null;
   /** The campaign the step belongs to, for Rachna's pick. */
@@ -176,7 +180,7 @@ export function TaskList({ rows }: { rows: TaskRow[] }) {
                   variant={row.primary ? "action" : "outline"}
                   label={row.verb}
                   icon={verbIcon(row.verb)}
-                  target={{ campaignCreatorId: row.id, influencerName: row.name, status: row.status, profiles: row.profiles, email: row.email, amazonCreator: row.amazonCreator, blockedReason: row.blockedReason, purpose: row.purpose }}
+                  target={{ campaignCreatorId: row.id, influencerName: row.name, status: row.status, profiles: row.profiles, email: row.email, amazonCreator: row.amazonCreator, amazonHandle: row.amazonHandle, creatorConnections: row.creatorConnections, blockedReason: row.blockedReason, purpose: row.purpose }}
                 />
               )}
             </div>

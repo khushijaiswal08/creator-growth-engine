@@ -79,6 +79,8 @@ export function NewMessageButton() {
       profiles: creator.profiles,
       email: creator.email,
       amazonCreator: creator.amazonCreator,
+      amazonHandle: creator.amazonHandle,
+      creatorConnections: creator.creatorConnections,
       blockedReason: creator.blockedReason,
       purpose: creator.purpose,
     });
@@ -115,7 +117,7 @@ export function NewMessageButton() {
               </li>
             ) : (
               results.map((creator) => {
-                const unreachable = creator.profiles.length === 0 && !creator.email && !creator.amazonCreator;
+                const unreachable = creator.profiles.length === 0 && !creator.email && !creator.amazonCreator && !creator.creatorConnections;
                 return (
                   <li key={creator.campaignCreatorId}>
                     <button

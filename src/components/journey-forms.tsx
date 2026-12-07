@@ -2,7 +2,7 @@
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { importTracking, updateGift } from "@/actions/gifts";
-import { updateCampaignBrief } from "@/actions/campaigns";
+import { saveCampaignCreatorConnections, updateCampaignBrief } from "@/actions/campaigns";
 import { addPost, runAutomationsNow, saveCampaignAutomation, setOfferedForList, syncProductsFromErp, uploadProducts } from "@/actions/journey";
 import { logReply, readReplyText } from "@/actions/replies";
 import { Cloud as RachnaCloud, RachnaPortrait, useRachna } from "@/components/rachna/rachna";
@@ -359,6 +359,30 @@ export function AutomationSettingsForm({
       <FormError state={state} />
       <div className="flex items-center gap-3">
         <SubmitButton pendingLabel="Saving...">Save settings</SubmitButton>
+        <FormMessage state={state} />
+      </div>
+    </form>
+  );
+}
+
+/** 7 Dec 2026: the "Amazon Creator Connections campaign" setting; whoever may change the campaign's timers may change it. */
+export function CreatorConnectionsCampaignForm({ campaignId, on }: { campaignId: string; on: boolean }) {
+  const [state, action] = useActionState(saveCampaignCreatorConnections, null);
+  return (
+    <form action={action} className="grid gap-3 p-4">
+      <input type="hidden" name="campaignId" value={campaignId} />
+      <label className="flex items-start gap-2 text-sm">
+        <input type="checkbox" name="creatorConnections" value="on" defaultChecked={on} className="mt-1" />
+        <span>
+          Amazon Creator Connections campaign (Send message opens Amazon)
+          <span className="block text-xs text-muted-foreground">
+            Send message then copies the text and opens the brand&apos;s Creator Connections page, for every creator in this campaign.
+          </span>
+        </span>
+      </label>
+      <FormError state={state} />
+      <div className="flex items-center gap-3">
+        <SubmitButton pendingLabel="Saving...">Save</SubmitButton>
         <FormMessage state={state} />
       </div>
     </form>

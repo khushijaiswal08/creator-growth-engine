@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { NOT_AUTOMATION_RUNS, runAutomationsIfStale } from "@/lib/automation";
 import { activityIn, brandsIn, viewed } from "@/lib/brand-scope";
 import { brandName, DEFAULT_BRAND } from "@/lib/brands";
-import { AMAZON_CONSOLE_URL, REACHABLE_INFLUENCER_SELECT } from "@/lib/channels";
+import { AMAZON_CONSOLE_URL, CREATOR_CONNECTIONS_ROW, isAmazonCreator, REACHABLE_INFLUENCER_SELECT } from "@/lib/channels";
 import { db } from "@/lib/db";
 import { DUE_STATUSES, QUEUES, dueWhere, openCampaignIn } from "@/lib/due";
 import { DAY_MS, isoDay, startOfWeekInZone, timeAgo } from "@/lib/format";
@@ -82,12 +82,14 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   // Any chosen queue or filter narrows the list.
   const filtered = activeQueue !== null || amazonOnly || hotOnly;
   const showAll = params.all === "1" || filtered;
-  const amazonInfluencer = { archived: false, amazonTier: { not: null } };
-  const ccWhere = { campaign: openCampaign, influencer: amazonInfluencer };
+  // Creator Connections rows (7 Dec 2026): an Amazon tier or handle, or a Creator Connections campaign. The rule
+  // sits inside AND, so it adds to each query's own campaign and archived checks instead of replacing them.
+  const ccRow = { AND: [CREATOR_CONNECTIONS_ROW] };
+  const ccWhere = { campaign: openCampaign, influencer: { archived: false }, ...ccRow };
   // Everything due in any queue, for the queue, Creator Connections and Hot counts.
   const dueAny = dueWhere(view, DUE_STATUSES, now);
 
-  const narrowed = { ...(amazonOnly ? { influencer: amazonInfluencer } : {}), ...(hotOnly ? { replyWarmth: "hot" } : {}) };
+  const narrowed = { ...(amazonOnly ? ccRow : {}), ...(hotOnly ? { replyWarmth: "hot" } : {}) };
 
   const [dueCounts, queueItems, groups, templates, lastRun, activities, mine, targets, inTransit, toApprove, contentOverdue, month, monthBefore, openCampaigns, amazonWaiting, ccByStatus, ccDue, amazonHotTotal, giftsThisWeek] = await Promise.all([
     // Every queue's count from one query: the queues never share a status, so each count is the sum of its own statuses.
@@ -107,7 +109,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
                 nextActionDueAt: true,
                 replyWarmth: true,
                 replyRead: true,
-                campaign: { select: { name: true } },
+                campaign: { select: { name: true, creatorConnections: true } },
                 influencer: { select: REACHABLE_INFLUENCER_SELECT },
               },
             }),
@@ -136,7 +138,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
     }),
     // The Creator Connections column: where the Amazon creators stand.
     db.campaignCreator.groupBy({ by: ["status"], where: ccWhere, _count: { _all: true } }),
-    db.campaignCreator.count({ where: { ...dueAny, influencer: amazonInfluencer } }),
+    db.campaignCreator.count({ where: { ...dueAny, ...ccRow } }),
     // The Hot count is never narrowed to Amazon creators, so with that filter on it needs its own count; otherwise the grouped counts give it.
     amazonOnly ? db.campaignCreator.count({ where: { ...dueAny, replyWarmth: "hot" } }) : null,
     // The team's gifts this week (the weekly gift target): every gift order made since Monday, except cancelled ones.
@@ -182,7 +184,9 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
         href: queue.message ? null : queue.key === "gifts" ? `/orders?status=needs_approval&creator=${item.id}` : `/influencers/${item.influencer.id}`,
         profiles: item.influencer.profiles.map(({ id, platform, handle }) => ({ id, platform, handle })),
         email: item.influencer.email,
-        amazonCreator: item.influencer.amazonTier !== null,
+        amazonCreator: isAmazonCreator(item.influencer),
+        amazonHandle: item.influencer.amazonHandle,
+        creatorConnections: item.campaign.creatorConnections,
         blockedReason: SEND_BLOCKED_STATUSES.has(item.status) ? "Do not contact." : null,
         purpose: suggestedTemplate(item.status, item.nextAction),
         campaignName: item.campaign.name,
