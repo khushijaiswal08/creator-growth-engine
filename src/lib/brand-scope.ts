@@ -4,27 +4,27 @@ import { BRANDS } from "@/lib/brands";
 /**
  * Who sees which brand's data.
  *
- * Every person either works on one brand or on both. Two questions follow,
+ * Every person either works on one brand or on all of them. Two questions follow,
  * and they are answered separately on purpose:
  *
  *   allowed(user)  What may this person open or change at all? Fixed by the
  *                  brand on their account. Use it for every single record a
  *                  page opens and for every change a Server Action makes.
  *   viewed(user)   What do the lists show right now? The same brand for
- *                  someone tied to one; for someone who may see both, whatever
+ *                  someone tied to one; for someone who may see every brand, whatever
  *                  they picked in the sidebar. Use it for lists and counts only.
  *
  * Both return the same shape: ready-made filters to spread into a query, so a
  * record outside the brand is simply not found. A creator (Influencer) belongs
- * to a brand through the campaigns they are in, and may be in both.
+ * to a brand through the campaigns they are in, and may be in several.
  *
  * An unrecognised brand on an account matches nothing: it fails closed.
  */
 type BrandViewer = {
   id: string;
-  /** The brand on the account; null means both brands. */
+  /** The brand on the account; null means every brand. */
   brandId: string | null;
-  /** The brand the lists are narrowed to; null means both. Never wider than brandId. */
+  /** The brand the lists are narrowed to; null means all. Never wider than brandId. */
   viewBrand: string | null;
 };
 

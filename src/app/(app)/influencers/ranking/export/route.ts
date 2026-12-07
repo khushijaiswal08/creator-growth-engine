@@ -27,7 +27,7 @@ export async function GET(request: Request) {
   const order = sortOrderWords(choice.sort);
   // The same plain words as the chips on the page; the period is already on the first line.
   const filters = filterChips(choice, { owners, campaigns }).filter((chip) => chip.without.period === choice.period).map((chip) => chip.label);
-  const lines = [csvLine([`Creator ranking, ${brandsLabel(view.brandId, "both brands")}, sorted by ${SORTS[choice.sort]} (${choice.reversed ? order.reversedShort : order.normalShort}), ${span}`])];
+  const lines = [csvLine([`Creator ranking, ${brandsLabel(view.brandId, "all brands")}, sorted by ${SORTS[choice.sort]} (${choice.reversed ? order.reversedShort : order.normalShort}), ${span}`])];
   lines.push(csvLine([`Filters: ${filters.length > 0 ? filters.join("; ") : "none"}`]));
   lines.push(csvLine([`Gifts, gift value, content and link figures count this period; content rate and Rachna's verdict are all time. Gift value: ${GIFT_VALUE_LABEL}.`]), "");
   lines.push(
@@ -83,5 +83,5 @@ export async function GET(request: Request) {
     );
   });
 
-  return csvResponse(lines, `creator-ranking-${view.brandId ?? "both-brands"}-${period.key}.csv`);
+  return csvResponse(lines, `creator-ranking-${view.brandId ?? "all-brands"}-${period.key}.csv`);
 }

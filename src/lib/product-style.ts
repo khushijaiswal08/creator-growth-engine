@@ -7,7 +7,7 @@
  * 5 Dec 2026 (Aditi): tablecloths, pillow covers, placemats and napkins use the same groups as the Cotton
  * Print Club website menu (Rectangle & Square / Round / Ruffle / Mahjong Tablecloths; Ruffle / Boho /
  * Piping / Bed Pillow Covers, Ruffle / Piping Sham Covers; Embroidered Round / Rectangle Placemats;
- * Cotton / Embroidered Napkins). The same rules apply to both brands: Ridhi names use the same words.
+ * Cotton / Embroidered Napkins). The same rules apply to all brands: Ridhi names use the same words.
  * Other kinds keep the finish words (Ruffle, Piping, Scallop...) or Classic.
  */
 

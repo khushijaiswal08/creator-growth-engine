@@ -10,8 +10,8 @@ import { attributionCoverage } from "@/lib/report-status";
 /**
  * The Monday email: last week, brand by brand. Every count uses the same
  * definitions as Reports > Performance (figuresFor), so the email and the
- * report's "Last week" always show the same numbers. The two brands are
- * separate seller accounts: each gets its own block, never a combined total.
+ * report's "Last week" always show the same numbers. The brands are kept
+ * apart: each gets its own block, never a combined total.
  */
 
 /** A figure for last week and the week before it. */

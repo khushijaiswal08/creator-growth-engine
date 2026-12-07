@@ -169,14 +169,14 @@ export async function addProfileToInfluencer(_prev: FormState, formData: FormDat
   const influencer = await db.influencer.findFirst({ where: { id: influencerId, ...scope.influencers }, select: { id: true } });
   if (!influencer) return { error: "This influencer no longer exists." };
 
-  // Handles are unique across both brands, so this lookup is deliberately not limited to one.
+  // Handles are unique across all brands, so this lookup is deliberately not limited to one.
   const existing = await db.socialProfile.findUnique({
     where: { platform_handle: { platform, handle } },
     select: { influencerId: true },
   });
   if (existing) {
     if (existing.influencerId === influencerId) return { error: `${label} is already on this influencer.` };
-    // Named only when this person may see them; otherwise it would give away the other brand's creator.
+    // Named only when this person may see them; otherwise it would give away another brand's creator.
     const owner = await db.influencer.findFirst({ where: { id: existing.influencerId, ...scope.influencers }, select: { name: true } });
     return { error: owner ? `${label} already belongs to ${owner.name}.` : `${label} already belongs to another creator in the portal.` };
   }
@@ -261,7 +261,7 @@ export async function setInfluencerArchived(influencerId: string, archived: bool
   });
   if (!current || current.archived === archived) return;
   // Archiving hides the creator from everyone. Someone tied to one brand may not do that to a
-  // creator the other brand also works with; a person who sees both brands can.
+  // creator another brand also works with; a person who sees all brands can.
   if (scope.brandId && (await sharedWithAnotherBrand(influencerId, scope.creators))) return;
 
   await db.$transaction(async (tx) => {

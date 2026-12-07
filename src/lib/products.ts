@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import Papa from "papaparse";
 import { z } from "zod";
 import { AMAZON_FOUND_SKU, ASIN_RE, categoryFor, categoryFromName, colourSpellings, isAmazonCopy, listingKind, MAX_LISTINGS, MAX_OTHER_IMAGES, type AmazonListing, type ListingKind } from "@/lib/amazon-listing";
-import { BRANDS, brandName, isBrandId, isOwnLabel, type BrandId } from "@/lib/brands";
+import { BRANDS, brandForListing, brandName, brandShortName, guestBrandOf, isBrandId, isOwnLabel, sellerAccountOf, type BrandId } from "@/lib/brands";
 import { normalizeHeader } from "@/lib/csv";
 import { db } from "@/lib/db";
 import { amazonUrlFor, tidyTitle } from "@/lib/gifts";
@@ -61,7 +61,8 @@ type ProductValues = {
   archived: boolean;
 };
 type NewProduct = ProductValues & { brandId: string; sku: string };
-type ProductUpdate = ProductValues & { id: string };
+/** brandId only when the product moves to another brand (My Whimsical Corner's listings on CPC's account). */
+type ProductUpdate = ProductValues & { id: string; brandId?: string };
 type StoredProduct = NewProduct & { id: string };
 
 const VALUE_KEYS = [
@@ -118,18 +119,39 @@ async function writeChanges(
     // Dates are stored as UTC without a zone, so now() is converted explicitly.
     writes.push(db.$executeRaw`
       UPDATE "Product" AS p
-      SET "title" = v."title", "listingName" = v."listingName", "color" = v."color", "size" = v."size",
+      SET "brandId" = COALESCE(v."brandId", p."brandId"), "title" = v."title", "listingName" = v."listingName", "color" = v."color", "size" = v."size",
           "asin" = v."asin", "amazonUrl" = v."amazonUrl", "websiteUrl" = v."websiteUrl", "imageUrl" = v."imageUrl",
           "imageUrls" = COALESCE(v."imageUrls", ARRAY[]::text[]),
           "price" = v."price", "stock" = v."stock", "giftable" = v."giftable", "archived" = v."archived",
           "updatedAt" = (now() AT TIME ZONE 'UTC')
       FROM jsonb_to_recordset(${rows}::jsonb) AS v(
-        "id" text, "title" text, "listingName" text, "color" text, "size" text, "asin" text, "amazonUrl" text,
+        "id" text, "brandId" text, "title" text, "listingName" text, "color" text, "size" text, "asin" text, "amazonUrl" text,
         "websiteUrl" text, "imageUrl" text, "imageUrls" text[], "price" numeric(10, 2), "stock" integer, "giftable" boolean, "archived" boolean)
       WHERE p."id" = v."id"`);
   }
   writes.push(db.activity.create({ data: { userId: log.userId, kind: "csv_import", body: log.body } }));
   await db.$transaction(writes);
+}
+
+/**
+ * Whether a stored product may move from its brand to another because its listing now carries the other's
+ * name: only between brands on the same seller account (CPC and My Whimsical Corner), and only into the brand
+ * that shares the account. Ridhi's products never move.
+ */
+function movesTo(from: string, to: BrandId): boolean {
+  return isBrandId(from) && from !== to && sellerAccountOf(from) === sellerAccountOf(to) && to !== sellerAccountOf(to);
+}
+
+/** Plain lines about listings kept under, or products moved to, a brand that shares the seller account. */
+function sharingNotes(sharing: Map<BrandId, number>, moved: Map<string, number>): string[] {
+  const notes = [...sharing].map(
+    ([id, n]) => `${count(n, "listing")} ${n === 1 ? "carries" : "carry"} the ${brandName(id)} name, so ${n === 1 ? "it is" : "they are"} kept under ${brandShortName(id)}.`,
+  );
+  for (const [pair, n] of moved) {
+    const [from, to] = pair.split("|");
+    notes.push(`${count(n, "product")} moved from ${brandName(from)} to ${brandName(to)}, because the Amazon name says ${brandName(to)}. ${n === 1 ? "It is" : "They are"} offered to creators as ${brandShortName(to)}'s own.`);
+  }
+  return notes;
 }
 
 /* ------------------------------------------------------- CSV and stock files */
@@ -339,15 +361,21 @@ export async function importAmazonListings(
   const amazonCopies = sellable.length - live.length;
   if (live.length === 0) return { error: "The report has no live listings shipped by Amazon, so nothing was changed." };
 
-  // Refuse the other brand's report: it would hide this brand's whole list.
-  const ownCount = (id: BrandId) => live.filter((listing) => isOwnLabel(id, listing)).length;
-  const likeliest = BRANDS.map((brand) => ({ brand, listings: ownCount(brand.id) })).sort((a, b) => b.listings - a.listings)[0];
-  if (likeliest.brand.id !== brandId && likeliest.listings > ownCount(brandId)) {
+  // A report is one seller account's. Another account's report is refused: it would hide this brand's whole list.
+  // My Whimsical Corner's listings sit on CPC's account, so the same report serves both: each listing goes to the
+  // brand whose name it carries (brandForListing), and each upload keeps to the brand chosen.
+  const account = sellerAccountOf(brandId);
+  const routed = (listing: AmazonListing) => brandForListing(account, listing);
+  const accountCount = (id: BrandId) => live.filter((listing) => isOwnLabel(id, listing) || guestBrandOf(id, listing) !== null).length;
+  const accounts = [...new Set(BRANDS.map((brand) => brand.sellerAccount))];
+  const likeliest = accounts.map((id) => ({ id, listings: accountCount(id) })).sort((a, b) => b.listings - a.listings)[0];
+  if (likeliest.id !== account && likeliest.listings > accountCount(account)) {
     return {
-      error: `This looks like the ${likeliest.brand.name} report (${count(likeliest.listings, "listing")} carry that name), but ${brandName(brandId)} is chosen. Nothing was changed.`,
+      error: `This looks like the ${brandName(likeliest.id)} report (${count(likeliest.listings, "listing")} carry that name), but ${brandName(brandId)} is chosen. Nothing was changed.`,
     };
   }
-  if (ownCount(brandId) === 0) {
+  const forThisBrand = live.filter((listing) => routed(listing) === brandId);
+  if (!forThisBrand.some((listing) => brandId !== account || isOwnLabel(brandId, listing))) {
     return { error: `None of the live listings in this report carry the ${brandName(brandId)} name, so nothing was changed.` };
   }
 
@@ -365,6 +393,10 @@ export async function importAmazonListings(
   let otherBrand = 0;
   let notOffered = 0;
   let nothingToShow = 0;
+  /** Listings of a brand sharing this account (uploaded for the account's owner), kept under that brand. */
+  const sharing = new Map<BrandId, number>();
+  /** Stored products moved to the brand whose name their listing carries, by "from|to". */
+  const moved = new Map<string, number>();
 
   for (const listing of live) {
     const key = listing.sku.toLowerCase();
@@ -372,17 +404,27 @@ export async function importAmazonListings(
       repeated += 1;
       continue;
     }
+    const target = routed(listing);
+    // Uploaded for a brand that shares the account: the account's other listings are another brand's.
+    if (target !== brandId && brandId !== account) {
+      otherBrand += 1;
+      continue;
+    }
     const current = stored.get(key);
-    if (current && current.brandId !== brandId) {
+    const moves = Boolean(current && movesTo(current.brandId, target));
+    if (current && current.brandId !== target && !moves) {
       otherBrand += 1;
       continue;
     }
     liveSkus.add(key);
+    if (target !== brandId) sharing.set(target, (sharing.get(target) ?? 0) + 1);
+    if (current && moves) moved.set(`${current.brandId}|${target}`, (moved.get(`${current.brandId}|${target}`) ?? 0) + 1);
 
     const asin = ASIN_RE.test(listing.asin) ? listing.asin : null;
     const imageUrl = /^https:\/\//.test(listing.imageUrl) ? webAddress(listing.imageUrl) : null;
     const price = /^\d+(\.\d+)?$/.test(listing.price) ? Number(listing.price).toFixed(2) : null;
-    const own = isOwnLabel(brandId, listing);
+    // A sharing brand's listing carries its name by definition, so it is that brand's own label.
+    const own = target !== account || isOwnLabel(target, listing);
     // What the report gives wins; where it is silent, what is stored stays.
     const next: ProductValues = {
       title: categoryFor(listing.productType, listing.name),
@@ -397,15 +439,19 @@ export async function importAmazonListings(
       imageUrls: ((photos) => (photos.length > 0 ? photos : (current?.imageUrls ?? [])))(cleanPhotos(listing.otherImages, imageUrl ?? current?.imageUrl ?? null)),
       price: price ?? current?.price ?? null,
       stock: current?.stock ?? null,
-      giftable: current ? current.giftable : own,
+      // A moved product was switched off only as "another label" under its old brand: it is offered as its own brand's.
+      giftable: current ? current.giftable || (moves && own) : own,
       archived: false,
     };
-    if (!own) otherLabels.add(listing.brandName && !isOwnLabel(brandId, { brandName: listing.brandName, name: "" }) ? listing.brandName : listing.name.split(" ")[0]);
+    if (!own) otherLabels.add(listing.brandName && !isOwnLabel(target, { brandName: listing.brandName, name: "" }) ? listing.brandName : listing.name.split(" ")[0]);
     if (!next.giftable) notOffered += 1;
     else if (!next.amazonUrl && !next.imageUrl && !next.websiteUrl) nothingToShow += 1;
 
-    if (!current) creates.push({ brandId, sku: listing.sku, ...next });
-    else if (differs(current, next)) {
+    if (!current) creates.push({ brandId: target, sku: listing.sku, ...next });
+    else if (moves) {
+      updates.push({ id: current.id, brandId: target, ...next });
+      if (current.archived) restored += 1;
+    } else if (differs(current, next)) {
       updates.push({ id: current.id, ...next });
       if (current.archived) restored += 1;
     } else unchanged += 1;
@@ -416,7 +462,7 @@ export async function importAmazonListings(
   const gone = mine.filter((product) => !product.archived && !liveSkus.has(product.sku.toLowerCase()));
   const notes: string[] = [];
   let hidden = 0;
-  if (gone.length > 0 && live.length * 2 < mine.filter((product) => !product.archived).length) {
+  if (gone.length > 0 && forThisBrand.length * 2 < mine.filter((product) => !product.archived).length) {
     notes.push(
       `This report is much smaller than the stored list, so it was treated as a part of the catalogue: ${count(gone.length, "stored product")} missing from it ${gone.length === 1 ? "was" : "were"} left as ${gone.length === 1 ? "it is" : "they are"}.`,
     );
@@ -432,8 +478,9 @@ export async function importAmazonListings(
     .map((kind) => count(leftOut.get(kind) ?? 0, ...LEFT_OUT_WORDS[kind]));
   if (amazonCopies > 0) parts.push(count(amazonCopies, "duplicate Amazon made of a product already listed", "duplicates Amazon made of products already listed"));
   if (repeated > 0) parts.push(count(repeated, "repeated SKU"));
-  if (otherBrand > 0) parts.push(count(otherBrand, "SKU that belongs to the other brand", "SKUs that belong to the other brand"));
+  if (otherBrand > 0) parts.push(count(otherBrand, "SKU that belongs to another brand", "SKUs that belong to another brand"));
   if (parts.length > 0) notes.push(`Left out of the product list: ${parts.join(", ")}.`);
+  notes.push(...sharingNotes(sharing, moved));
   if (notOffered > 0) {
     const labels = [...otherLabels].slice(0, 4).join(", ");
     notes.push(
@@ -482,7 +529,7 @@ export type ErpProduct = {
 };
 
 /**
- * Brings both brands' product lists in line with the ERP's (24 Nov 2026), on the same rules as
+ * Brings every brand's product list in line with the ERP's (24 Nov 2026), on the same rules as
  * the Amazon report:
  *
  *   - A new product is offered to creators only when its name carries the brand's name and no
@@ -518,6 +565,7 @@ export async function importErpProducts(
   let unknownBrand = 0;
   let amazonCopies = 0;
   let notOffered = 0;
+  const moved = new Map<string, number>();
 
   // Every SKU the ERP lists, whatever happens to its row below: a product the ERP has is never
   // hidden as "missing" (only Amazon's own duplicates, which are left out on purpose, are not counted).
@@ -533,29 +581,35 @@ export async function importErpProducts(
       unknownBrand += 1;
       continue;
     }
-    const brandId: BrandId = row.brand;
+    const name = tidyTitle(row.title);
+    const named = { brandName: "", name };
+    // The ERP files My Whimsical Corner's products under CPC (their seller account): the name decides.
+    const brandId = brandForListing(row.brand, named);
+    const carriesName = guestBrandOf(sellerAccountOf(brandId), named) === brandId;
     if (seen.has(key)) {
       repeated += 1;
       continue;
     }
     const current = stored.get(key);
-    if (current && current.brandId !== brandId) {
+    // Only a product whose name carries the brand's name moves (an ERP brand alone never moves one).
+    const moves = Boolean(current && carriesName && movesTo(current.brandId, brandId));
+    if (current && current.brandId !== brandId && !moves) {
       otherBrand += 1;
       continue;
     }
     seen.add(key);
+    if (current && moves) moved.set(`${current.brandId}|${brandId}`, (moved.get(`${current.brandId}|${brandId}`) ?? 0) + 1);
     const tally = perBrand.get(brandId) ?? { listed: 0, live: 0 };
     tally.listed += 1;
     if (row.is_live) tally.live += 1;
     perBrand.set(brandId, tally);
 
-    const name = tidyTitle(row.title);
     const asin = row.asin && ASIN_RE.test(row.asin) ? row.asin : null;
     const amazonUrl = (row.amazon_url && /^https:\/\//.test(row.amazon_url) ? webAddress(row.amazon_url) : null) ?? amazonUrlFor(asin);
     const imageUrl = row.image_url && /^https:\/\//.test(row.image_url) ? webAddress(row.image_url) : null;
     const price = typeof row.price_usd === "number" && Number.isFinite(row.price_usd) && row.price_usd >= 0 && row.price_usd < 100_000_000 ? row.price_usd.toFixed(2) : null;
     const stock = typeof row.fba_stock === "number" && Number.isInteger(row.fba_stock) && row.fba_stock >= 0 ? row.fba_stock : null;
-    const own = isOwnLabel(brandId, { brandName: "", name });
+    const own = carriesName || isOwnLabel(brandId, named);
     const erpPhotos = cleanPhotos(row.image_urls, imageUrl ?? current?.imageUrl ?? null);
     const next: ProductValues = {
       title: current?.title || categoryFromName(name),
@@ -571,19 +625,24 @@ export async function importErpProducts(
       imageUrls: erpPhotos.length > 0 ? erpPhotos : (current?.imageUrls ?? []),
       price: price ?? current?.price ?? null,
       stock: stock ?? current?.stock ?? null,
-      giftable: current ? current.giftable : own,
+      // A moved product was switched off only as "another label" under its old brand: it is offered as its own brand's.
+      giftable: current ? current.giftable || (moves && own) : own,
       archived: !row.is_live,
     };
     if (!current && !next.giftable) notOffered += 1;
 
     if (!current) creates.push({ brandId, sku: row.sku, ...next });
-    else if (differs(current, next)) {
+    else if (moves) {
+      updates.push({ id: current.id, brandId, ...next });
+      if (current.archived && !next.archived) restored += 1;
+      if (!current.archived && next.archived) hiddenNotLive += 1;
+    } else if (differs(current, next)) {
       updates.push({ id: current.id, ...next });
       if (current.archived && !next.archived) restored += 1;
       if (!current.archived && next.archived) hiddenNotLive += 1;
     } else unchanged += 1;
   }
-  if (seen.size === 0) return { error: "None of the ERP's products belong to Ridhi Block Print or Cotton Print Club, so nothing was changed." };
+  if (seen.size === 0) return { error: `None of the ERP's products belong to ${BRANDS.map((brand) => brand.name).join(", ").replace(/, ([^,]*)$/, " or $1")}, so nothing was changed.` };
 
   // Stored products the ERP's list does not have at all, brand by brand.
   const notes: string[] = [];
@@ -610,9 +669,10 @@ export async function importErpProducts(
   const parts: string[] = [];
   if (amazonCopies > 0) parts.push(count(amazonCopies, "duplicate Amazon made of a product already listed", "duplicates Amazon made of products already listed"));
   if (repeated > 0) parts.push(count(repeated, "repeated SKU"));
-  if (otherBrand > 0) parts.push(count(otherBrand, "SKU stored under the other brand", "SKUs stored under the other brand"));
+  if (otherBrand > 0) parts.push(count(otherBrand, "SKU stored under another brand", "SKUs stored under another brand"));
   if (unknownBrand > 0) parts.push(count(unknownBrand, "product of another brand", "products of other brands"));
   if (parts.length > 0) notes.push(`Left out: ${parts.join(", ")}.`);
+  notes.push(...sharingNotes(new Map(), moved));
   if (notOffered > 0) {
     notes.push(
       `${count(notOffered, "new product")} ${notOffered === 1 ? "is" : "are"} not offered to creators because the name does not carry the brand's name (or carries another label's). Use "Not offered" in the list to review them.`,

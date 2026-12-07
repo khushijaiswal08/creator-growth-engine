@@ -52,7 +52,7 @@ export function sharedBrandTargets(brandIds: string[]): Promise<Map<string, Targ
   return targetsByKey(brandIds.join(","));
 }
 
-/** Gift orders waiting for approval in a viewed brand (null: both), shared by the frame and Home within one request. */
+/** Gift orders waiting for approval in a viewed brand (null: all), shared by the frame and Home within one request. */
 export const giftsToApprove = cache(async (brandId: string | null) =>
   // A viewed scope depends on its brand alone, so it is rebuilt from it here.
   db.giftOrder.count({ where: { ...allowed({ id: "", brandId, viewBrand: null }).gifts, status: "needs_approval" } }),

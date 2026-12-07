@@ -197,7 +197,7 @@ export const OUTCOME_WORDS: Record<Extract<FeaturedOutcome, { add: true }>["note
   out_of_stock: "Added, but out of stock: it stays out of messages and the selection link until it is back in stock.",
   already: "Already in the list.",
   not_found: "Not found in the portal. Check the link, or upload the latest listing report.",
-  other_brand: "This product belongs to the other brand, so it was not added.",
+  other_brand: "This product belongs to another brand, so it was not added.",
   not_live: "Not live on Amazon, so it was not added.",
   not_offered: "Switched off for creators in Products, so it was not added.",
   full: `The list is full (${MAX_FEATURED} products). Remove one first.`,

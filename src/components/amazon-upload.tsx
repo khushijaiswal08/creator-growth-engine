@@ -326,6 +326,11 @@ export function AttributionUpload({ brands, productOptions }: { brands: Brand[];
               </p>
             ) : null}
             {result.warning ? <p className="mt-2 text-xs font-semibold text-warning-text">{result.warning}</p> : null}
+            {result.otherBrandRows > 0 ? (
+              <p className="mt-1 text-xs text-foreground">
+                {result.otherBrandRows} {result.otherBrandRows === 1 ? "row is" : "rows are"} {result.otherBrandName}&apos;s creators and {result.otherBrandRows === 1 ? "was" : "were"} left out: upload the same file under {result.otherBrandName} for {result.otherBrandRows === 1 ? "it" : "them"}.
+              </p>
+            ) : null}
             {result.unmatched.length > 0 ? (
               <p className="mt-2 text-xs text-foreground">
                 {result.unmatched.length} {result.unmatched.length === 1 ? "name is" : "names are"} not matched to a creator yet. Link each one to a creator, or mark it Not a creator, in the list on this page: no need to upload again.
@@ -396,6 +401,11 @@ export function BusinessUpload({ brands }: { brands: Brand[] }) {
               {result.month}: {result.products} products, {result.units.toLocaleString("en-US")} units, ${result.sales.toLocaleString("en-US", { minimumFractionDigits: 2 })} sales.
             </p>
             {result.unmatched.length > 0 ? <p className="mt-1 text-xs text-foreground">Not in the catalogue: {result.unmatched.join(", ")}</p> : null}
+            {result.otherBrandRows > 0 ? (
+              <p className="mt-1 text-xs text-foreground">
+                {result.otherBrandRows} {result.otherBrandRows === 1 ? "product is" : "products are"} {result.otherBrandName}&apos;s and {result.otherBrandRows === 1 ? "was" : "were"} left out: upload the same file under {result.otherBrandName} for {result.otherBrandRows === 1 ? "it" : "them"}.
+              </p>
+            ) : null}
           </div>
         ) : (
           <ImportError text={result.error} />

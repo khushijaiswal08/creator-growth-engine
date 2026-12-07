@@ -21,7 +21,7 @@ const MATCH_POOL = 5000;
 
 /**
  * The brand a person types figures for: their own, or the one they choose
- * when they have both. Naming another brand than their own is refused, not
+ * when they have more than one. Naming another brand than their own is refused, not
  * quietly turned into their own: a mix-up here would be hard to spot later.
  */
 function entryBrand(user: { brandId: string | null }, chosen: unknown): BrandId | null {
@@ -209,7 +209,7 @@ export async function uploadConnectionsFile(input: { brandId?: string; rows: unk
   }
 }
 
-/** Whether a name is in this brand's uploaded Creator Connections rows, so a forged call cannot invent names or reach the other brand's. */
+/** Whether a name is in this brand's uploaded Creator Connections rows, so a forged call cannot invent names or reach another brand's. */
 async function knownConnectionsName(brandId: string, creatorKey: string): Promise<boolean> {
   if (!creatorKey) return false;
   const [day, content] = await Promise.all([

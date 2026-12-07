@@ -73,7 +73,7 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
   const buckets = bucketRanges(period);
   const brands = brandsIn(view);
   const brandIds = brands.map((brand) => brand.id);
-  // Someone with one brand imports for it; someone with both picks.
+  // Someone with one brand imports for it; someone with more than one picks.
   const uploadBrands = (user.brandId ? BRANDS.filter((brand) => brand.id === user.brandId) : BRANDS).map((brand) => ({ id: brand.id, name: brand.name }));
 
   const [statuses, imports, perBrand, connections, productOptions, contentLinks, toLink, ccCampaigns] = await Promise.all([
@@ -104,7 +104,7 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
     recentContentLinks(brandIds),
     // Amazon names in the Creator Connections uploads not linked to a creator yet, brand by brand, with look-alike creators.
     Promise.all(brands.map(async (brand) => ({ brand, marked: await markedNotOurs(brand.id), ...(await namesToLink(brand.id, withinBrand(view, brand.id)?.influencers ?? { id: { in: [] } })) }))),
-    // Creator Connections campaigns in the uploads, with their totals (a corner such as My Whimsical Corner named beside it).
+    // Creator Connections campaigns in the uploads, with their totals.
     connectionsCampaigns(brandIds),
   ]);
   const named = brands.length > 1;
@@ -120,7 +120,7 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
     <>
       <PageHeader
         title="Amazon sales"
-        meta={`${brandsLabel(view.brandId, "Both brands")} · ${period.label} · ${formatShortDay(period.from)} to ${formatDay(new Date(period.to.getTime() - 1))} · ${plural(linkCount, "creator", "creators")} with a tracking link`}
+        meta={`${brandsLabel(view.brandId, "All brands")} · ${period.label} · ${formatShortDay(period.from)} to ${formatDay(new Date(period.to.getTime() - 1))} · ${plural(linkCount, "creator", "creators")} with a tracking link`}
       >
         {/* One file per brand: the two seller accounts never share a file. */}
         {brands.map((brand) => (
@@ -674,7 +674,7 @@ function SalesChart({ title, buckets }: { title: string; buckets: AmazonBrandRep
 }
 
 /** The Creator Connections months, uploaded or typed, newest first. Each row is one brand's; nothing here is added to the Attribution figures. */
-/** Creator Connections campaigns from the uploads, one line each with all its uploaded days added up. A brand's smaller label (My Whimsical Corner under Ridhi) shows as a tag. */
+/** Creator Connections campaigns from the uploads, one line each with all its uploaded days added up. */
 function ConnectionsCampaigns({ rows, named }: { rows: ConnectionsCampaignRow[]; named: boolean }) {
   if (rows.length === 0) return null;
   return (
@@ -698,7 +698,6 @@ function ConnectionsCampaigns({ rows, named }: { rows: ConnectionsCampaignRow[];
                 <TableCell className="min-w-0 whitespace-normal">
                   <div className="font-semibold break-words">{row.campaignName}</div>
                   <div className="text-xs text-muted-foreground">
-                    {row.corner ? <span className="mr-1.5 rounded-full bg-primary-faint px-2 py-0.5 font-semibold text-accent-text">{row.corner}</span> : null}
                     {[named ? brandName(row.brandId) : null, row.firstDay && row.lastDay ? `${formatShortDay(row.firstDay)} to ${formatDay(row.lastDay)}` : null, `${count(row.clicks)} clicks`].filter(Boolean).join(" · ")}
                   </div>
                 </TableCell>

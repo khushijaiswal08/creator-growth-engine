@@ -2,7 +2,7 @@
  * One-off data setup for the automated journey, safe to run again:
  *
  *   - adds the "Product selection link" and "Content reminder" templates
- *   - makes the first-touch template use {brand} so it works for both brands
+ *   - makes the first-touch template use {brand} so it works for every brand
  *   - runs the automation once so every open creator gets a next action
  *
  *   pnpm exec tsx --env-file=.env scripts/setup-journey.ts

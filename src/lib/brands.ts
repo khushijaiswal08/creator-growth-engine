@@ -5,15 +5,16 @@
  * otherLabels: other labels sold from the same Amazon account. Their listings
  * are kept in the product list but are not offered to creators unless someone
  * switches them on.
- * corners: the brand's own smaller labels that are not brands in this portal
- * yet. My Whimsical Corner is the company's (Ridhi's) and is not launched
- * (4 Dec 2026): only its Creator Connections campaign (pillow inserts) runs.
- * Its products are listed on the Cotton Print Club seller account, so its
- * figures sit under CPC with the corner's name shown beside them.
+ * sellerAccount: the brand whose Amazon seller account lists its products.
+ * My Whimsical Corner (its own brand since 5 Dec 2026, led by its own
+ * teammate) has no seller account of its own: its listings sit on Cotton Print
+ * Club's, so CPC's reports and the ERP's CPC rows carry them (see
+ * brandForListing).
  */
 export const BRANDS = [
-  { id: "ridhi", name: "Ridhi Block Print", short: "Ridhi", amazonNames: ["ridhi"], otherLabels: ["fabricrush"], corners: [] },
-  { id: "cotton-print-club", name: "Cotton Print Club", short: "CPC", amazonNames: ["cpc", "cotton print club"], otherLabels: [], corners: ["My Whimsical Corner"] },
+  { id: "ridhi", name: "Ridhi Block Print", short: "Ridhi", amazonNames: ["ridhi"], otherLabels: ["fabricrush"], sellerAccount: "ridhi" },
+  { id: "cotton-print-club", name: "Cotton Print Club", short: "CPC", amazonNames: ["cpc", "cotton print club"], otherLabels: [], sellerAccount: "cotton-print-club" },
+  { id: "my-whimsical-corner", name: "My Whimsical Corner", short: "MWC", amazonNames: ["whimsical corner"], otherLabels: [], sellerAccount: "cotton-print-club" },
 ] as const;
 
 export type BrandId = (typeof BRANDS)[number]["id"];
@@ -28,9 +29,9 @@ export function brandName(id: string): string {
   return BRANDS.find((brand) => brand.id === id)?.name ?? id;
 }
 
-/** A brand's name, or the words for both brands when there is no brand. Headings pass "Both brands"; sentences use the lowercase default. */
-export function brandsLabel(brandId: string | null, both = "both brands"): string {
-  return brandId ? brandName(brandId) : both;
+/** A brand's name, or the words for every brand when there is no brand. Headings pass "All brands"; sentences use the lowercase default. */
+export function brandsLabel(brandId: string | null, all = "all brands"): string {
+  return brandId ? brandName(brandId) : all;
 }
 
 /** A few letters for tight spaces, such as the narrow sidebar. */
@@ -54,9 +55,29 @@ export function isOwnLabel(brandId: BrandId, listing: { brandName: string; name:
   return named && !other;
 }
 
-/** The brand's smaller label a Creator Connections campaign name starts with or contains ("My Whimsical Corner Block Print- ..."), if any. */
-export function cornerOf(brandId: string, campaignName: string): string | null {
-  const brand = BRANDS.find((candidate) => candidate.id === brandId);
-  const corners: readonly string[] = brand?.corners ?? [];
-  return corners.find((corner) => hasWord(campaignName, corner)) ?? null;
+/** The brand whose Amazon seller account lists this brand's products (itself, except for My Whimsical Corner). */
+export function sellerAccountOf(id: BrandId): BrandId {
+  return BRANDS.find((brand) => brand.id === id)?.sellerAccount ?? id;
+}
+
+/** Whether a listing (or a campaign name, passed as name) carries the brand's Amazon name as whole words. */
+function carriesName(brand: (typeof BRANDS)[number], listing: { brandName: string; name: string }): boolean {
+  return brand.amazonNames.some((word) => hasWord(listing.brandName, word) || hasWord(listing.name, word));
+}
+
+/**
+ * The brand, other than the account's owner, that is listed on this seller account and whose name the
+ * listing carries ("The Whimsical Corner Pillow Insert" on CPC's account is My Whimsical Corner's), if any.
+ */
+export function guestBrandOf(account: BrandId, listing: { brandName: string; name: string }): BrandId | null {
+  return BRANDS.find((brand) => brand.id !== account && brand.sellerAccount === account && carriesName(brand, listing))?.id ?? null;
+}
+
+/**
+ * The brand a listing belongs to when it arrives under fileBrand (an Amazon report uploaded for a brand, or
+ * an ERP row's brand). A brand without a seller account of its own wins when the listing carries its name as
+ * words; otherwise the listing stays with fileBrand. Ridhi's listings never move: no brand shares its account.
+ */
+export function brandForListing(fileBrand: BrandId, listing: { brandName: string; name: string }): BrandId {
+  return guestBrandOf(sellerAccountOf(fileBrand), listing) ?? fileBrand;
 }

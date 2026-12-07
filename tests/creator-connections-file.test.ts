@@ -185,12 +185,51 @@ test("Creator Connections file: a file over the row limit is refused whole, neve
   assert.equal(connectionsUploadProblem([[...CONTENT_HEADER], ["x".repeat(3_600_000), "Test Creator A", "https://pin.it/test"]]), TOO_BIG_TO_SEND, "too large for one upload is said before sending");
 });
 
-test("a brand's smaller label is found in a Creator Connections campaign name, only under its own brand", async () => {
-  const { cornerOf } = await import("../src/lib/brands");
-  assert.equal(cornerOf("cotton-print-club", "My Whimsical Corner Block Print- 25% commission - Test product"), "My Whimsical Corner");
-  assert.equal(cornerOf("cotton-print-club", "my whimsical corner test"), "My Whimsical Corner");
-  assert.equal(cornerOf("cotton-print-club", "CPC Block Print- Test product"), null);
-  assert.equal(cornerOf("ridhi", "My Whimsical Corner Test"), null);
+test("My Whimsical Corner is its own brand: a listing on CPC's account that says Whimsical Corner is MWC's, nothing else moves", async () => {
+  const { BRANDS, brandForListing, brandShortName, guestBrandOf, sellerAccountOf } = await import("../src/lib/brands");
+  assert.deepEqual(BRANDS.map((brand) => brand.short), ["Ridhi", "CPC", "MWC"], "three brands, in this order");
+  assert.equal(brandShortName("my-whimsical-corner"), "MWC");
+  assert.equal(sellerAccountOf("my-whimsical-corner"), "cotton-print-club", "MWC's listings sit on CPC's seller account");
+  assert.equal(sellerAccountOf("ridhi"), "ridhi");
+  const named = (name: string, brandName = "") => ({ brandName, name });
+  // A CPC report row or an ERP row filed under CPC.
+  assert.equal(brandForListing("cotton-print-club", named("The Whimsical Corner Pillow Insert 18x18, Set of 2")), "my-whimsical-corner");
+  assert.equal(brandForListing("cotton-print-club", named("MY WHIMSICAL CORNER Test Insert")), "my-whimsical-corner", "any capitalisation");
+  assert.equal(brandForListing("cotton-print-club", named("Test Insert", "The Whimsical Corner")), "my-whimsical-corner", "Amazon's brand field counts too");
+  assert.equal(brandForListing("cotton-print-club", named("CPC Sage Green Test Tablecloth")), "cotton-print-club", "a CPC listing without the words stays CPC");
+  assert.equal(brandForListing("cotton-print-club", named("CPC Whimsical Test Napkins")), "cotton-print-club", "one of the words alone is not enough");
+  assert.equal(brandForListing("cotton-print-club", named("CPC Whimsicalcorner Test")), "cotton-print-club", "the words must stand as words");
+  assert.equal(brandForListing("ridhi", named("Ridhi The Whimsical Corner Test Runner")), "ridhi", "Ridhi's listings never move: no brand shares its account");
+  assert.equal(brandForListing("my-whimsical-corner", named("Test Insert")), "my-whimsical-corner", "a row already filed under MWC stays MWC");
+  assert.equal(guestBrandOf("cotton-print-club", named("My Whimsical Corner Block Print- 25% commission - Test product")), "my-whimsical-corner", "the Creator Connections campaign name is MWC's");
+  assert.equal(guestBrandOf("cotton-print-club", named("CPC Block Print- Test product")), null);
+  assert.equal(guestBrandOf("ridhi", named("My Whimsical Corner Test")), null);
+});
+
+test("the MWC name is taken off the front of a product label, like the other brands' names", async () => {
+  const { productLabel } = await import("../src/lib/template");
+  assert.equal(productLabel({ title: "Pillow Insert", color: null, size: "18x18", listingName: "The Whimsical Corner Test Pillow Insert, Set of 2" }), "Test Pillow Insert · 18x18");
+});
+
+test("no brand count is assumed in the portal's wording: 'both brands' and 'the other brand' are gone", async () => {
+  const { readdirSync, readFileSync, statSync } = await import("node:fs");
+  const path = await import("node:path");
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const full = path.join(dir, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (/\.(ts|tsx|mts)$/.test(name)) files.push(full);
+    }
+  };
+  walk(path.join(process.cwd(), "src"));
+  const found = files.flatMap((file) =>
+    readFileSync(file, "utf8")
+      .split("\n")
+      .map((line, index) => ({ file, line: index + 1, text: line }))
+      .filter((entry) => /\b(both|two) brands\b|\bthe other brand\b|Ridhi Block Print or Cotton Print Club/i.test(entry.text)),
+  );
+  assert.deepEqual(found.map((entry) => `${path.relative(process.cwd(), entry.file)}:${entry.line}`), []);
 });
 
 test("the Admin advice follows what went wrong: Meta's permission refusal and a slow ERP are not told to replace their key", async () => {

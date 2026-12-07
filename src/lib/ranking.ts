@@ -22,8 +22,8 @@ import { describeTrackRecord, lastPostDay, trackRecordWhere } from "@/lib/track-
  * the screen. Sorting and filtering happen in memory, which is fine for the
  * roster today; move them into the database if the page gets slow.
  *
- * Money is kept brand by brand (two seller accounts): a creator who worked
- * with both brands gets one money figure per brand, never one added figure.
+ * Money is kept brand by brand: a creator who worked with more than one
+ * brand gets one money figure per brand, never one added figure.
  */
 
 /** Every sort, in neutral words: the "Order" choice says which end comes first. */
@@ -871,7 +871,7 @@ export async function loadRankingRows(view: BrandScope, where: Prisma.Influencer
       where: { status: { not: "cancelled" }, campaignCreator: creators },
       select: { shippedAt: true, deliveredAt: true, createdAt: true, ...GIFT_VALUE_SELECT, campaignCreator: { select: { influencerId: true, campaign: { select: { brandId: true } } } } },
     }),
-    // Only campaign rows inside the scope, so the stage, owner, campaign, deal and mood filters never see the other brand.
+    // Only campaign rows inside the scope, so the stage, owner, campaign, deal and mood filters never see another brand.
     db.campaignCreator.findMany({ where: creators, select: { influencerId: true, campaignId: true, status: true, ownerId: true, collaborationType: true, replyWarmth: true, owner: { select: { id: true, name: true } } } }),
     // One query per brand, so a creator's sales are never added across the two seller accounts.
     Promise.all(brands.map(async (brand) => [brand.id, await attributionByInfluencer(withinBrand(view, brand.id)?.creators ?? { id: { in: [] } }, range ?? undefined)] as const)),

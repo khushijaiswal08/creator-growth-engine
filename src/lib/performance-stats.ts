@@ -191,7 +191,7 @@ export async function bucketsFor(period: Range, campaign: Prisma.CampaignWhereIn
 /** A Business Report month (a plain date at midnight UTC) as "2026-10". */
 const plainMonthKey = (month: Date) => month.toISOString().slice(0, 7);
 
-/** The "Gifts and money" row of one brand for a period. Never mix two brands: call it once per brand. */
+/** The "Gifts and money" row of one brand for a period. Never mix brands: call it once per brand. */
 export type MoneyFigures = {
   /** Gifts sent in the period: shipped in it (or delivered in it when no ship date is on file). Cancelled ones left out. */
   gifts: number;

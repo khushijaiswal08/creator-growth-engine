@@ -252,7 +252,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
         </TableBody>
       </Table>
       <p className="mt-2 text-xs text-muted-foreground">
-        Gift value is the {GIFT_VALUE_LABEL.charAt(0).toLowerCase() + GIFT_VALUE_LABEL.slice(1)}; * means an older gift valued at today&apos;s price. Orders and sales come from the Amazon Attribution files; an empty cell means the creator has no tracking link with figures yet. Sales per $ gifted is also empty when no gift was sent in the period chosen. A creator who worked with both brands gets one line per brand. Creators with no figure for this sort are listed last.
+        Gift value is the {GIFT_VALUE_LABEL.charAt(0).toLowerCase() + GIFT_VALUE_LABEL.slice(1)}; * means an older gift valued at today&apos;s price. Orders and sales come from the Amazon Attribution files; an empty cell means the creator has no tracking link with figures yet. Sales per $ gifted is also empty when no gift was sent in the period chosen. A creator who worked with more than one brand gets one line per brand. Creators with no figure for this sort are listed last.
       </p>
 
       {lastPage > 1 ? (
@@ -278,7 +278,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
   );
 }
 
-/** One brand's figure, or one line per brand (with its short name) when the creator has money in both. Never added. */
+/** One brand's figure, or one line per brand (with its short name) when the creator has money in more than one. Never added. */
 function MoneyLines({ money, show }: { money: BrandMoney[]; show: (entry: BrandMoney) => string | null }) {
   const lines = money.map((entry) => ({ brandId: entry.brandId, text: show(entry) })).filter((line): line is { brandId: string; text: string } => line.text !== null);
   if (lines.length === 0) return null;

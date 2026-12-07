@@ -76,7 +76,7 @@ export function productLabel(product: { title: string; color: string | null; siz
   const listing = (product.listingName ?? "").replace(/\s+/g, " ").trim();
   if (!listing) return fallback;
   const name = listing
-    .replace(/^(Ridhi|CPC|Cotton Print Club)\b\s*/i, "")
+    .replace(/^(Ridhi|CPC|Cotton Print Club|(The |My )?Whimsical Corner)\b\s*/i, "")
     .split(",")[0]
     .trim();
   if (!name) return fallback;

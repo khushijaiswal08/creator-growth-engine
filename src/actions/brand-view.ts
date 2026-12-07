@@ -9,8 +9,8 @@ import { BRAND_VIEW_COOKIE, requireUser } from "@/lib/session";
 const secure = process.env.VERCEL === "1" || (process.env.AUTH_URL ?? "").startsWith("https://");
 
 /**
- * Narrows the lists to one brand, or back to both. Only for someone whose
- * account may see both brands: it is a way of looking, not a permission, and
+ * Narrows the lists to one brand, or back to all of them. Only for someone whose
+ * account may see all brands: it is a way of looking, not a permission, and
  * what a person may open or change never depends on it.
  */
 export async function setBrandView(brandId: string): Promise<void> {

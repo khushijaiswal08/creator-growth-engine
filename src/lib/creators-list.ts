@@ -205,7 +205,7 @@ export function needsRankingRows(params: CreatorsParams): boolean {
 
 /**
  * Every filter the database can answer exactly, as one query inside the brand scope. Relation filters always
- * carry the scope's campaign filter, so the other brand's campaigns, gifts and posts never count. Filters it
+ * carry the scope's campaign filter, so another brand's campaigns, gifts and posts never count. Filters it
  * cannot answer (see needsRankingRows) are left to matchesFilters; some of them still narrow here first.
  */
 export function creatorsWhere(view: BrandScope, params: CreatorsParams, now = new Date()): Prisma.InfluencerWhereInput {
@@ -324,7 +324,7 @@ function displaySelect(view: BrandScope) {
     name: true,
     email: true,
     profiles: { orderBy: { platform: "asc" }, select: { id: true, platform: true, handle: true, followers: true } },
-    // Counts the campaigns this person can see, not the other brand's.
+    // Counts the campaigns this person can see, not another brand's.
     _count: { select: { campaigns: { where: view.creators } } },
   } satisfies Prisma.InfluencerSelect;
 }

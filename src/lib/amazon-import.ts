@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { adGroupKey, type AttributionLevel, codeInAdGroup, creatorCode, type Grid, readAttributionProducts, readAttributionReport, readBusinessReport } from "@/lib/amazon-reports";
-import { brandName, type BrandId } from "@/lib/brands";
+import { brandName, isBrandId, sellerAccountOf, type BrandId } from "@/lib/brands";
 import { db } from "@/lib/db";
 import { DAY_MS, isoDay } from "@/lib/format";
 
@@ -28,6 +28,9 @@ export type AttributionImportResult =
       /** For one campaign's Ad groups file: the campaign picked for it, and a plain warning when it and its ad groups would both count. */
       parent: string | null;
       warning: string | null;
+      /** Rows of the brand sharing this seller account (CPC and My Whimsical Corner): left out, for the same file uploaded under that brand. */
+      otherBrandRows: number;
+      otherBrandName: string | null;
     }
   | { ok: false; error: string };
 
@@ -117,8 +120,12 @@ const reachingPast = (from: Date, to: Date) => ({ periodStart: { lte: to }, peri
  * a creator later without uploading again; names marked "not a creator" are
  * kept apart and never listed as not matched.
  *
- * A file that mostly matches the other brand's links is refused, since an
- * admin picks the brand by hand. The file replaces what an earlier import said
+ * A file that mostly matches another brand's links is refused, since an
+ * admin picks the brand by hand. Rows of a brand on the same seller account
+ * (CPC and My Whimsical Corner share one, so one Attribution download holds
+ * both) are not refused: they are left out of this brand's figures and its
+ * not-matched list, and counted back so the person uploads the file under
+ * that brand too. The file replaces what an earlier import said
  * about the same links (and names) and days, so uploading a range twice never
  * counts anything twice. An earlier summary that reaches past the new file's
  * days (a rolling "last 30 days", or dates typed wrong and uploaded again) is
@@ -133,13 +140,16 @@ export async function importAttribution(args: { brandId: BrandId; grid: Grid; fi
   }
   if (!read.daily && args.from! > args.to!) return { ok: false, error: "The first day is after the last day." };
 
-  // Every link, both brands, removed ones too: removed links still own their past rows.
+  // Every link, all brands, removed ones too: removed links still own their past rows.
   const [links, notCreator] = await Promise.all([
     db.attributionLink.findMany({ select: { id: true, adGroupName: true, archived: true, campaignCreatorId: true, campaignCreator: { select: { campaign: { select: { brandId: true } } } } } }),
     notCreatorKeys(args.brandId),
   ]);
   const own = links.filter((link) => link.campaignCreator.campaign.brandId === args.brandId);
-  const others = links.filter((link) => link.campaignCreator.campaign.brandId !== args.brandId);
+  // 7 Dec 2026: links of a brand on the same seller account (CPC and My Whimsical Corner) are that brand's rows
+  // in the same download, not a sign of the wrong file; only links on another seller account can refuse it.
+  const sharing = links.filter((link) => link.campaignCreator.campaign.brandId !== args.brandId && onAccountOf(args.brandId, link.campaignCreator.campaign.brandId));
+  const others = links.filter((link) => !onAccountOf(args.brandId, link.campaignCreator.campaign.brandId));
   // A key that two links share names nobody (null).
   const index = <K>(list: typeof links, key: (link: (typeof links)[number]) => K) => {
     const map = new Map<K, (typeof links)[number] | null>();
@@ -154,19 +164,45 @@ export async function importAttribution(args: { brandId: BrandId; grid: Grid; fi
   const byCode = index(own.filter((link) => !link.archived), (link) => creatorCode(link.campaignCreatorId));
   const otherNames = new Set(others.map((link) => adGroupKey(link.adGroupName)));
   const otherCodes = new Set(others.map((link) => creatorCode(link.campaignCreatorId)));
+  const sharingNames = new Set(sharing.map((link) => adGroupKey(link.adGroupName)));
+  const sharingCodes = new Set(sharing.map((link) => creatorCode(link.campaignCreatorId)));
   const linkFor = (name: string) => {
     const key = adGroupKey(name);
     if (byName.has(key)) return byName.get(key) ?? null;
     const code = codeInAdGroup(name);
     return code ? (byCode.get(code) ?? null) : null;
   };
+  // A row this brand cannot place but whose name or code is a link of the brand sharing the seller account.
+  const sharingRow = (name: string) => !linkFor(name) && (sharingNames.has(adGroupKey(name)) || sharingCodes.has(codeInAdGroup(name) ?? ""));
+  // 7 Dec 2026: a guest brand (My Whimsical Corner on CPC's seller account) keeps only the rows of its own links, as
+  // the Business Report upload does. The same download is uploaded under CPC too, so a row MWC cannot place (a name
+  // no link has yet, a promotion campaign, a name marked Not a creator) stays with the account's owner alone: kept
+  // under CPC and MWC alike it would count twice in the all-brands totals and be listed as not matched twice.
+  const owner = sellerAccountOf(args.brandId);
+  const guest = owner !== args.brandId;
+  const leftOutRow = (name: string) => sharingRow(name) || (guest && !linkFor(name));
+  const sharingRows = read.rows.filter((row) => sharingRow(row.name));
+  const otherBrandRows = read.rows.filter((row) => leftOutRow(row.name)).length;
+  // The brand of the first link in list that a row's name (or the creator code at its end) points to.
+  const brandNamed = (list: typeof links, name: string) => list.find((link) => adGroupKey(link.adGroupName) === adGroupKey(name) || creatorCode(link.campaignCreatorId) === codeInAdGroup(name))?.campaignCreator.campaign.brandId;
+  const otherBrandName = otherBrandRows === 0 ? null : guest ? brandName(owner) : brandName(brandNamed(sharing, sharingRows[0].name)!);
 
-  // Rows that only make sense as the other brand's: refused when they outnumber this brand's.
+  // Rows that only make sense as another seller account's brand: refused when they outnumber this brand's.
   const ownHits = read.rows.filter((row) => linkFor(row.name)).length;
-  const otherHits = read.rows.filter((row) => !linkFor(row.name) && (otherNames.has(adGroupKey(row.name)) || otherCodes.has(codeInAdGroup(row.name) ?? ""))).length;
+  const otherRows = read.rows.filter((row) => !linkFor(row.name) && !sharingRow(row.name) && (otherNames.has(adGroupKey(row.name)) || otherCodes.has(codeInAdGroup(row.name) ?? "")));
+  const otherHits = otherRows.length;
   if (otherHits >= 3 && otherHits > ownHits) {
-    const other = others[0]?.campaignCreator.campaign.brandId;
-    return { ok: false, error: `Most rows in this file belong to ${other ? brandName(other) : "the other brand"}'s creators, not ${brandName(args.brandId)}'s. Check the brand and upload it again.` };
+    // Named after the brand the rows point to (not whichever link came first), since MWC and CPC now share a file.
+    const other = brandNamed(others, otherRows[0].name);
+    return { ok: false, error: `Most rows in this file belong to ${other ? brandName(other) : "another brand"}'s creators, not ${brandName(args.brandId)}'s. Check the brand and upload it again.` };
+  }
+  if (otherBrandRows > 0 && otherBrandRows === read.rows.length) {
+    return {
+      ok: false,
+      error: guest
+        ? `None of the rows in this file match ${brandName(args.brandId)}'s creator links: they stay with ${otherBrandName}, whose seller account the file comes from. Upload it under ${otherBrandName}, or link ${brandName(args.brandId)}'s creators first.`
+        : `Every row in this file belongs to ${otherBrandName}'s creators, not ${brandName(args.brandId)}'s. Choose ${otherBrandName} and upload it again.`,
+    };
   }
 
   type Sum = Figures & { linkId: string; periodStart: Date; periodEnd: Date };
@@ -179,6 +215,9 @@ export async function importAttribution(args: { brandId: BrandId; grid: Grid; fi
   for (const row of read.rows) {
     const start = read.daily ? row.date! : args.from!;
     const end = read.daily ? row.date! : args.to!;
+    // The sharing brand's creators (and, for a guest brand, every row not its own): neither summed here nor
+    // listed as not matched (the upload under the brand they belong to keeps them).
+    if (leftOutRow(row.name)) continue;
     const link = linkFor(row.name);
     if (!link) {
       const nameKey = adGroupKey(row.name);
@@ -273,7 +312,7 @@ export async function importAttribution(args: { brandId: BrandId; grid: Grid; fi
       data: {
         userId: args.userId,
         kind: "csv_import",
-        body: `Imported an Amazon Attribution report for ${brandName(args.brandId)} (${levelWords}, ${isoDay(from)} to ${isoDay(to)}): ${read.rows.length} rows, ${matchedRows} matched to ${creators} ${creators === 1 ? "creator" : "creators"}${unmatchedList.length ? `, ${unmatchedList.length} ${unmatchedList.length === 1 ? "name" : "names"} not matched` : ""}${otherNamesSeen.size ? `, ${otherNamesSeen.size} not a creator` : ""}${read.noData ? `, ${read.noData} with no data` : ""}${trimmed ? `; ${trimmed} earlier ${trimmed === 1 ? "total" : "totals"} reaching past these dates kept for the other days only` : ""}.`,
+        body: `Imported an Amazon Attribution report for ${brandName(args.brandId)} (${levelWords}, ${isoDay(from)} to ${isoDay(to)}): ${read.rows.length} rows, ${matchedRows} matched to ${creators} ${creators === 1 ? "creator" : "creators"}${unmatchedList.length ? `, ${unmatchedList.length} ${unmatchedList.length === 1 ? "name" : "names"} not matched` : ""}${otherNamesSeen.size ? `, ${otherNamesSeen.size} not a creator` : ""}${read.noData ? `, ${read.noData} with no data` : ""}${otherBrandRows ? `, ${otherBrandRows} of ${otherBrandName}'s left out` : ""}${trimmed ? `; ${trimmed} earlier ${trimmed === 1 ? "total" : "totals"} reaching past these dates kept for the other days only` : ""}.`,
       },
     });
   });
@@ -292,6 +331,8 @@ export async function importAttribution(args: { brandId: BrandId; grid: Grid; fi
     trimmed,
     parent: parentKey ? parentName : null,
     warning,
+    otherBrandRows,
+    otherBrandName,
   };
 }
 
@@ -412,6 +453,11 @@ export async function countedAtOtherLevel(tx: Prisma.TransactionClient, brandId:
   return null;
 }
 
+/** Whether a product's brand is on the same Amazon seller account as this brand (itself, or CPC and My Whimsical Corner). */
+function onAccountOf(brandId: BrandId, productBrand: string): boolean {
+  return isBrandId(productBrand) && sellerAccountOf(productBrand) === sellerAccountOf(brandId);
+}
+
 export type AttributionProductsImportResult =
   | { ok: true; name: string; from: string; to: string; products: number; matched: number; purchases: number; sales: number; noData: number; unmatched: string[] }
   | { ok: false; error: string };
@@ -421,7 +467,7 @@ export type AttributionProductsImportResult =
  * file names neither the campaign nor the dates, so both come from the
  * person uploading it. Each product is joined to the brand's catalogue by
  * ASIN (then SKU). Uploading the same name and dates again replaces them.
- * A file that is mostly the other brand's products is refused.
+ * A file that is mostly another brand's products is refused.
  */
 export async function importAttributionProducts(args: { brandId: BrandId; grid: Grid; fileName: string; userId: string; name: string; from: Date; to: Date }): Promise<AttributionProductsImportResult> {
   const read = readAttributionProducts(args.grid);
@@ -434,12 +480,13 @@ export async function importAttributionProducts(args: { brandId: BrandId; grid: 
   const products = await db.product.findMany({ where: { OR: [{ asin: { in: ids } }, { sku: { in: ids } }] }, select: { brandId: true, asin: true, sku: true } });
   const own = products.filter((product) => product.brandId === args.brandId);
   const ownIds = new Set(own.flatMap((product) => [product.asin?.toUpperCase(), product.sku.toUpperCase()]).filter((id): id is string => Boolean(id)));
-  const otherIds = new Set(products.filter((product) => product.brandId !== args.brandId).flatMap((product) => [product.asin?.toUpperCase(), product.sku.toUpperCase()]).filter((id): id is string => Boolean(id)));
+  // Products of a brand on the same seller account (CPC and My Whimsical Corner) do not make the file another account's.
+  const otherIds = new Set(products.filter((product) => !onAccountOf(args.brandId, product.brandId)).flatMap((product) => [product.asin?.toUpperCase(), product.sku.toUpperCase()]).filter((id): id is string => Boolean(id)));
   const ownHits = read.rows.filter((row) => ownIds.has(row.asin.toUpperCase())).length;
   const otherHits = read.rows.filter((row) => otherIds.has(row.asin.toUpperCase()) && !ownIds.has(row.asin.toUpperCase())).length;
   if (otherHits >= 3 && otherHits > ownHits) {
-    const other = products.find((product) => product.brandId !== args.brandId)?.brandId;
-    return { ok: false, error: `Most products in this file belong to ${other ? brandName(other) : "the other brand"}, not ${brandName(args.brandId)}. Check the brand and upload it again.` };
+    const other = products.find((product) => !onAccountOf(args.brandId, product.brandId))?.brandId;
+    return { ok: false, error: `Most products in this file belong to ${other ? brandName(other) : "another brand"}, not ${brandName(args.brandId)}. Check the brand and upload it again.` };
   }
   const unmatched = read.rows.filter((row) => !ownIds.has(row.asin.toUpperCase())).map((row) => row.asin);
   const name = args.name.trim().slice(0, 200);
@@ -485,7 +532,7 @@ export async function importAttributionProducts(args: { brandId: BrandId; grid: 
 }
 
 export type BusinessImportResult =
-  | { ok: true; month: string; products: number; matched: number; units: number; sales: number; unmatched: string[] }
+  | { ok: true; month: string; products: number; matched: number; units: number; sales: number; unmatched: string[]; otherBrandRows: number; otherBrandName: string | null }
   | { ok: false; error: string };
 
 /** "2026-10" -> 1 October 2026 (UTC); null when not a real month or in the future. */
@@ -501,8 +548,11 @@ export function monthFromField(value: string, now = new Date()): Date | null {
  * Imports one month of the Business Report for one brand. The month comes
  * from the form (the file has none) and uploading the same month again
  * replaces it. Each ASIN is matched to the brand's catalogue, by ASIN then
- * SKU. A file that is mostly the other brand's products is refused, since
+ * SKU. A file that is mostly another brand's products is refused, since
  * each brand is its own seller account and a mix-up would be easy to miss.
+ * A brand listed on another brand's seller account (My Whimsical Corner on
+ * CPC's) keeps only the rows of its own products: the rest of that account's
+ * report, unknown ASINs included, stays with the account's owner.
  */
 export async function importBusinessReport(args: { brandId: BrandId; grid: Grid; month: Date; fileName: string; userId: string }): Promise<BusinessImportResult> {
   const read = readBusinessReport(args.grid);
@@ -510,18 +560,46 @@ export async function importBusinessReport(args: { brandId: BrandId; grid: Grid;
 
   const products = await db.product.findMany({ where: { OR: [{ asin: { in: read.rows.map((row) => row.childAsin) } }, { sku: { in: read.rows.flatMap((row) => (row.sku ? [row.sku] : [])) } }] }, select: { id: true, brandId: true, asin: true, sku: true } });
   const own = products.filter((product) => product.brandId === args.brandId);
-  const otherBrand = products.filter((product) => product.brandId !== args.brandId);
+  const otherBrand = products.filter((product) => !onAccountOf(args.brandId, product.brandId));
+  // My Whimsical Corner's products sit on CPC's seller account, so one Business Report holds both: each brand
+  // keeps its own products' rows, and the other's wait for the same file uploaded under that brand.
+  const sharing = products.filter((product) => product.brandId !== args.brandId && onAccountOf(args.brandId, product.brandId));
   const ownAsins = new Map(own.flatMap((product) => (product.asin ? [[product.asin.toUpperCase(), product.id] as const] : [])));
+  const sharingAsins = new Set(sharing.flatMap((product) => (product.asin && !ownAsins.has(product.asin.toUpperCase()) ? [product.asin.toUpperCase()] : [])));
   const ownSkus = new Map(own.map((product) => [product.sku, product.id] as const));
   const otherAsins = new Set(otherBrand.flatMap((product) => (product.asin ? [product.asin.toUpperCase()] : [])));
+  const sharingSkus = new Set(sharing.flatMap((product) => (ownSkus.has(product.sku) ? [] : [product.sku])));
   const ownHits = read.rows.filter((row) => ownAsins.has(row.childAsin)).length;
   const otherHits = read.rows.filter((row) => otherAsins.has(row.childAsin) && !ownAsins.has(row.childAsin)).length;
   if (otherHits >= 3 && otherHits > ownHits) {
     const other = otherBrand[0]?.brandId;
-    return { ok: false, error: `Most products in this file belong to ${other ? brandName(other) : "the other brand"}, not ${brandName(args.brandId)}. Check the brand and upload it again.` };
+    return { ok: false, error: `Most products in this file belong to ${other ? brandName(other) : "another brand"}, not ${brandName(args.brandId)}. Check the brand and upload it again.` };
   }
 
-  const rows = read.rows.map((row) => ({ ...row, productId: ownAsins.get(row.childAsin) ?? (row.sku ? ownSkus.get(row.sku) : undefined) ?? null }));
+  const placed = read.rows.map((row) => ({ ...row, productId: ownAsins.get(row.childAsin) ?? (row.sku ? ownSkus.get(row.sku) : undefined) ?? null }));
+  const sharingRow = (row: (typeof placed)[number]) => !row.productId && (sharingAsins.has(row.childAsin) || (row.sku ? sharingSkus.has(row.sku) : false));
+  // 7 Dec 2026: a guest brand (My Whimsical Corner on CPC's seller account) keeps only its own products' rows. The
+  // same file is uploaded under CPC too, so a row it cannot place (an ASIN no catalogue has) stays with the account's
+  // owner alone; kept under CPC and MWC alike it would count twice in the all-brands totals.
+  const guest = sellerAccountOf(args.brandId) !== args.brandId;
+  const leftOut = placed.filter((row) => sharingRow(row) || (guest && !row.productId));
+  const otherBrandRows = leftOut.length;
+  const firstSharing = leftOut.find(sharingRow);
+  const otherBrandName =
+    otherBrandRows === 0
+      ? null
+      : guest
+        ? brandName(sellerAccountOf(args.brandId))
+        : brandName(sharing.find((product) => (product.asin && product.asin.toUpperCase() === firstSharing?.childAsin) || product.sku === firstSharing?.sku)!.brandId);
+  if (otherBrandRows > 0 && otherBrandRows === read.rows.length) {
+    return {
+      ok: false,
+      error: guest
+        ? `None of the products in this file are ${brandName(args.brandId)}'s: they stay with ${otherBrandName}, whose seller account lists them. Upload it under ${otherBrandName}, or load ${brandName(args.brandId)}'s products first.`
+        : `Every product in this file is ${otherBrandName}'s, not ${brandName(args.brandId)}'s. Choose ${otherBrandName} and upload it again.`,
+    };
+  }
+  const rows = placed.filter((row) => !leftOut.includes(row));
   const end = new Date(Date.UTC(args.month.getUTCFullYear(), args.month.getUTCMonth() + 1, 1) - DAY_MS);
   const units = rows.reduce((sum, row) => sum + row.unitsOrdered, 0);
   const sales = Math.round(rows.reduce((sum, row) => sum + row.orderedProductSales, 0) * 100) / 100;
@@ -567,5 +645,5 @@ export async function importBusinessReport(args: { brandId: BrandId; grid: Grid;
       data: { userId: args.userId, kind: "csv_import", body: `Imported the Business Report for ${brandName(args.brandId)}, ${monthLabel}: ${rows.length} products, ${units.toLocaleString("en-US")} units, $${sales.toLocaleString("en-US", { minimumFractionDigits: 2 })} ordered sales.` },
     });
   });
-  return { ok: true, month: monthLabel, products: rows.length, matched, units, sales, unmatched: unmatched.slice(0, 50) };
+  return { ok: true, month: monthLabel, products: rows.length, matched, units, sales, unmatched: unmatched.slice(0, 50), otherBrandRows, otherBrandName };
 }

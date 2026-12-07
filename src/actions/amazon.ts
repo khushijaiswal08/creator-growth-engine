@@ -23,7 +23,7 @@ async function lockBrandNames(tx: Prisma.TransactionClient, brandId: string): Pr
 /** A check inside a transaction that failed with a message for the person. */
 class Refused extends Error {}
 
-/** The brand a person may import for: their own, or the one they choose when they have both. */
+/** The brand a person may import for: their own, or the one they choose when they have more than one. */
 function importBrand(user: { brandId: string | null }, chosen: unknown): BrandId | null {
   if (user.brandId) return isBrandId(user.brandId) ? user.brandId : null;
   const value = String(chosen ?? "");
@@ -184,7 +184,7 @@ const nameFrom = (value: unknown) => String(value ?? "").trim().slice(0, 200);
 
 /**
  * Whether a name came from this brand's own Attribution uploads (kept rows, or the latest upload's
- * not-matched list), so a forged call cannot invent names or reach the other brand's.
+ * not-matched list), so a forged call cannot invent names or reach another brand's.
  */
 async function knownBrandName(brandId: string, nameKey: string): Promise<boolean> {
   if (!nameKey) return false;
@@ -367,7 +367,10 @@ export async function removeAttributionUpload(importId: string): Promise<{ ok: t
   if (!upload || !brandId) return { ok: false, error: "That upload is not available." };
   // A Creator Connections upload takes out only its own rows; the months it touched are added up again.
   const removed = upload.kind.startsWith("connections") ? await removeConnectionsImport({ importId: id, brandId, userId: user.id }) : await removeAttributionImport({ importId: id, brandId, userId: user.id });
-  if (!removed) return { ok: false, error: "That upload is not available." };
+  if (!removed) {
+    // The upload exists (found above), so a Creator Connections upload was held back: another brand's rows still point at it.
+    return { ok: false, error: upload.kind.startsWith("connections") ? "This upload still holds rows of another brand (My Whimsical Corner's, from before the brand move), so it was not taken out. Ask Claude to finish the brand move first." : "That upload is not available." };
+  }
   revalidatePath("/reports/amazon");
   revalidatePath("/reports/performance");
   return { ok: true };

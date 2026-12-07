@@ -86,7 +86,7 @@ export default async function NewInfluencerPage({
       } else if (!influencer) {
         lookup = (
           <p className="rounded-md bg-warning-soft px-3 py-2 text-warning-text">
-            {label} is already in the portal through the other brand&apos;s campaigns. Adding them to one of your campaigns below makes
+            {label} is already in the portal through another brand&apos;s campaigns. Adding them to one of your campaigns below makes
             them visible to you; check with the other team before messaging, so they are not approached twice.
           </p>
         );

@@ -35,7 +35,7 @@ export default async function TidyUpPage({ searchParams }: { searchParams: Promi
     <>
       <PageHeader
         title="Tidy up old work"
-        meta={`${total} ${total === 1 ? "creator" : "creators"} on Home that nobody has touched in ${days} days${view.brandId ? ` · ${brandName(view.brandId)} only` : " · both brands"}`}
+        meta={`${total} ${total === 1 ? "creator" : "creators"} on Home that nobody has touched in ${days} days${view.brandId ? ` · ${brandName(view.brandId)} only` : " · all brands"}`}
       />
       <div className="mb-5 grid gap-3">
         <p className="max-w-3xl text-sm text-muted-foreground">

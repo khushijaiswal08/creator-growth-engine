@@ -159,7 +159,7 @@ export async function importTracking(_prev: TrackingImportReport, formData: Form
     return { error: `The file needs a "reference" or "order_number" column. Found: ${headers.join(", ") || "none"}.` };
   }
 
-  // Rows can only match this person's brand: a reference from the other brand finds nothing.
+  // Rows can only match this person's brand: a reference from another brand finds nothing.
   const gifts = await db.giftOrder.findMany({
     where: { ...allowed(user).gifts, status: { in: ["approved", "ordered", "shipped", "exception"] } },
     select: { id: true, orderNumber: true },

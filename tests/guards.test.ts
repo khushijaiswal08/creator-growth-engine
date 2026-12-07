@@ -62,8 +62,13 @@ const spapi = {
   onCreate: null as null | (() => Promise<void>),
   /** Previews say Amazon cannot ship (no stock). */
   previewUnfulfillable: false,
+  /** Previews get no answer at all (the connection drops): "Amazon could not be reached". */
+  previewDown: false,
+  previewCalls: 0,
   nextPkg: 7,
   tokenCalls: 0,
+  /** 7 Dec 2026: the app (client_id and client_secret) each sign-in came with. */
+  lwaClients: [] as { id: string | null; secret: string | null }[],
   calls: [] as string[],
 };
 
@@ -300,6 +305,7 @@ before(async () => {
 
       if (url.pathname === "/lwa") {
         spapi.tokenCalls += 1;
+        spapi.lwaClients.push({ id: new URLSearchParams(body).get("client_id"), secret: new URLSearchParams(body).get("client_secret") });
         return new URLSearchParams(body).get("refresh_token") === "test-refresh" ? send(200, { access_token: "test-access", token_type: "bearer", expires_in: 3600 }) : send(400, { error_description: "bad refresh token" });
       }
       if (url.pathname.startsWith("/spapi/fba/outbound/2020-07-01/")) {
@@ -307,6 +313,8 @@ before(async () => {
         const path = url.pathname.slice("/spapi/fba/outbound/2020-07-01".length);
         spapi.calls.push(`${req.method} ${path}`);
         if (req.method === "POST" && path === "/fulfillmentOrders/preview") {
+          spapi.previewCalls += 1;
+          if (spapi.previewDown) return void req.socket.destroy();
           return send(200, {
             payload: {
               fulfillmentPreviews: [
@@ -3875,6 +3883,20 @@ test("automatic Amazon orders: off by default, only brands with keys an admin sw
   assert.ok(spapi.orders.has(giftReference(newer.id)));
   for (const g of [fourth, fresh]) assert.ok(!spapi.orders.has(giftReference(g.id)), "a gift left for a person is not retried by the automation");
 
+  // Amazon cannot be reached: each tick tries the gift once, and after 3 tries it waits for a person (never a 4th).
+  const unreachable = await gift("auto_unreachable", new Date(tomorrow.getTime() - 60 * 60_000));
+  spapi.previewDown = true;
+  const callsBefore = spapi.previewCalls;
+  for (let tick = 1; tick <= 5; tick++) await autoSendApprovedGifts(tomorrow);
+  spapi.previewDown = false;
+  assert.equal(spapi.previewCalls - callsBefore, 3, "Amazon is asked 3 times, not once a tick for ever");
+  const gaveUp = await db.giftOrder.findUniqueOrThrow({ where: { id: unreachable.id }, select: { mcfSentAt: true, mcfError: true, mcfAutoTries: true } });
+  assert.equal(gaveUp.mcfAutoTries, 0, "reset, so a person who clears the note gives it 3 fresh tries");
+  assert.equal(gaveUp.mcfSentAt, null);
+  assert.match(gaveUp.mcfError ?? "", /could not be reached 3 times/);
+  assert.equal((await autoSendApprovedGifts(tomorrow)).sent, 0, "Amazon back: the gift still waits for a person");
+  assert.ok(!spapi.orders.has(giftReference(unreachable.id)));
+
   // Switched off again: nothing more goes.
   await db.brandSettings.update({ where: { brandId: "ridhi" }, data: { mcfAutoSend: false } });
   await gift("auto_after_off", ago(600));
@@ -5115,7 +5137,7 @@ test("Gift approval item by item: every item needs a choice, at least one approv
   }
 
   // One-click Amazon (the stand-in MCF) receives only the two approved items, numbered 1 and 2.
-  Object.assign(spapi, { createFails: "", getFails: false, notFoundAs400: false, onCreate: null, previewUnfulfillable: false });
+  Object.assign(spapi, { createFails: "", getFails: false, notFoundAs400: false, onCreate: null, previewUnfulfillable: false, previewDown: false });
   assert.deepEqual(await sendGiftToAmazon(waiting.id, scope, user.id), { ok: true, reference: giftReference(waiting.id) });
   const reference = giftReference(waiting.id);
   assert.deepEqual(spapi.orders.get(reference)?.body.items, [
@@ -5358,4 +5380,614 @@ test("campaign messages: a campaign may reuse a general name, general names stay
   assert.ok(messages.includes("OR: [{ campaignId: null }, { campaignId: creator.campaignId }]"), "a logged template is general or the creator's campaign's");
   const admin = readFileSync("src/actions/admin.ts", "utf8");
   assert.ok(admin.includes("where: { id, campaignId: null }"), "the admin page never edits a campaign copy");
+});
+
+/* --------------------------------------------------------------------------
+ * My Whimsical Corner (MWC), a brand of its own from 5 Dec 2026. Its Amazon listings sit on Cotton Print
+ * Club's seller account, so CPC's reports and the ERP's CPC rows carry them. All names below are made up.
+ * ------------------------------------------------------------------------ */
+
+test("MWC: CPC's listing report puts Whimsical Corner listings under MWC, moves stored ones from CPC, never touches Ridhi, and an MWC upload keeps to MWC", async () => {
+  const { readListingRows } = await import("@/lib/amazon-listing");
+  const { importAmazonListings } = await import("@/lib/products");
+  const user = await db.user.create({ data: { name: "mwc catalogue", email: "mwc-catalogue@example.com", passwordHash: "x", role: "admin" } });
+  const source = { userId: user.id, fileName: "mwc-test-report.xlsx" };
+  const MWC = "my-whimsical-corner";
+  const CPC = "cotton-print-club";
+  const listing = (over: Record<string, string>) => ({
+    status: "Active", type: "PILLOW", parentage: "Child", brand: "CPC COTTON PRINT CLUB", idType: "ASIN",
+    condition: "New", channel: "Fulfillment by Amazon (NA)", price: "19.99", b2bPrice: "1.00", ...over,
+  });
+  const read = (rows: Record<string, string>[]) => {
+    const parsed = readListingRows(listingSheet(rows));
+    assert.ok("listings" in parsed);
+    return parsed.listings;
+  };
+  await db.product.createMany({
+    data: [
+      // Stored under CPC as "another label" (switched off): its name says Whimsical Corner, so it moves to MWC.
+      { brandId: CPC, sku: "MWCT-MOVE", title: "Pillow Insert", listingName: "The Whimsical Corner Test Pillow Insert", asin: "B0MWCTST01", giftable: false },
+      { brandId: CPC, sku: "MWCT-CPC", title: "Tablecloth", asin: "B0MWCTST02", giftable: true },
+      // Already MWC's and not in CPC's report: a CPC upload must not hide it.
+      { brandId: MWC, sku: "MWCT-KEEP", title: "Pillow Insert", asin: "B0MWCTST03", giftable: true },
+      // Ridhi's product, whatever its name says, never moves.
+      { brandId: "ridhi", sku: "MWCT-RIDHI", title: "Table Runner", giftable: true },
+    ],
+  });
+  const product = (sku: string) => db.product.findUniqueOrThrow({ where: { sku } });
+
+  const cpcReport = read([
+    listing({ sku: "MWCT-MOVE", title: "The Whimsical Corner Test Pillow Insert 18x18", id: "B0MWCTST01", size: "18x18" }),
+    listing({ sku: "MWCT-NEW", title: "My Whimsical Corner Test Pillow Insert 20x20", brand: "THE WHIMSICAL CORNER", id: "B0MWCTST04", size: "20x20" }),
+    listing({ sku: "MWCT-CPC", type: "TABLECLOTH", title: "CPC Test Tablecloth 60x90", id: "B0MWCTST02" }),
+    listing({ sku: "MWCT-CPC2", type: "TABLECLOTH", title: "CPC Test Napkins Set of 4", id: "B0MWCTST05" }),
+    listing({ sku: "MWCT-RIDHI", title: "The Whimsical Corner Test Runner", id: "B0MWCTST06" }),
+  ]);
+  // CPC's report is still refused for Ridhi (another seller account).
+  assert.match((await importAmazonListings(cpcReport, "ridhi", source))?.error ?? "", /looks like the Cotton Print Club report/);
+
+  const forCpc = await importAmazonListings(cpcReport, CPC, source);
+  assert.equal(forCpc?.error, undefined);
+  const moved = await product("MWCT-MOVE");
+  assert.deepEqual([moved.brandId, moved.giftable, moved.archived], [MWC, true, false], "moved to MWC and offered as MWC's own");
+  const added = await product("MWCT-NEW");
+  assert.deepEqual([added.brandId, added.giftable], [MWC, true], "a new Whimsical Corner listing is MWC's own product");
+  assert.equal((await product("MWCT-CPC")).brandId, CPC, "a CPC listing without the words stays CPC");
+  assert.equal((await product("MWCT-CPC2")).brandId, CPC);
+  assert.deepEqual([(await product("MWCT-RIDHI")).brandId, (await product("MWCT-RIDHI")).title], ["ridhi", "Table Runner"], "Ridhi's product is left alone");
+  assert.equal((await product("MWCT-KEEP")).archived, false, "CPC's report never hides MWC's products: they are another brand now");
+  assert.ok(forCpc?.notes?.some((note) => /moved from Cotton Print Club to My Whimsical Corner/.test(note)), "the move is said in plain words");
+  assert.ok(forCpc?.notes?.some((note) => /carry the My Whimsical Corner name, so they are kept under MWC/.test(note)));
+
+  // The same account's report uploaded for MWC: only MWC's listings are used, and nothing of CPC is added or hidden.
+  const mwcReport = read([
+    listing({ sku: "MWCT-MOVE", title: "The Whimsical Corner Test Pillow Insert 18x18", id: "B0MWCTST01", size: "18x18" }),
+    listing({ sku: "MWCT-NEW", title: "My Whimsical Corner Test Pillow Insert 20x20", id: "B0MWCTST04", size: "20x20" }),
+    listing({ sku: "MWCT-KEEP", title: "The Whimsical Corner Test Pillow Insert 26x26", id: "B0MWCTST03", size: "26x26" }),
+    listing({ sku: "MWCT-CPC", type: "TABLECLOTH", title: "CPC Test Tablecloth 60x90", id: "B0MWCTST02" }),
+    listing({ sku: "MWCT-CPC3", type: "PLACEMAT", title: "CPC Test Placemats", id: "B0MWCTST07" }),
+  ]);
+  const forMwc = await importAmazonListings(mwcReport, MWC, source);
+  assert.equal(forMwc?.error, undefined);
+  assert.equal(await db.product.count({ where: { sku: "MWCT-CPC3" } }), 0, "CPC's listing is not imported by an MWC upload");
+  assert.deepEqual([(await product("MWCT-CPC")).brandId, (await product("MWCT-CPC")).archived], [CPC, false], "nor is CPC's product changed or hidden");
+  assert.equal((await product("MWCT-KEEP")).size, "26x26", "MWC's own listings are updated");
+  assert.equal(await db.product.count({ where: { archived: true, sku: { in: ["MWCT-CPC", "MWCT-CPC2"] } } }), 0, "no CPC product hidden");
+  assert.match((await importAmazonListings(read([listing({ sku: "MWCT-X", title: "CPC Test Only", id: "B0MWCTST08" })]), MWC, source))?.error ?? "", /None of the live listings in this report carry the My Whimsical Corner name/);
+  assert.match(
+    (await importAmazonListings(read([listing({ sku: "MWCT-R1", title: "Ridhi Test Runner", brand: "RIDHI", id: "B0MWCTST09" }), listing({ sku: "MWCT-R2", title: "Ridhi Test Quilt", brand: "RIDHI", id: "B0MWCTST10" })]), MWC, source))?.error ?? "",
+    /looks like the Ridhi Block Print report/,
+    "Ridhi's report is refused for MWC",
+  );
+});
+
+test("MWC: the ERP's CPC rows that say Whimsical Corner go to MWC; a CPC row without the words, an ERP brand alone, and Ridhi never move", async () => {
+  const { importErpProducts } = await import("@/lib/products");
+  const user = await db.user.create({ data: { name: "mwc erp", email: "mwc-erp@example.com", passwordHash: "x", role: "admin" } });
+  await db.product.createMany({
+    data: [
+      { brandId: "cotton-print-club", sku: "MWCE-MOVE", title: "Pillow Insert", giftable: false },
+      { brandId: "ridhi", sku: "MWCE-RIDHI", title: "Table Runner", giftable: true },
+      { brandId: "cotton-print-club", sku: "MWCE-STAY", title: "Placemats", giftable: true },
+    ],
+  });
+  const row = (sku: string, brand: string, title: string) => ({ sku, asin: null, brand, title, colour: null, size: null, image_url: null, amazon_url: null, is_live: true, fba_stock: 3, price_usd: null });
+  const report = await importErpProducts(
+    [
+      row("MWCE-NEW", "cotton-print-club", "The Whimsical Corner Test Pillow Insert 16x16"),
+      row("MWCE-MOVE", "cotton-print-club", "My Whimsical Corner Test Pillow Insert 22x22"),
+      row("MWCE-CPC", "cotton-print-club", "CPC Test Coasters"),
+      row("MWCE-RIDHI", "ridhi", "Ridhi Whimsical Corner Test Runner"),
+      row("MWCE-STAY", "my-whimsical-corner", "CPC Test Placemats"),
+    ],
+    { userId: user.id, fileName: "the ERP (test)" },
+  );
+  assert.equal(report?.error, undefined, report?.error);
+  const product = (sku: string) => db.product.findUniqueOrThrow({ where: { sku } });
+  assert.deepEqual([(await product("MWCE-NEW")).brandId, (await product("MWCE-NEW")).giftable], ["my-whimsical-corner", true]);
+  assert.deepEqual([(await product("MWCE-MOVE")).brandId, (await product("MWCE-MOVE")).giftable, (await product("MWCE-MOVE")).stock], ["my-whimsical-corner", true, 3], "moved from CPC to MWC, offered");
+  assert.equal((await product("MWCE-CPC")).brandId, "cotton-print-club");
+  assert.equal((await product("MWCE-RIDHI")).brandId, "ridhi", "Ridhi is never moved");
+  assert.equal((await product("MWCE-STAY")).brandId, "cotton-print-club", "the ERP's brand alone never moves a product whose name does not say so");
+  assert.ok(report?.notes?.some((note) => /1 product moved from Cotton Print Club to My Whimsical Corner/.test(note)));
+});
+
+test("MWC: someone who works on MWC finds only MWC's campaigns, creators, products and gifts", async () => {
+  const { allowed, brandsIn, viewed } = await import("@/lib/brand-scope");
+  const user = await db.user.create({ data: { name: "mwc lead", email: "mwc-lead@example.com", passwordHash: "x" } });
+  const onMwc = { id: user.id, brandId: "my-whimsical-corner", viewBrand: "my-whimsical-corner" };
+  const made = new Map<string, { campaignId: string; creatorId: string; influencerId: string; productId: string; giftId: string }>();
+  for (const brandId of ["ridhi", "cotton-print-club", "my-whimsical-corner"]) {
+    const campaign = await db.campaign.create({ data: { name: `mwc scope ${brandId}`, brandId, brief: "Gift.", nicheKeywords: [], negativeKeywords: [] } });
+    const creator = await makeCreator(campaign.id, `mwc_scope_${brandId.replace(/-/g, "_")}`);
+    const productRow = await db.product.create({ data: { brandId, sku: `MWCS-${brandId}`, title: "Pillow Insert" } });
+    const gift = await db.giftOrder.create({ data: { campaignCreatorId: creator.id, productId: productRow.id, status: "approved", shipName: "Test Person", address1: "1 Main St", city: "Austin", state: "TX", postalCode: "78701", country: "United States" } });
+    made.set(brandId, { campaignId: campaign.id, creatorId: creator.id, influencerId: creator.influencerId, productId: productRow.id, giftId: gift.id });
+  }
+  const mine = made.get("my-whimsical-corner")!;
+  const ours = { id: { in: [...made.values()].map((entry) => entry.campaignId) } };
+  for (const scope of [viewed(onMwc), allowed(onMwc)]) {
+    assert.deepEqual((await db.campaign.findMany({ where: { ...scope.campaigns, ...ours }, select: { id: true } })).map((row) => row.id), [mine.campaignId]);
+    assert.deepEqual((await db.campaignCreator.findMany({ where: { ...scope.creators, campaignId: ours.id }, select: { id: true } })).map((row) => row.id), [mine.creatorId]);
+    assert.deepEqual((await db.product.findMany({ where: { ...scope.products, sku: { startsWith: "MWCS-" } }, select: { id: true } })).map((row) => row.id), [mine.productId]);
+    assert.deepEqual((await db.giftOrder.findMany({ where: { ...scope.gifts, id: { in: [...made.values()].map((entry) => entry.giftId) } }, select: { id: true } })).map((row) => row.id), [mine.giftId]);
+    for (const brandId of ["ridhi", "cotton-print-club"]) {
+      const theirs = made.get(brandId)!;
+      assert.equal(await db.campaign.findFirst({ where: { id: theirs.campaignId, ...scope.campaigns } }), null, `${brandId}'s campaign is not there`);
+      assert.equal(await db.influencer.findFirst({ where: { id: theirs.influencerId, ...scope.influencers } }), null, `${brandId}'s creator is not there`);
+      assert.equal(await db.product.findFirst({ where: { id: theirs.productId, ...scope.products } }), null, `${brandId}'s product is not there`);
+      assert.equal(await db.giftOrder.findFirst({ where: { id: theirs.giftId, ...scope.gifts } }), null, `${brandId}'s gift is not there`);
+    }
+  }
+  assert.deepEqual(brandsIn(allowed(onMwc)).map((brand) => brand.short), ["MWC"]);
+  // The sidebar choice cannot widen an MWC account to CPC (they share a seller account, not a team).
+  assert.deepEqual(brandsIn(viewed({ ...onMwc, viewBrand: "cotton-print-club" })).map((brand) => brand.short), ["MWC"]);
+  // Someone with every brand has three to choose from.
+  assert.deepEqual(brandsIn(allowed({ id: user.id, brandId: null, viewBrand: null })).map((brand) => brand.short), ["Ridhi", "CPC", "MWC"]);
+});
+
+test("MWC: a Creator Connections download from CPC's seller account is split by campaign, so each brand keeps its own rows", async () => {
+  const { importConnectionsFile, removeConnectionsImport } = await import("@/lib/creator-connections-import");
+  const { PERFORMANCE_HEADER } = await import("@/lib/creator-connections-file");
+  const user = await db.user.create({ data: { name: "mwc cc admin", email: "mwc-cc@example.com", passwordHash: "x", role: "admin" } });
+  await db.product.createMany({
+    data: [
+      { brandId: "my-whimsical-corner", sku: "MWCC-1", asin: "B0MWCCTS01", title: "Pillow Insert" },
+      { brandId: "my-whimsical-corner", sku: "MWCC-2", asin: "B0MWCCTS02", title: "Pillow Insert" },
+      { brandId: "my-whimsical-corner", sku: "MWCC-3", asin: "B0MWCCTS03", title: "Pillow Insert" },
+      { brandId: "cotton-print-club", sku: "MWCC-4", asin: "B0MWCCTS04", title: "Tablecloth" },
+    ],
+  });
+  const day = (date: string, campaign: string, name: string, asin: string, sales: string) => [date, "US", "Active", "USD", campaign, "made-up subtitle", "01-Oct-2026", "31-Dec-2026", "25.0", "500", name, asin, "1.00", "10", "1", sales];
+  const mwcCampaign = "My Whimsical Corner Block Print- 25% commission - Test inserts";
+  const grid = [
+    [...PERFORMANCE_HEADER],
+    day("05-Oct-2026", mwcCampaign, "Test MWC Creator", "B0MWCCTS01", "10.00"),
+    day("05-Oct-2026", mwcCampaign, "Test MWC Creator", "B0MWCCTS02", "20.00"),
+    day("06-Oct-2026", mwcCampaign, "Test MWC Creator", "B0MWCCTS03", "30.00"),
+    day("06-Oct-2026", "CPC Test Tablecloths", "Test CPC Creator", "B0MWCCTS04", "40.00"),
+  ];
+  const forMwc = await importConnectionsFile({ brandId: "my-whimsical-corner", grid, fileName: "mwc-cc-test.csv", userId: user.id });
+  assert.ok(forMwc.ok && forMwc.shape === "performance", forMwc.ok ? "" : forMwc.error);
+  assert.deepEqual([forMwc.rows, forMwc.salesUsd, forMwc.otherBrandRows, forMwc.otherBrandName], [3, 60, 1, "Cotton Print Club"], "MWC's campaign is saved under MWC; CPC's row is left for CPC's upload");
+  const forCpc = await importConnectionsFile({ brandId: "cotton-print-club", grid, fileName: "mwc-cc-test-cpc.csv", userId: user.id });
+  assert.ok(forCpc.ok && forCpc.shape === "performance");
+  assert.deepEqual([forCpc.rows, forCpc.salesUsd, forCpc.otherBrandRows, forCpc.otherBrandName], [1, 40, 3, "My Whimsical Corner"]);
+  const saved = await db.creatorConnectionsDay.groupBy({ by: ["brandId", "campaignName"], where: { campaignName: { in: [mwcCampaign, "CPC Test Tablecloths"] } } });
+  assert.deepEqual(saved.map((row) => `${row.brandId}|${row.campaignName}`).sort(), [`cotton-print-club|CPC Test Tablecloths`, `my-whimsical-corner|${mwcCampaign}`]);
+  const onlyMwc = await importConnectionsFile({ brandId: "cotton-print-club", grid: grid.slice(0, 4), fileName: "mwc-cc-test-wrong.csv", userId: user.id });
+  assert.deepEqual(onlyMwc, { ok: false, error: "Every campaign in this file is My Whimsical Corner's, not Cotton Print Club's. Choose My Whimsical Corner and upload it again." });
+  assert.equal((await importConnectionsFile({ brandId: "ridhi", grid, fileName: "mwc-cc-test-ridhi.csv", userId: user.id })).ok, false, "Ridhi still refuses a file of another seller account's products");
+  for (const [fileName, brandId] of [["mwc-cc-test.csv", "my-whimsical-corner"], ["mwc-cc-test-cpc.csv", "cotton-print-club"]] as const) {
+    const found = await db.reportImport.findFirstOrThrow({ where: { fileName } });
+    assert.ok(await removeConnectionsImport({ importId: found.id, brandId, userId: user.id }));
+  }
+});
+
+test("MWC: CPC's Business Report uploaded under both brands counts every row once: MWC keeps only its own products, the rest stays with CPC", async () => {
+  const { importBusinessReport, monthFromField } = await import("@/lib/amazon-import");
+  const user = await db.user.create({ data: { name: "mwc business", email: "mwc-business@example.com", passwordHash: "x", role: "admin" } });
+  await db.product.createMany({
+    data: [
+      { brandId: "cotton-print-club", sku: "MWCB-CPC", asin: "B0MWCBTS01", title: "Tablecloth" },
+      { brandId: "my-whimsical-corner", sku: "MWCB-MWC", asin: "B0MWCBTS02", title: "Pillow Insert" },
+      { brandId: "my-whimsical-corner", sku: "MWCB-MWC2", title: "Pillow Insert" }, // no ASIN yet: found by its SKU
+    ],
+  });
+  const september = monthFromField("2026-09", new Date("2026-12-07T00:00:00Z"))!;
+  const header = ["(Child) ASIN", "Title", "SKU", "Units Ordered", "Ordered Product Sales"];
+  // One made-up download of CPC's seller account: a CPC product, two MWC products and an ASIN no catalogue has.
+  const grid = [header, ["B0MWCBTS01", "Tablecloth", "MWCB-CPC", "10", "$100.00"], ["B0MWCBTS02", "Pillow Insert", "MWCB-MWC", "4", "$40.00"], ["B0MWCBTS03", "Pillow Insert", "MWCB-MWC2", "2", "$20.00"], ["B0MWCBNONE", "Mystery", "", "1", "$5.00"]];
+
+  const forCpc = await importBusinessReport({ brandId: "cotton-print-club", userId: user.id, fileName: "mwc-br-cpc.csv", month: september, grid });
+  assert.ok(forCpc.ok);
+  if (forCpc.ok) assert.deepEqual([forCpc.products, forCpc.units, forCpc.sales, forCpc.unmatched, forCpc.otherBrandRows, forCpc.otherBrandName], [2, 11, 105, ["B0MWCBNONE"], 2, "My Whimsical Corner"], "CPC keeps its product and the unknown ASIN; MWC's two wait for MWC's upload");
+
+  const forMwc = await importBusinessReport({ brandId: "my-whimsical-corner", userId: user.id, fileName: "mwc-br-mwc.csv", month: september, grid });
+  assert.ok(forMwc.ok);
+  if (forMwc.ok) assert.deepEqual([forMwc.products, forMwc.matched, forMwc.units, forMwc.sales, forMwc.unmatched, forMwc.otherBrandRows, forMwc.otherBrandName], [2, 2, 6, 60, [], 2, "Cotton Print Club"], "MWC keeps only its own two products; the unknown ASIN is not saved again");
+
+  const saved = await db.productMonthlySales.findMany({ where: { month: september, brandId: { in: ["cotton-print-club", "my-whimsical-corner"] } }, select: { brandId: true, childAsin: true, unitsOrdered: true } });
+  assert.deepEqual(saved.map((row) => `${row.brandId}|${row.childAsin}`).sort(), ["cotton-print-club|B0MWCBNONE", "cotton-print-club|B0MWCBTS01", "my-whimsical-corner|B0MWCBTS02", "my-whimsical-corner|B0MWCBTS03"], "every row saved exactly once");
+  assert.equal(saved.reduce((sum, row) => sum + row.unitsOrdered, 0), 17, "the all-brands total is the file's total, not more");
+
+  // A file with none of MWC's products is refused for MWC (nothing would be saved), and nothing changes.
+  const cpcOnly = await importBusinessReport({ brandId: "my-whimsical-corner", userId: user.id, fileName: "mwc-br-none.csv", month: september, grid: [header, grid[1], grid[4]] });
+  assert.deepEqual(cpcOnly, { ok: false, error: "None of the products in this file are My Whimsical Corner's: they stay with Cotton Print Club, whose seller account lists them. Upload it under Cotton Print Club, or load My Whimsical Corner's products first." });
+  assert.equal(await db.productMonthlySales.count({ where: { month: september, brandId: "my-whimsical-corner" } }), 2, "the refused file changed nothing");
+});
+
+test("MWC: an Attribution download from CPC's seller account leaves the other brand's creators out (never Other, never listed), and Ridhi still refuses it", async () => {
+  const { importAttribution } = await import("@/lib/amazon-import");
+  const { creatorCode } = await import("@/lib/amazon-reports");
+  const user = await db.user.create({ data: { name: "mwc attribution", email: "mwc-attribution@example.com", passwordHash: "x", role: "admin" } });
+  const campaignFor = (brandId: string) => db.campaign.create({ data: { name: `mwc attribution ${brandId}`, brandId, brief: "Gift.", nicheKeywords: [], negativeKeywords: [] } });
+  const cpcCampaign = await campaignFor("cotton-print-club");
+  const mwcCampaign = await campaignFor("my-whimsical-corner");
+  const link = async (campaignId: string, handle: string, adGroupName: string) => {
+    const creator = await makeCreator(campaignId, handle, { status: "content_posted" });
+    await db.attributionLink.create({ data: { campaignCreatorId: creator.id, url: `https://www.amazon.com/dp/B0MWCATS01?maas=m_${handle}&ref_=aa_maas`, maas: `m_${handle}`, adGroupName, addedById: user.id } });
+    return creator;
+  };
+  await link(cpcCampaign.id, "mwca_cpc_one", "MWCA CPC one");
+  const mwcCreators = [];
+  for (const handle of ["mwca_mwc_one", "mwca_mwc_two", "mwca_mwc_three", "mwca_mwc_four"]) mwcCreators.push(await link(mwcCampaign.id, handle, `MWCA ${handle}`));
+  const header = ["Date", "Campaign", "Ad group", "Clicks", "Purchases", "Units sold", "Product sales"];
+  // More MWC rows than CPC rows: three by MWC's saved names, one by an MWC creator's code at the end of a new name.
+  const grid = [
+    header,
+    ["2026-11-03", "Q4", "MWCA CPC one", "50", "2", "2", "$60.00"],
+    ["2026-11-03", "Q4", "MWCA mwca_mwc_one", "30", "1", "1", "$30.00"],
+    ["2026-11-03", "Q4", "MWCA mwca_mwc_two", "20", "1", "1", "$25.00"],
+    ["2026-11-03", "Q4", "MWCA mwca_mwc_three", "10", "1", "1", "$20.00"],
+    ["2026-11-03", "Q4", `IG_@mwca_mwc_four_${creatorCode(mwcCreators[3].id)}`, "5", "1", "1", "$10.00"],
+    ["2026-11-03", "Q4", "MWCA unknown name", "4", "0", "0", "$0.00"],
+  ];
+
+  const forCpc = await importAttribution({ brandId: "cotton-print-club", userId: user.id, fileName: "mwc-attr-cpc.csv", grid });
+  assert.ok(forCpc.ok, forCpc.ok ? "" : forCpc.error);
+  if (!forCpc.ok) return;
+  assert.deepEqual([forCpc.matchedRows, forCpc.creators, forCpc.otherBrandRows, forCpc.otherBrandName], [1, 1, 4, "My Whimsical Corner"], "MWC's four rows do not make the file another brand's");
+  assert.deepEqual(forCpc.unmatched.map((row) => row.adGroup), ["MWCA unknown name"], "MWC's creators are not offered to CPC to link");
+  const cpcNames = await db.attributionNameStat.findMany({ where: { brandId: "cotton-print-club", import: { fileName: "mwc-attr-cpc.csv" } }, select: { nameKey: true } });
+  assert.equal(cpcNames.length, 1, "only the unknown name is kept by name under CPC; MWC's rows are not summed as CPC's Other");
+
+  const forMwc = await importAttribution({ brandId: "my-whimsical-corner", userId: user.id, fileName: "mwc-attr-mwc.csv", grid });
+  assert.ok(forMwc.ok, forMwc.ok ? "" : forMwc.error);
+  if (!forMwc.ok) return;
+  // 7 Dec 2026: MWC is a guest on CPC's seller account, so the unknown name stays with CPC's upload only.
+  assert.deepEqual([forMwc.matchedRows, forMwc.creators, forMwc.otherBrandRows, forMwc.otherBrandName], [4, 4, 2, "Cotton Print Club"]);
+  assert.deepEqual(forMwc.unmatched, [], "neither CPC's creator nor the unknown name is listed under MWC");
+  assert.equal(await db.attributionNameStat.count({ where: { brandId: "my-whimsical-corner", import: { fileName: "mwc-attr-mwc.csv" } } }), 0, "nothing kept by name under MWC: the unknown name is CPC's alone");
+  const mwcSales = await db.attributionStat.aggregate({ where: { import: { fileName: "mwc-attr-mwc.csv" } }, _sum: { purchases: true } });
+  assert.equal(mwcSales._sum.purchases, 4);
+
+  // Only MWC's creators in the file: CPC is told to choose MWC, and nothing is saved.
+  const onlyMwc = await importAttribution({ brandId: "cotton-print-club", userId: user.id, fileName: "mwc-attr-only.csv", grid: [header, grid[2], grid[3]] });
+  assert.deepEqual(onlyMwc, { ok: false, error: "Every row in this file belongs to My Whimsical Corner's creators, not Cotton Print Club's. Choose My Whimsical Corner and upload it again." });
+  assert.equal(await db.reportImport.count({ where: { fileName: "mwc-attr-only.csv" } }), 0);
+
+  // Ridhi is another seller account: a file mostly of MWC's (and CPC's) creators is still refused there.
+  assert.match((await importAttribution({ brandId: "ridhi", userId: user.id, fileName: "mwc-attr-ridhi.csv", grid }) as { error: string }).error, /Most rows in this file belong to Cotton Print Club's creators, not Ridhi Block Print's/);
+});
+
+test("MWC: taking a Creator Connections upload out touches only its own brand's rows; while another brand's rows still point at it, it is refused and nothing changes", async () => {
+  const { importConnectionsFile, removeConnectionsImport } = await import("@/lib/creator-connections-import");
+  const { CONTENT_HEADER, PERFORMANCE_HEADER } = await import("@/lib/creator-connections-file");
+  const { moveMwcToOwnBrand } = await import("@/lib/mwc-move");
+  const CPC = "cotton-print-club";
+  const MWC = "my-whimsical-corner";
+  const user = await db.user.create({ data: { name: "mwc remove admin", email: "mwc-remove@example.com", passwordHash: "x", role: "admin" } });
+  await db.product.create({ data: { brandId: CPC, sku: "MWCR-1", asin: "B0MWCRMV01", title: "Tablecloth" } });
+  const day = (date: string, name: string, sales: string) => [date, "US", "Active", "USD", "Refusal Test Campaign", "made-up subtitle", "01-Oct-2026", "31-Dec-2026", "25.0", "500", name, "B0MWCRMV01", "1.00", "10", "1", sales];
+  const performance = await importConnectionsFile({ brandId: CPC, grid: [[...PERFORMANCE_HEADER], day("05-Oct-2026", "Refusal Test One", "10.00"), day("06-Oct-2026", "Refusal Test Two", "20.00")], fileName: "mwc-refusal.csv", userId: user.id });
+  const content = await importConnectionsFile({ brandId: CPC, grid: [[...CONTENT_HEADER], ["Refusal Test Campaign", "Refusal Test One", "https://pin.it/refusal-one"], ["Refusal Test Campaign", "Refusal Test Two", "https://pin.it/refusal-two"]], fileName: "mwc-refusal-content.csv", userId: user.id });
+  assert.ok(performance.ok && content.ok);
+  const [performanceImport, contentImport] = await Promise.all(["mwc-refusal.csv", "mwc-refusal-content.csv"].map((fileName) => db.reportImport.findFirstOrThrow({ where: { fileName } })));
+
+  // An older run of the deploy-day script moved one day row and one link to MWC but left them on CPC's uploads.
+  await db.creatorConnectionsDay.updateMany({ where: { importId: performanceImport.id, creatorKey: "refusaltesttwo" }, data: { brandId: MWC } });
+  await db.creatorConnectionsContent.updateMany({ where: { importId: contentImport.id, creatorKey: "refusaltesttwo" }, data: { brandId: MWC } });
+  await db.creatorConnectionsMonth.updateMany({ where: { brandId: CPC, amazonCreatorName: "Refusal Test Two" }, data: { brandId: MWC } });
+  const snapshot = async () => ({
+    days: (await db.creatorConnectionsDay.findMany({ where: { campaignName: "Refusal Test Campaign" }, orderBy: { creatorKey: "asc" } })).map((row) => [row.brandId, row.creatorKey, row.importId]),
+    content: (await db.creatorConnectionsContent.findMany({ where: { campaignName: "Refusal Test Campaign" }, orderBy: { creatorKey: "asc" } })).map((row) => [row.brandId, row.creatorKey, row.importId]),
+    seen: await db.creatorConnectionsContentImport.count({ where: { importId: contentImport.id } }),
+    months: (await db.creatorConnectionsMonth.findMany({ where: { amazonCreatorName: { startsWith: "Refusal Test" } }, orderBy: { amazonCreatorName: "asc" } })).map((row) => [row.brandId, row.amazonCreatorName, row.orders]),
+    uploads: await db.reportImport.count({ where: { id: { in: [performanceImport.id, contentImport.id] } } }),
+  });
+  const before = await snapshot();
+  assert.equal(await removeConnectionsImport({ importId: performanceImport.id, brandId: CPC, userId: user.id }), false, "CPC cannot take out an upload MWC's rows still need");
+  assert.equal(await removeConnectionsImport({ importId: contentImport.id, brandId: CPC, userId: user.id }), false);
+  assert.deepEqual(await snapshot(), before, "nothing changed: MWC's day row and link are still there, and CPC's too");
+
+  // The fixed script gives MWC's rows an upload of their own; then each brand takes out only its own part.
+  await moveMwcToOwnBrand(db, { apply: true });
+  const mwcCopy = await db.reportImport.findFirstOrThrow({ where: { brandId: MWC, fileName: "mwc-refusal.csv" } });
+  const mwcContentCopy = await db.reportImport.findFirstOrThrow({ where: { brandId: MWC, fileName: "mwc-refusal-content.csv" } });
+  assert.equal(await db.creatorConnectionsDay.count({ where: { brandId: MWC, creatorKey: "refusaltesttwo", importId: mwcCopy.id } }), 1);
+  assert.equal(await db.creatorConnectionsContentImport.count({ where: { importId: mwcContentCopy.id } }), 1, "the moved link's upload link points at MWC's copy");
+  assert.ok(await removeConnectionsImport({ importId: performanceImport.id, brandId: CPC, userId: user.id }));
+  assert.ok(await removeConnectionsImport({ importId: contentImport.id, brandId: CPC, userId: user.id }));
+  const left = await snapshot();
+  assert.deepEqual(left.days, [[MWC, "refusaltesttwo", mwcCopy.id]], "CPC's row went, MWC's stayed");
+  assert.deepEqual(left.content, [[MWC, "refusaltesttwo", mwcContentCopy.id]]);
+  assert.deepEqual(left.months.filter((row) => row[0] === CPC), [], "CPC's month for its row is gone with it");
+  assert.ok(await removeConnectionsImport({ importId: mwcCopy.id, brandId: MWC, userId: user.id }));
+  assert.ok(await removeConnectionsImport({ importId: mwcContentCopy.id, brandId: MWC, userId: user.id }));
+  assert.deepEqual((await snapshot()).days, []);
+  assert.deepEqual((await snapshot()).content, []);
+});
+
+test("MWC deploy-day move: campaigns decided as an upload decides them, moved rows get MWC's own copy of their upload, creators stay linked only inside MWC, a dry run changes nothing and a second run changes nothing", async () => {
+  const { importConnectionsFile, campaignBrands, decideCampaignBrands, removeConnectionsImport } = await import("@/lib/creator-connections-import");
+  const { CONTENT_HEADER, PERFORMANCE_HEADER } = await import("@/lib/creator-connections-file");
+  const { recentConnectionsRows, recentContentLinks } = await import("@/lib/creator-connections-data");
+  const { moveMwcToOwnBrand } = await import("@/lib/mwc-move");
+  const CPC = "cotton-print-club";
+  const MWC = "my-whimsical-corner";
+  const user = await db.user.create({ data: { name: "mwc move admin", email: "mwc-move@example.com", passwordHash: "x", role: "admin" } });
+  await db.product.createMany({
+    data: [
+      // Stored under CPC until the move: its name says Whimsical Corner, so it becomes MWC's.
+      { brandId: CPC, sku: "MWCM-1", asin: "B0MWCMV001", title: "Pillow Insert", listingName: "My Whimsical Corner Move Test Insert" },
+      { brandId: CPC, sku: "MWCM-2", asin: "B0MWCMV002", title: "Tablecloth", listingName: "CPC Move Test Tablecloth" },
+    ],
+  });
+  const campaignFor = (brandId: string) => db.campaign.create({ data: { name: `mwc move ${brandId}`, brandId, brief: "Gift.", nicheKeywords: [], negativeKeywords: [] } });
+  const mwcCampaign = await campaignFor(MWC);
+  const cpcCampaign = await campaignFor(CPC);
+  const inMwc = await makeCreator(mwcCampaign.id, "move_test_x");
+  const onlyCpc = await makeCreator(cpcCampaign.id, "move_test_y");
+  // CPC's people linked both names before MWC was a brand.
+  await db.creatorConnectionsName.createMany({
+    data: [
+      { brandId: CPC, creatorKey: "movetestx", amazonCreatorName: "Move Test X", influencerId: inMwc.influencerId, decidedById: user.id },
+      { brandId: CPC, creatorKey: "movetesty", amazonCreatorName: "Move Test Y", influencerId: onlyCpc.influencerId, decidedById: user.id },
+    ],
+  });
+
+  // Uploaded under CPC before the move, so every row is CPC's for now.
+  const holiday = "Holiday Move Test";
+  const pillows = "Whimsical Corner Move Test Pillows";
+  const day = (date: string, campaign: string, name: string, asin: string, sales: string) => [date, "US", "Active", "USD", campaign, "made-up subtitle", "01-Oct-2026", "31-Dec-2026", "25.0", "500", name, asin, "1.00", "10", "1", sales];
+  const fileRows = [
+    // Three rows of the MWC insert, two of the CPC tablecloth: by rows MWC's (by distinct products it was a tie).
+    day("05-Oct-2026", holiday, "Move Test X", "B0MWCMV001", "10.00"),
+    day("06-Oct-2026", holiday, "Move Test X", "B0MWCMV001", "10.00"),
+    day("07-Oct-2026", holiday, "Move Test Y", "B0MWCMV001", "20.00"),
+    day("05-Oct-2026", holiday, "Move Test Z", "B0MWCMV002", "30.00"),
+    day("06-Oct-2026", holiday, "Move Test Z", "B0MWCMV002", "30.00"),
+    // The name says Whimsical Corner, but most of its rows are CPC's tablecloth: an upload keeps it with CPC.
+    day("08-Oct-2026", pillows, "Move Test Z", "B0MWCMV002", "40.00"),
+    day("09-Oct-2026", pillows, "Move Test Z", "B0MWCMV002", "40.00"),
+    day("09-Oct-2026", pillows, "Move Test Z", "B0MWCMV001", "5.00"),
+  ];
+  assert.ok((await importConnectionsFile({ brandId: CPC, grid: [[...PERFORMANCE_HEADER], ...fileRows], fileName: "mwc-move.csv", userId: user.id })).ok);
+  const contentFile = (links: [string, string][]) => [[...CONTENT_HEADER], ...links.map(([name, url]) => [holiday, name, url])];
+  assert.ok((await importConnectionsFile({ brandId: CPC, grid: contentFile([["Move Test X", "https://pin.it/move-x"], ["Move Test Y", "https://pin.it/move-y"]]), fileName: "mwc-move-content-1.csv", userId: user.id })).ok);
+  assert.ok((await importConnectionsFile({ brandId: CPC, grid: contentFile([["Move Test X", "https://pin.it/move-x"]]), fileName: "mwc-move-content-2.csv", userId: user.id })).ok);
+  const [perfImport, content1, content2] = await Promise.all(["mwc-move.csv", "mwc-move-content-1.csv", "mwc-move-content-2.csv"].map((fileName) => db.reportImport.findFirstOrThrow({ where: { fileName } })));
+  assert.deepEqual([perfImport.brandId, content1.brandId, content2.brandId], [CPC, CPC, CPC]);
+  // 7 Dec 2026: a Business Report month uploaded under CPC before the move, with both products in it (a made-up month no other test uses).
+  const { importBusinessReport, monthFromField } = await import("@/lib/amazon-import");
+  const businessMonth = monthFromField("2025-03", new Date("2026-12-07T00:00:00Z"))!;
+  const business = await importBusinessReport({ brandId: CPC, userId: user.id, fileName: "mwc-business-move.csv", month: businessMonth, grid: [["(Child) ASIN", "Title", "SKU", "Units Ordered", "Ordered Product Sales"], ["B0MWCMV001", "Pillow Insert", "MWCM-1", "3", "$30.00"], ["B0MWCMV002", "Tablecloth", "MWCM-2", "5", "$50.00"]] });
+  assert.ok(business.ok && business.products === 2);
+  const cpcBusiness = await db.reportImport.findFirstOrThrow({ where: { brandId: CPC, kind: "business", fileName: "mwc-business-move.csv" } });
+
+  // A dry run says what it would do and changes nothing.
+  const state = async () => ({
+    days: (await db.creatorConnectionsDay.findMany({ where: { campaignName: { in: [holiday, pillows] } }, orderBy: [{ day: "asc" }, { campaignName: "asc" }, { creatorKey: "asc" }, { asin: "asc" }] })).map((row) => `${row.brandId}|${row.campaignName}|${row.creatorKey}|${row.importId}`),
+    content: (await db.creatorConnectionsContent.findMany({ where: { campaignName: holiday }, orderBy: { url: "asc" } })).map((row) => `${row.brandId}|${row.url}|${row.importId}`),
+    seen: (await db.creatorConnectionsContentImport.findMany({ where: { content: { campaignName: holiday } }, orderBy: [{ contentId: "asc" }, { importId: "asc" }] })).map((row) => `${row.contentId}|${row.importId}`),
+    months: (await db.creatorConnectionsMonth.findMany({ where: { amazonCreatorName: { startsWith: "Move Test" } }, orderBy: [{ brandId: "asc" }, { amazonCreatorName: "asc" }] })).map((row) => `${row.brandId}|${row.amazonCreatorName}|${row.orders}|${row.influencerId}|${row.campaignCreatorId}`),
+    names: (await db.creatorConnectionsName.findMany({ where: { creatorKey: { startsWith: "movetest" } }, orderBy: [{ brandId: "asc" }, { creatorKey: "asc" }] })).map((row) => `${row.brandId}|${row.creatorKey}|${row.influencerId}`),
+    uploads: (await db.reportImport.findMany({ where: { fileName: { startsWith: "mwc-move" } }, orderBy: [{ brandId: "asc" }, { fileName: "asc" }] })).map((row) => `${row.brandId}|${row.fileName}`),
+    products: (await db.product.findMany({ where: { sku: { startsWith: "MWCM-" } }, orderBy: { sku: "asc" } })).map((row) => `${row.sku}|${row.brandId}`),
+  });
+  const before = await state();
+  const lines: string[] = [];
+  const dry = await moveMwcToOwnBrand(db, { apply: false, log: (line) => lines.push(line) });
+  assert.deepEqual(await state(), before, "the dry run changed nothing");
+  assert.ok(dry.campaigns.includes(holiday) && !dry.campaigns.includes(pillows), "Holiday is MWC's by its rows; Pillows stays CPC's though its name says Whimsical Corner");
+  assert.ok(lines.some((line) => line.includes("would be copied under MWC")) && lines.some((line) => line.includes('"mwc-move.csv"')), "the dry run lists the uploads it would copy");
+
+  // The move decides exactly as an upload of the same file does once the products are MWC's.
+  const applied = await moveMwcToOwnBrand(db, { apply: true });
+  const ours = (names: string[]) => names.filter((name) => [holiday, pillows].includes(name));
+  assert.deepEqual({ ...applied, campaigns: ours(applied.campaigns) }, { ...dry, campaigns: ours(dry.campaigns) }, "the run did what the dry run said");
+  const asUploaded = await campaignBrands(MWC, fileRows.map((row) => ({ campaignName: row[4], asin: row[11] })));
+  assert.deepEqual([asUploaded.get(holiday.toLowerCase()), asUploaded.get(pillows.toLowerCase())], [MWC, CPC], "a later upload of the same file agrees with the move");
+
+  // (1) MWC's rows point at MWC's own copy of each upload; CPC's rows keep CPC's.
+  const mwcPerf = await db.reportImport.findFirstOrThrow({ where: { brandId: MWC, fileName: "mwc-move.csv" } });
+  const [mwcContent1, mwcContent2] = await Promise.all(["mwc-move-content-1.csv", "mwc-move-content-2.csv"].map((fileName) => db.reportImport.findFirstOrThrow({ where: { brandId: MWC, fileName } })));
+  assert.deepEqual(
+    [mwcPerf.kind, mwcPerf.periodStart.getTime(), mwcPerf.periodEnd.getTime(), mwcPerf.createdAt.getTime(), mwcPerf.rows],
+    ["connections", perfImport.periodStart.getTime(), perfImport.periodEnd.getTime(), perfImport.createdAt.getTime(), 5],
+  );
+  assert.equal(mwcContent1.kind, "connections_content");
+  const days = await db.creatorConnectionsDay.findMany({ where: { campaignName: { in: [holiday, pillows] } } });
+  assert.ok(days.filter((row) => row.campaignName === holiday).every((row) => row.brandId === MWC && row.importId === mwcPerf.id), "Holiday's day rows are MWC's, on MWC's upload");
+  assert.ok(days.filter((row) => row.campaignName === pillows).every((row) => row.brandId === CPC && row.importId === perfImport.id), "Pillows' rows stay on CPC's upload");
+  const linkX = await db.creatorConnectionsContent.findFirstOrThrow({ where: { url: "https://pin.it/move-x" }, include: { imports: true } });
+  assert.deepEqual([linkX.brandId, linkX.importId, linkX.imports.map((row) => row.importId).sort()], [MWC, mwcContent1.id, [mwcContent1.id, mwcContent2.id].sort()], "the link and both of its upload links point at MWC's copies");
+  assert.equal(await db.reportImport.count({ where: { id: { in: [perfImport.id, content1.id, content2.id] } } }), 3, "nothing deleted: CPC's uploads stay");
+  assert.equal(await db.creatorConnectionsContentImport.count({ where: { importId: { in: [content1.id, content2.id] } } }), 0);
+  // 7 Dec 2026: the moved Business Report row points at MWC's own copy of the upload, so MWC's report status finds it.
+  const mwcBusiness = await db.reportImport.findFirstOrThrow({ where: { brandId: MWC, kind: "business", fileName: "mwc-business-move.csv" } });
+  assert.deepEqual(
+    [mwcBusiness.periodStart.getTime(), mwcBusiness.periodEnd.getTime(), mwcBusiness.createdAt.getTime(), mwcBusiness.importedById, mwcBusiness.rows],
+    [cpcBusiness.periodStart.getTime(), cpcBusiness.periodEnd.getTime(), cpcBusiness.createdAt.getTime(), cpcBusiness.importedById, 1],
+  );
+  const businessRows = await db.productMonthlySales.findMany({ where: { month: businessMonth, childAsin: { in: ["B0MWCMV001", "B0MWCMV002"] } }, orderBy: { childAsin: "asc" } });
+  assert.deepEqual(businessRows.map((row) => [row.childAsin, row.brandId, row.importId]), [["B0MWCMV001", MWC, mwcBusiness.id], ["B0MWCMV002", CPC, cpcBusiness.id]], "MWC's row is on MWC's upload; CPC's stays on CPC's");
+  assert.ok(applied.salesRepointed >= 1 && applied.businessRows >= 1);
+
+  // (2) A creator stays linked under MWC only when they are in an MWC campaign.
+  const mwcNames = await db.creatorConnectionsName.findMany({ where: { brandId: MWC, creatorKey: { startsWith: "movetest" } }, orderBy: { creatorKey: "asc" } });
+  assert.deepEqual(mwcNames.map((row) => [row.creatorKey, row.influencerId]), [["movetestx", inMwc.influencerId], ["movetesty", null]], "Y is only in a CPC campaign: copied not linked, for an MWC teammate to link");
+  assert.ok(applied.namesLeftUnlinked >= 1 && applied.monthsLeftUnlinked >= 1);
+  const monthFor = (brandId: string, name: string) => db.creatorConnectionsMonth.findFirstOrThrow({ where: { brandId, amazonCreatorName: name } });
+  const [monthX, monthY, mwcZ, cpcZ] = await Promise.all([monthFor(MWC, "Move Test X"), monthFor(MWC, "Move Test Y"), monthFor(MWC, "Move Test Z"), monthFor(CPC, "Move Test Z")]);
+  assert.deepEqual([monthX.influencerId, monthX.campaignCreatorId, monthX.orders], [inMwc.influencerId, inMwc.id, 2], "X's month moved whole, linked to X's MWC campaign");
+  assert.deepEqual([monthY.influencerId, monthY.campaignCreatorId], [null, null], "Y's month moved but is not linked to a creator outside MWC");
+  assert.deepEqual([mwcZ.orders, Number(mwcZ.salesUsd), cpcZ.orders, Number(cpcZ.salesUsd)], [2, 60, 3, 85], "Z's month is split: Holiday's part to MWC, Pillows' part stays with CPC");
+  assert.equal(await db.creatorConnectionsName.count({ where: { brandId: CPC, creatorKey: { in: ["movetestx", "movetesty"] }, influencerId: { not: null } } }), 2, "CPC keeps its own decisions");
+
+  // (3) A second run changes nothing.
+  const afterFirst = await state();
+  const again = await moveMwcToOwnBrand(db, { apply: true });
+  assert.deepEqual(await state(), afterFirst);
+  assert.deepEqual(
+    [again.products, again.dayRows, again.contentLinks, again.monthsMoved, again.monthsSplit, again.namesCopied, again.uploadsCopied, again.dayRowsRepointed, again.contentRepointed, again.uploadLinksRepointed, again.businessRows, again.salesRepointed],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  );
+
+  // (4) MWC's page names only creators inside MWC, even for a link made before this fix (an older run's copy).
+  await db.creatorConnectionsName.update({ where: { brandId_creatorKey: { brandId: MWC, creatorKey: "movetesty" } }, data: { influencerId: onlyCpc.influencerId } });
+  await db.creatorConnectionsMonth.update({ where: { id: monthY.id }, data: { influencerId: onlyCpc.influencerId } });
+  const links = (await recentContentLinks([MWC], 500)).rows.filter((row) => row.campaignName === holiday);
+  assert.deepEqual(links.map((row) => [row.url, row.influencer?.id ?? null]).sort(), [["https://pin.it/move-x", inMwc.influencerId], ["https://pin.it/move-y", null]]);
+  const months = (await recentConnectionsRows([MWC, CPC], 500)).filter((row) => row.amazonCreatorName.startsWith("Move Test"));
+  const shown = (brandId: string, name: string) => months.find((row) => row.brandId === brandId && row.amazonCreatorName === name);
+  assert.equal(shown(MWC, "Move Test X")?.influencer?.name, "Person move_test_x");
+  assert.deepEqual([shown(MWC, "Move Test Y")?.influencerId, shown(MWC, "Move Test Y")?.influencer], [null, null], "Y is not named on MWC's page");
+  await db.creatorConnectionsName.update({ where: { brandId_creatorKey: { brandId: MWC, creatorKey: "movetesty" } }, data: { influencerId: null } });
+  await db.creatorConnectionsMonth.update({ where: { id: monthY.id }, data: { influencerId: null } });
+
+  // (5) The shared decision is the same whatever order the rows come in.
+  const decide = (rows: { campaignName: string; asin?: string }[], products: { asin: string; brandId: string }[]) =>
+    decideCampaignBrands({ account: CPC, onAccount: [CPC, MWC], rows, products, saved: [] }).get("tie test");
+  const tieRows = [{ campaignName: "Tie Test", asin: "B0TIE00001" }, { campaignName: "Tie Test", asin: "B0TIE00002" }];
+  const tieProducts = [{ asin: "B0TIE00001", brandId: MWC }, { asin: "B0TIE00002", brandId: CPC }];
+  assert.equal(decide(tieRows, tieProducts), CPC, "a tie is no majority: the account's owner");
+  assert.equal(decide([...tieRows].reverse(), [...tieProducts].reverse()), CPC, "same answer in the other order");
+  assert.equal(decide([{ campaignName: "Tie Test", asin: "B0TIE00001" }], [{ asin: "B0TIE00001", brandId: MWC }, { asin: "B0TIE00001", brandId: CPC }]), CPC, "a product under both brands votes for neither");
+  assert.equal(
+    decideCampaignBrands({ account: CPC, onAccount: [CPC, MWC], rows: [{ campaignName: "Saved Test" }], products: [], saved: [{ brandId: MWC, campaignName: "Saved Test", rows: 3 }, { brandId: CPC, campaignName: "saved test", rows: 1 }] }).get("saved test"),
+    MWC,
+    "saved under both: the brand with more rows",
+  );
+  // 7 Dec 2026: where a campaign is saved wins over its products and its name; those decide only for a new campaign.
+  const mwcRows = [{ campaignName: "Whimsical Corner Saved Test", asin: "B0TIE00001" }, { campaignName: "Whimsical Corner Saved Test", asin: "B0TIE00001" }];
+  assert.equal(
+    decideCampaignBrands({ account: CPC, onAccount: [CPC, MWC], rows: mwcRows, products: [{ asin: "B0TIE00001", brandId: MWC }], saved: [{ brandId: CPC, campaignName: "whimsical corner saved test", rows: 1 }] }).get("whimsical corner saved test"),
+    CPC,
+    "saved under CPC: stays CPC's though its products and name say MWC",
+  );
+  assert.equal(decideCampaignBrands({ account: CPC, onAccount: [CPC, MWC], rows: mwcRows, products: [{ asin: "B0TIE00001", brandId: MWC }], saved: [] }).get("whimsical corner saved test"), MWC, "never saved: products decide");
+
+  // Clean up through the portal's own removal, brand by brand.
+  for (const found of await db.reportImport.findMany({ where: { fileName: { startsWith: "mwc-move" } }, orderBy: { createdAt: "desc" } })) {
+    assert.ok(await removeConnectionsImport({ importId: found.id, brandId: found.brandId as typeof CPC, userId: user.id }), found.fileName);
+  }
+  assert.equal(await db.creatorConnectionsDay.count({ where: { campaignName: { in: [holiday, pillows] } } }), 0);
+});
+
+test("MWC (7 Dec 2026): an Attribution upload under MWC keeps only rows of MWC's own links: unknown names and names marked Not a creator stay with CPC's upload", async () => {
+  const { importAttribution } = await import("@/lib/amazon-import");
+  const CPC = "cotton-print-club";
+  const MWC = "my-whimsical-corner";
+  const user = await db.user.create({ data: { name: "mwc guest attribution", email: "mwc-guest-attr@example.com", passwordHash: "x", role: "admin" } });
+  const mwcCampaign = await db.campaign.create({ data: { name: "mwc guest attribution", brandId: MWC, brief: "Gift.", nicheKeywords: [], negativeKeywords: [] } });
+  const creator = await makeCreator(mwcCampaign.id, "mwcg_one", { status: "content_posted" });
+  await db.attributionLink.create({ data: { campaignCreatorId: creator.id, url: "https://www.amazon.com/dp/B0MWCGTS01?maas=m_mwcg&ref_=aa_maas", maas: "m_mwcg", adGroupName: "MWCG creator one", addedById: user.id } });
+  // A promotion MWC's people marked Not a creator: still not kept under MWC, as CPC's upload of the same report keeps it.
+  await db.attributionNotCreator.create({ data: { brandId: MWC, nameKey: "mwcg promotion", name: "MWCG promotion", markedById: user.id } });
+  const header = ["Date", "Campaign", "Ad group", "Clicks", "Purchases", "Units sold", "Product sales"];
+  const grid = [
+    header,
+    ["2026-11-10", "Q4", "MWCG creator one", "30", "2", "2", "$40.00"],
+    ["2026-11-10", "Q4", "MWCG promotion", "100", "5", "5", "$90.00"],
+    ["2026-11-10", "Q4", "MWCG unknown name", "7", "1", "1", "$15.00"],
+  ];
+  const forMwc = await importAttribution({ brandId: MWC, userId: user.id, fileName: "mwc-guest-attr-mwc.csv", grid });
+  assert.ok(forMwc.ok, forMwc.ok ? "" : forMwc.error);
+  if (!forMwc.ok) return;
+  assert.deepEqual([forMwc.matchedRows, forMwc.otherCampaigns, forMwc.unmatched, forMwc.otherBrandRows, forMwc.otherBrandName], [1, 0, [], 2, "Cotton Print Club"]);
+  assert.equal(await db.attributionNameStat.count({ where: { brandId: MWC, nameKey: { startsWith: "mwcg" } } }), 0, "no rows kept by name under MWC");
+  const forCpc = await importAttribution({ brandId: CPC, userId: user.id, fileName: "mwc-guest-attr-cpc.csv", grid });
+  assert.ok(forCpc.ok, forCpc.ok ? "" : forCpc.error);
+  if (!forCpc.ok) return;
+  assert.deepEqual([forCpc.matchedRows, forCpc.otherBrandRows, forCpc.otherBrandName], [0, 1, "My Whimsical Corner"], "CPC leaves MWC's creator out");
+  const cpcKept = await db.attributionNameStat.findMany({ where: { brandId: CPC, nameKey: { startsWith: "mwcg" } }, select: { nameKey: true, purchases: true } });
+  assert.deepEqual(cpcKept.map((row) => row.nameKey).sort(), ["mwcg promotion", "mwcg unknown name"], "the other two rows are kept once, under CPC");
+  const linked = await db.attributionStat.aggregate({ where: { import: { fileName: { startsWith: "mwc-guest-attr" } } }, _sum: { purchases: true } });
+  assert.equal((linked._sum.purchases ?? 0) + cpcKept.reduce((sum, row) => sum + row.purchases, 0), 8, "the all-brands total is the file's total, not more");
+  // A file with none of MWC's links is refused for MWC, and nothing is saved.
+  const none = await importAttribution({ brandId: MWC, userId: user.id, fileName: "mwc-guest-attr-none.csv", grid: [header, grid[2], grid[3]] });
+  assert.deepEqual(none, { ok: false, error: "None of the rows in this file match My Whimsical Corner's creator links: they stay with Cotton Print Club, whose seller account the file comes from. Upload it under Cotton Print Club, or link My Whimsical Corner's creators first." });
+  assert.equal(await db.reportImport.count({ where: { fileName: "mwc-guest-attr-none.csv" } }), 0);
+});
+
+test("MWC (7 Dec 2026): a Creator Connections campaign stays under the brand it was first saved under, so the newest file always replaces its rows and no campaign is split between CPC and MWC", async () => {
+  const { importConnectionsFile, removeConnectionsImport } = await import("@/lib/creator-connections-import");
+  const { CONTENT_HEADER, PERFORMANCE_HEADER } = await import("@/lib/creator-connections-file");
+  const CPC = "cotton-print-club";
+  const MWC = "my-whimsical-corner";
+  const user = await db.user.create({ data: { name: "mwc saved admin", email: "mwc-saved@example.com", passwordHash: "x", role: "admin" } });
+  await db.product.createMany({
+    data: [
+      { brandId: MWC, sku: "MWCS-1", asin: "B0MWCSV001", title: "Pillow Insert" },
+      { brandId: CPC, sku: "MWCS-2", asin: "B0MWCSV002", title: "Tablecloth" },
+    ],
+  });
+  const day = (date: string, campaign: string, name: string, asin: string, sales: string) => [date, "US", "Active", "USD", campaign, "made-up subtitle", "01-Oct-2026", "31-Dec-2026", "25.0", "500", name, asin, "1.00", "10", "1", sales];
+  const brandsOf = async (campaign: string) => [
+    ...new Set([
+      ...(await db.creatorConnectionsDay.findMany({ where: { campaignName: campaign }, select: { brandId: true } })).map((row) => row.brandId),
+      ...(await db.creatorConnectionsContent.findMany({ where: { campaignName: campaign }, select: { brandId: true } })).map((row) => row.brandId),
+    ]),
+  ];
+
+  // (1) Saved under MWC by its products; a later file for the same days now mostly has CPC's product.
+  const replace = "Saved Replace Test";
+  const first = await importConnectionsFile({ brandId: MWC, grid: [[...PERFORMANCE_HEADER], day("12-Oct-2026", replace, "Saved Test A", "B0MWCSV001", "10.00"), day("13-Oct-2026", replace, "Saved Test A", "B0MWCSV001", "10.00")], fileName: "mwc-saved-1.csv", userId: user.id });
+  assert.ok(first.ok && first.shape === "performance" && first.rows === 2, first.ok ? "" : first.error);
+  const corrected = [[...PERFORMANCE_HEADER], day("12-Oct-2026", replace, "Saved Test A", "B0MWCSV002", "15.00"), day("13-Oct-2026", replace, "Saved Test A", "B0MWCSV002", "15.00"), day("13-Oct-2026", replace, "Saved Test B", "B0MWCSV001", "5.00")];
+  assert.deepEqual(
+    await importConnectionsFile({ brandId: CPC, grid: corrected, fileName: "mwc-saved-2-cpc.csv", userId: user.id }),
+    { ok: false, error: "Every campaign in this file is My Whimsical Corner's, not Cotton Print Club's. Choose My Whimsical Corner and upload it again." },
+    "the saved brand wins over the product count",
+  );
+  const second = await importConnectionsFile({ brandId: MWC, grid: corrected, fileName: "mwc-saved-2.csv", userId: user.id });
+  assert.ok(second.ok && second.shape === "performance");
+  if (second.ok && second.shape === "performance") assert.deepEqual([second.rows, second.replaced], [3, 2], "the newest file replaced the earlier rows for those days");
+  assert.deepEqual(await brandsOf(replace), [MWC], "never split between the two brands");
+  const sales = await db.creatorConnectionsDay.aggregate({ where: { campaignName: replace }, _sum: { salesUsd: true } });
+  assert.equal(Number(sales._sum.salesUsd), 35, "counted once: only the newest file's figures");
+
+  // (2) First seen through its content file (no products, no MWC words): CPC's, and its sales later stay with CPC too.
+  const contentFirst = "Content First Test";
+  assert.ok((await importConnectionsFile({ brandId: CPC, grid: [[...CONTENT_HEADER], [contentFirst, "Saved Test C", "https://pin.it/content-first"]], fileName: "mwc-saved-content.csv", userId: user.id })).ok);
+  const mwcSales = [[...PERFORMANCE_HEADER], day("14-Oct-2026", contentFirst, "Saved Test C", "B0MWCSV001", "20.00")];
+  assert.equal((await importConnectionsFile({ brandId: MWC, grid: mwcSales, fileName: "mwc-saved-3-mwc.csv", userId: user.id })).ok, false, "MWC's products do not take a campaign CPC already has");
+  assert.ok((await importConnectionsFile({ brandId: CPC, grid: mwcSales, fileName: "mwc-saved-3.csv", userId: user.id })).ok);
+  assert.deepEqual(await brandsOf(contentFirst), [CPC], "content and sales under one brand");
+
+  // (3) A new campaign whose sales come first goes by its products, and its content follows it.
+  const salesFirst = "Sales First Test";
+  assert.ok((await importConnectionsFile({ brandId: MWC, grid: [[...PERFORMANCE_HEADER], day("15-Oct-2026", salesFirst, "Saved Test D", "B0MWCSV001", "25.00")], fileName: "mwc-saved-4.csv", userId: user.id })).ok);
+  const content = [[...CONTENT_HEADER], [salesFirst, "Saved Test D", "https://pin.it/sales-first"]];
+  assert.equal((await importConnectionsFile({ brandId: CPC, grid: content, fileName: "mwc-saved-5-cpc.csv", userId: user.id })).ok, false, "the content file has no products, but the campaign is MWC's already");
+  assert.ok((await importConnectionsFile({ brandId: MWC, grid: content, fileName: "mwc-saved-5.csv", userId: user.id })).ok);
+  assert.deepEqual(await brandsOf(salesFirst), [MWC]);
+
+  for (const found of await db.reportImport.findMany({ where: { fileName: { startsWith: "mwc-saved" } }, orderBy: { createdAt: "desc" } })) {
+    assert.ok(await removeConnectionsImport({ importId: found.id, brandId: found.brandId as typeof CPC, userId: user.id }), found.fileName);
+  }
+});
+
+test("MCF (7 Dec 2026): a seller account's own app keys work without the shared ones, and its brands (MWC with CPC's) sign in with that account's app", async () => {
+  const { mcfConfigured, getOrder } = await import("@/lib/mcf");
+  const names = ["SPAPI_LWA_CLIENT_ID", "SPAPI_LWA_CLIENT_SECRET", "SPAPI_LWA_CLIENT_ID_COTTON_PRINT_CLUB", "SPAPI_LWA_CLIENT_SECRET_COTTON_PRINT_CLUB", "SPAPI_LWA_CLIENT_ID_RIDHI", "SPAPI_LWA_CLIENT_SECRET_RIDHI", "SPAPI_REFRESH_TOKEN_COTTON_PRINT_CLUB"];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  try {
+    delete process.env.SPAPI_LWA_CLIENT_ID;
+    delete process.env.SPAPI_LWA_CLIENT_SECRET;
+    delete process.env.SPAPI_LWA_CLIENT_ID_RIDHI;
+    delete process.env.SPAPI_LWA_CLIENT_SECRET_RIDHI;
+    Object.assign(process.env, { SPAPI_LWA_CLIENT_ID_COTTON_PRINT_CLUB: "cpc-client", SPAPI_LWA_CLIENT_SECRET_COTTON_PRINT_CLUB: "cpc-secret", SPAPI_REFRESH_TOKEN_COTTON_PRINT_CLUB: "test-refresh" });
+    assert.equal(mcfConfigured("cotton-print-club"), true);
+    assert.equal(mcfConfigured("my-whimsical-corner"), true, "MWC ships from CPC's seller account, with its app");
+    assert.equal(mcfConfigured("ridhi"), false, "CPC's app is never used for Ridhi's account");
+    process.env.SPAPI_LWA_CLIENT_ID_RIDHI = "ridhi-client";
+    assert.equal(mcfConfigured("ridhi"), false, "an app id without its secret is not enough");
+    process.env.SPAPI_LWA_CLIENT_SECRET_RIDHI = "ridhi-secret";
+    assert.equal(mcfConfigured("ridhi"), true);
+
+    const signIns = spapi.lwaClients.length;
+    assert.equal(await getOrder("cotton-print-club", "CGE-KEYTEST-1"), null, "signed in and asked: Amazon has no such order");
+    assert.equal(await getOrder("my-whimsical-corner", "CGE-KEYTEST-2"), null);
+    assert.deepEqual(spapi.lwaClients.slice(signIns), [{ id: "cpc-client", secret: "cpc-secret" }, { id: "cpc-client", secret: "cpc-secret" }], "both brands signed in with CPC's own app");
+  } finally {
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  }
+  assert.equal(mcfConfigured("cotton-print-club"), false, "restored: CPC has no keys in the other tests");
+  assert.equal(mcfConfigured("ridhi"), true);
 });

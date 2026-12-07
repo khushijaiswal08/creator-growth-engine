@@ -111,7 +111,7 @@ export async function importCreators(text: string, options: ImportOptions): Prom
   const influencerSelect = { id: true, name: true, email: true, location: true, notes: true, archived: true };
   const emails = [...new Set(rows.flatMap((row) => (row.email ? [row.email] : [])))];
   const [existingProfiles, existingByEmail, campaigns, users] = await Promise.all([
-    // Handles are unique across both brands, so the lookups that dedupe are deliberately not limited to one.
+    // Handles are unique across all brands, so the lookups that dedupe are deliberately not limited to one.
     db.socialProfile.findMany({
       where: { handle: { in: [...new Set(rows.map((row) => row.handle))] } },
       select: { id: true, platform: true, handle: true, followers: true, influencer: { select: influencerSelect } },

@@ -19,12 +19,16 @@ import { previewGiftForAmazon, sendGiftToAmazon } from "@/lib/mcf-flow";
  * - Amazon is asked first; a gift it cannot ship is left for a person with the reason, never retried here;
  * - the first failure stops that brand until the next tick, so a broken key or an Amazon outage cannot
  *   loop through every gift;
+ * - Amazon is tried at most MAX_AUTO_TRIES times for one gift (7 Dec 2026, Khushi): after that many ticks
+ *   without an answer, the gift waits for a person instead of being tried again;
  * - a gift with any Amazon note on it (a person's earlier try, an unclear answer) is left for a person.
  */
 
 export type AutoSendSummary = { brands: number; sent: number; leftForPerson: number; failed: number; capped: number };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Tries a gift gets when Amazon cannot be reached, before a person has to decide. */
+export const MAX_AUTO_TRIES = 3;
 
 /** The brands with automatic orders switched on and the keys to place them. */
 export async function autoSendBrands(): Promise<{ brandId: BrandId; holdMinutes: number; dailyCap: number }[]> {
@@ -72,6 +76,7 @@ export async function autoSendApprovedGifts(now = new Date(), options: { budgetM
         // Amazon unreachable: stop this brand and try again next tick. Anything else is for a person.
         if (/could not be reached/i.test(preview.error)) {
           summary.failed++;
+          await countFailedTry(id);
           break;
         }
         await leaveForPerson(id, preview.error);
@@ -89,11 +94,23 @@ export async function autoSendApprovedGifts(now = new Date(), options: { budgetM
         summary.sent++;
       } else {
         summary.failed++;
+        // A refusal or an unclear answer leaves its own note (Amazon's reason), so the gift is not picked again
+        // and is not counted here: only "could not be reached" at the preview counts towards the 3 tries.
         break;
       }
     }
   }
   return summary;
+}
+
+/** One more try without an answer; the third one hands the gift to a person. */
+async function countFailedTry(giftId: string) {
+  const gift = await db.giftOrder.update({ where: { id: giftId }, data: { mcfAutoTries: { increment: 1 } }, select: { mcfAutoTries: true } });
+  if (gift.mcfAutoTries >= MAX_AUTO_TRIES) {
+    await leaveForPerson(giftId, `Amazon could not be reached ${MAX_AUTO_TRIES} times in a row, so it was not tried again.`);
+    // Back to 0: if a person clears the note, the gift gets 3 fresh tries.
+    await db.giftOrder.update({ where: { id: giftId }, data: { mcfAutoTries: 0 } });
+  }
 }
 
 /** Marks a gift so automatic orders skip it; a person sees the reason in the gift drawer and decides. */

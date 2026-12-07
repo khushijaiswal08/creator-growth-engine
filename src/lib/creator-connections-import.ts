@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import type { Grid } from "@/lib/amazon-reports";
-import { brandName, type BrandId } from "@/lib/brands";
+import { BRANDS, brandForListing, brandName, guestBrandOf, sellerAccountOf, type BrandId } from "@/lib/brands";
 import { nameKey } from "@/lib/creator-connections";
 import { type ConnectionsDayRow, monthOf, readConnectionsFile, sumConnectionsMonths } from "@/lib/creator-connections-file";
 import { db } from "@/lib/db";
@@ -37,8 +37,11 @@ export type ConnectionsImportResult =
       replaced: number;
       /** Amazon names in this file not linked to one of our creators yet (and not marked as not ours). */
       unlinked: string[];
+      /** Rows of another brand's campaigns on the same seller account (CPC and My Whimsical Corner), left for that brand's upload. */
+      otherBrandRows: number;
+      otherBrandName: string | null;
     }
-  | { ok: true; shape: "content"; rows: number; added: number; alreadyHad: number; creators: number; merged: number; skipped: number; unlinked: string[] }
+  | { ok: true; shape: "content"; rows: number; added: number; alreadyHad: number; creators: number; merged: number; skipped: number; unlinked: string[]; otherBrandRows: number; otherBrandName: string | null }
   | { ok: false; error: string };
 
 type Client = Prisma.TransactionClient | typeof db;
@@ -228,10 +231,133 @@ async function contentIdsOf(tx: Prisma.TransactionClient, brandId: string, rows:
   return ids;
 }
 
+/**
+ * My Whimsical Corner's Creator Connections campaigns run on Cotton Print Club's seller account, so one download
+ * can hold campaigns of both. Each campaign's brand: the brand it is already saved under (day rows or content
+ * links), else the brand most of its products are stored under, else the brand whose name the campaign name
+ * carries, else the account's owner. Brands with an account of their own (Ridhi) keep every row, as before.
+ *
+ * 7 Dec 2026: the saved brand comes first. A campaign's rows stay under one brand for good, so the "newest file
+ * replaces" step of a later upload always finds the rows it replaces (it looks under the brand it saves to), and
+ * no campaign ends up with rows under both CPC and My Whimsical Corner. Products and the name only decide for a
+ * campaign never saved before. Content links count as saved too: content files have no products, so a campaign
+ * first seen through its content file (with no MWC words in its name) is CPC's, and stays CPC's when its
+ * performance rows arrive later, rather than having its content under CPC and its sales under MWC. A campaign
+ * that belongs to MWC but was first saved under CPC that way is moved by hand (or by the deploy-day move).
+ *
+ * 7 Dec 2026: shared with the deploy-day move (scripts/move-mwc-to-own-brand.ts), so the move and every later
+ * upload decide the same way. The same answer every time, whatever order the rows come in: a tie in the
+ * product count is no majority (the name, then where it was saved, then the owner decide); a product stored
+ * under more than one brand of the account votes for none; a campaign saved under several brands counts as the one
+ * with more rows (the account's order breaks a tie). `products` lets the move pass the products as they will
+ * be after it; `weight` lets it pass stored rows already counted; `ignoreSaved` is for the move only: every row
+ * it decides on is saved under CPC today, so where they are saved must not decide where they belong.
+ */
+export async function campaignBrands(
+  brandId: BrandId,
+  rows: { campaignName: string; asin?: string; weight?: number }[],
+  options: { client?: Client; products?: { asin: string | null; brandId: string }[]; ignoreSaved?: boolean } = {},
+): Promise<Map<string, BrandId>> {
+  const client = options.client ?? db;
+  const account = sellerAccountOf(brandId);
+  const onAccount: BrandId[] = BRANDS.filter((brand) => brand.sellerAccount === account).map((brand) => brand.id);
+  const names = [...new Set(rows.map((row) => row.campaignName.toLowerCase()))];
+  if (onAccount.length < 2) return new Map(names.map((name) => [name, brandId]));
+  const asins = [...new Set(rows.flatMap((row) => (row.asin ? [row.asin.toUpperCase()] : [])))];
+  const [products, savedDays, savedContent] = await Promise.all([
+    options.products
+      ? Promise.resolve(options.products.filter((product) => onAccount.includes(product.brandId as BrandId)))
+      : asins.length > 0
+        ? client.product.findMany({ where: { asin: { in: asins }, brandId: { in: onAccount } }, select: { asin: true, brandId: true } })
+        : Promise.resolve([]),
+    options.ignoreSaved ? Promise.resolve([]) : client.creatorConnectionsDay.groupBy({ by: ["brandId", "campaignName"], where: { brandId: { in: onAccount } }, _count: { _all: true } }),
+    options.ignoreSaved ? Promise.resolve([]) : client.creatorConnectionsContent.groupBy({ by: ["brandId", "campaignName"], where: { brandId: { in: onAccount } }, _count: { _all: true } }),
+  ]);
+  const saved = [...savedDays, ...savedContent].map((row) => ({ brandId: row.brandId, campaignName: row.campaignName, rows: row._count._all }));
+  return decideCampaignBrands({ account, onAccount, rows, products, saved });
+}
+
+/** The decision of campaignBrands on rows already read: no database, so it can be checked on its own. */
+export function decideCampaignBrands(input: {
+  account: BrandId;
+  onAccount: BrandId[];
+  rows: { campaignName: string; asin?: string; weight?: number }[];
+  products: { asin: string | null; brandId: string }[];
+  saved: { brandId: string; campaignName: string; rows: number }[];
+}): Map<string, BrandId> {
+  const order = (id: string) => input.onAccount.indexOf(id as BrandId);
+  // A product stored under more than one brand of the account says nothing about the campaign.
+  const owners = new Map<string, Set<BrandId>>();
+  for (const product of input.products) {
+    if (!product.asin || order(product.brandId) < 0) continue;
+    const asin = product.asin.toUpperCase();
+    owners.set(asin, (owners.get(asin) ?? new Set<BrandId>()).add(product.brandId as BrandId));
+  }
+  const byAsin = new Map([...owners].flatMap(([asin, brands]) => (brands.size === 1 ? [[asin, [...brands][0]] as const] : [])));
+  // Saved (day rows and content links together) under several brands, from before 7 Dec 2026: the one with the
+  // most rows, then the account's order.
+  const savedRows = new Map<string, Map<BrandId, number>>();
+  for (const row of input.saved) {
+    if (order(row.brandId) < 0) continue;
+    const name = row.campaignName.toLowerCase();
+    const tally = savedRows.get(name) ?? new Map<BrandId, number>();
+    tally.set(row.brandId as BrandId, (tally.get(row.brandId as BrandId) ?? 0) + row.rows);
+    savedRows.set(name, tally);
+  }
+  const most = (tally: Map<BrandId, number> | undefined): { winner: BrandId | undefined; tied: boolean } => {
+    const sorted = [...(tally ?? new Map<BrandId, number>())].filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1] || order(a[0]) - order(b[0]));
+    return { winner: sorted[0]?.[0], tied: sorted.length > 1 && sorted[0][1] === sorted[1][1] };
+  };
+  const votes = new Map<string, Map<BrandId, number>>();
+  for (const row of input.rows) {
+    const owner = row.asin ? byAsin.get(row.asin.toUpperCase()) : undefined;
+    if (!owner) continue;
+    const name = row.campaignName.toLowerCase();
+    const tally = votes.get(name) ?? new Map<BrandId, number>();
+    tally.set(owner, (tally.get(owner) ?? 0) + (row.weight ?? 1));
+    votes.set(name, tally);
+  }
+  const names = [...new Set(input.rows.map((row) => row.campaignName.toLowerCase()))];
+  return new Map(
+    names.map((name) => {
+      const byProducts = most(votes.get(name));
+      const named = guestBrandOf(input.account, { brandName: "", name }) ?? undefined;
+      const savedUnder = most(savedRows.get(name)).winner;
+      // 7 Dec 2026: where the campaign is already saved wins (see campaignBrands); the rest is for new campaigns.
+      return [name, savedUnder ?? (byProducts.tied ? undefined : byProducts.winner) ?? named ?? brandForListing(input.account, { brandName: "", name })];
+    }),
+  );
+}
+
 /** Saves one Creator Connections download for one brand; which download it is comes from its first row. */
 export async function importConnectionsFile(args: { brandId: BrandId; grid: Grid; fileName: string; userId: string }): Promise<ConnectionsImportResult> {
-  const read = readConnectionsFile(args.grid);
-  if (!read.ok) return read;
+  const fileRead = readConnectionsFile(args.grid);
+  if (!fileRead.ok) return fileRead;
+  const account = sellerAccountOf(args.brandId);
+
+  // Each seller account is its own: a performance file that is mostly another account's products is refused.
+  if (fileRead.shape === "performance") {
+    const asins = [...new Set(fileRead.rows.map((row) => row.asin))];
+    const products = await db.product.findMany({ where: { asin: { in: asins } }, select: { brandId: true, asin: true } });
+    const sameAccount = (id: string) => BRANDS.some((brand) => brand.id === id && brand.sellerAccount === account);
+    const own = new Set(products.filter((product) => sameAccount(product.brandId)).map((product) => product.asin!.toUpperCase()));
+    const other = products.filter((product) => !sameAccount(product.brandId) && !own.has(product.asin!.toUpperCase()));
+    const otherAsins = new Set(other.map((product) => product.asin!.toUpperCase()));
+    if (otherAsins.size >= 3 && otherAsins.size > own.size) {
+      return { ok: false, error: `Most products in this file belong to ${brandName(other[0].brandId)}, not ${brandName(args.brandId)}. Check the brand and upload it again.` };
+    }
+  }
+
+  // Only the chosen brand's campaigns are saved; a sharing brand's rows wait for the same file uploaded under it.
+  const brandOf = await campaignBrands(args.brandId, fileRead.rows);
+  const isMine = (row: { campaignName: string }) => brandOf.get(row.campaignName.toLowerCase()) === args.brandId;
+  const otherRows = fileRead.rows.filter((row) => !isMine(row));
+  const otherBrandRows = otherRows.length;
+  const otherBrandName = otherRows.length > 0 ? brandName(brandOf.get(otherRows[0].campaignName.toLowerCase()) ?? account) : null;
+  if (otherBrandRows > 0 && otherBrandRows === fileRead.rows.length) {
+    return { ok: false, error: `Every campaign in this file is ${otherBrandName}'s, not ${brandName(args.brandId)}'s. Choose ${otherBrandName} and upload it again.` };
+  }
+  const read = fileRead.shape === "performance" ? { ...fileRead, rows: fileRead.rows.filter(isMine) } : { ...fileRead, rows: fileRead.rows.filter(isMine) };
   const fileName = args.fileName.slice(0, 200);
   const decided = await decidedNames(db, args.brandId);
   const unlinkedNames = (rows: { creatorKey: string; amazonCreatorName: string }[]) => [...new Map(rows.filter((row) => !decided.has(row.creatorKey)).map((row) => [row.creatorKey, row.amazonCreatorName])).values()];
@@ -261,17 +387,7 @@ export async function importConnectionsFile(args: { brandId: BrandId; grid: Grid
         data: { userId: args.userId, kind: "csv_import", body: `Imported a Creator Connections content file for ${brandName(args.brandId)}: ${read.rows.length} links from ${creators(read.rows)} creators, ${added} new.` },
       });
     }, LONG_TRANSACTION);
-    return { ok: true, shape: "content", rows: read.rows.length, added, alreadyHad: read.rows.length - added, creators: creators(read.rows), merged: read.merged, skipped: read.skipped, unlinked: unlinked.slice(0, 50) };
-  }
-
-  // Each brand is its own seller account: a file that is mostly the other brand's products is refused.
-  const asins = [...new Set(read.rows.map((row) => row.asin))];
-  const products = await db.product.findMany({ where: { asin: { in: asins } }, select: { brandId: true, asin: true } });
-  const own = new Set(products.filter((product) => product.brandId === args.brandId).map((product) => product.asin!.toUpperCase()));
-  const other = products.filter((product) => product.brandId !== args.brandId && !own.has(product.asin!.toUpperCase()));
-  const otherAsins = new Set(other.map((product) => product.asin!.toUpperCase()));
-  if (otherAsins.size >= 3 && otherAsins.size > own.size) {
-    return { ok: false, error: `Most products in this file belong to ${brandName(other[0].brandId)}, not ${brandName(args.brandId)}. Check the brand and upload it again.` };
+    return { ok: true, shape: "content", rows: read.rows.length, added, alreadyHad: read.rows.length - added, creators: creators(read.rows), merged: read.merged, skipped: read.skipped, unlinked: unlinked.slice(0, 50), otherBrandRows, otherBrandName };
   }
 
   const rows: ConnectionsDayRow[] = read.rows;
@@ -327,6 +443,8 @@ export async function importConnectionsFile(args: { brandId: BrandId; grid: Grid
     skipped: read.skipped,
     replaced,
     unlinked: unlinked.slice(0, 50),
+    otherBrandRows,
+    otherBrandName,
   };
 }
 
@@ -335,18 +453,37 @@ export async function importConnectionsFile(args: { brandId: BrandId; grid: Grid
  * can be uploaded again from the file), and the months it touched are added up
  * again: a month typed in by hand that a file month stood in for comes back.
  * A content link another upload still has stays. Creators are never touched.
+ *
+ * 7 Dec 2026: only rows still under the upload's brand are found, taken out or
+ * added up again, so one brand's removal never reaches another brand's rows.
+ * While rows of another brand still point at the upload (an upload of CPC's
+ * whose My Whimsical Corner rows were moved by an older run of the deploy-day
+ * script), it is refused and nothing changes: the upload must stay for them.
  */
 export async function removeConnectionsImport(args: { importId: string; brandId: BrandId; userId: string }): Promise<boolean> {
   const found = await db.reportImport.findFirst({ where: { id: args.importId, brandId: args.brandId, kind: { in: ["connections", "connections_content"] } }, select: { id: true, kind: true, fileName: true, periodStart: true, periodEnd: true } });
   if (!found) return false;
+  const otherBrand = { brandId: { not: args.brandId } };
+  const [otherDays, otherContent, otherSeen] = await Promise.all([
+    db.creatorConnectionsDay.count({ where: { importId: found.id, ...otherBrand } }),
+    db.creatorConnectionsContent.count({ where: { importId: found.id, ...otherBrand } }),
+    db.creatorConnectionsContentImport.count({ where: { importId: found.id, content: otherBrand } }),
+  ]);
+  if (otherDays + otherContent + otherSeen > 0) return false;
   await db.$transaction(async (tx) => {
     if (found.kind === "connections") {
-      const rows = await tx.creatorConnectionsDay.findMany({ where: { importId: found.id }, select: { day: true, creatorKey: true } });
-      const touched = new Map(rows.map((row) => [touchKey(monthOf(row.day), row.creatorKey), { month: monthOf(row.day), creatorKey: row.creatorKey }]));
-      await tx.creatorConnectionsDay.deleteMany({ where: { importId: found.id } });
-      await refreshConnectionsMonths(tx, args.brandId, [...touched.values()], args.userId);
+      const rows = await tx.creatorConnectionsDay.findMany({ where: { importId: found.id, brandId: args.brandId }, select: { brandId: true, day: true, creatorKey: true } });
+      // The months to add up again, brand by brand (only the upload's brand, as the rows are found inside it).
+      const touched = new Map<string, Map<string, { month: Date; creatorKey: string }>>();
+      for (const row of rows) {
+        const months = touched.get(row.brandId) ?? new Map<string, { month: Date; creatorKey: string }>();
+        months.set(touchKey(monthOf(row.day), row.creatorKey), { month: monthOf(row.day), creatorKey: row.creatorKey });
+        touched.set(row.brandId, months);
+      }
+      await tx.creatorConnectionsDay.deleteMany({ where: { importId: found.id, brandId: args.brandId } });
+      for (const [brandId, months] of touched) await refreshConnectionsMonths(tx, brandId, [...months.values()], args.userId);
     } else {
-      await removeContentImport(tx, found.id);
+      await removeContentImport(tx, found.id, args.brandId);
     }
     await tx.reportImport.delete({ where: { id: found.id } });
     await tx.activity.create({
@@ -364,29 +501,29 @@ export async function removeConnectionsImport(args: { importId: string; brandId:
 }
 
 /**
- * Takes one content upload's links out: a link another upload still has stays
- * (and, when this upload first brought it, now counts as that upload's); the
- * rest go.
+ * Takes one content upload's links out: a link another upload of the same
+ * brand still has stays (and, when this upload first brought it, now counts as
+ * that upload's); the rest go. Only the brand's own links are looked at (7 Dec 2026).
  */
-async function removeContentImport(tx: Prisma.TransactionClient, importId: string): Promise<void> {
-  const ids = (await tx.creatorConnectionsContentImport.findMany({ where: { importId }, select: { contentId: true } })).map((row) => row.contentId);
-  await tx.creatorConnectionsContentImport.deleteMany({ where: { importId } });
-  // The newest other upload that has each link (oldest first, so the last one seen wins).
+async function removeContentImport(tx: Prisma.TransactionClient, importId: string, brandId: string): Promise<void> {
+  const ids = (await tx.creatorConnectionsContentImport.findMany({ where: { importId, content: { brandId } }, select: { contentId: true } })).map((row) => row.contentId);
+  await tx.creatorConnectionsContentImport.deleteMany({ where: { importId, content: { brandId } } });
+  // The newest other upload of the brand that has each link (oldest first, so the last one seen wins).
   const keptBy = new Map<string, string>();
   for (let start = 0; start < ids.length; start += CHUNK) {
-    const others = await tx.creatorConnectionsContentImport.findMany({ where: { contentId: { in: ids.slice(start, start + CHUNK) } }, select: { contentId: true, importId: true }, orderBy: { import: { createdAt: "asc" } } });
+    const others = await tx.creatorConnectionsContentImport.findMany({ where: { contentId: { in: ids.slice(start, start + CHUNK) }, import: { brandId } }, select: { contentId: true, importId: true }, orderBy: [{ import: { createdAt: "asc" } }, { importId: "asc" }] });
     for (const row of others) keptBy.set(row.contentId, row.importId);
   }
   const gone = ids.filter((id) => !keptBy.has(id));
-  for (let start = 0; start < gone.length; start += CHUNK) await tx.creatorConnectionsContent.deleteMany({ where: { id: { in: gone.slice(start, start + CHUNK) } } });
+  for (let start = 0; start < gone.length; start += CHUNK) await tx.creatorConnectionsContent.deleteMany({ where: { id: { in: gone.slice(start, start + CHUNK) }, brandId } });
   const byTarget = new Map<string, string[]>();
-  for (const row of await tx.creatorConnectionsContent.findMany({ where: { importId }, select: { id: true } })) {
+  for (const row of await tx.creatorConnectionsContent.findMany({ where: { importId, brandId }, select: { id: true } })) {
     const target = keptBy.get(row.id);
     if (target) byTarget.set(target, [...(byTarget.get(target) ?? []), row.id]);
   }
   for (const [target, list] of byTarget) {
-    for (let start = 0; start < list.length; start += CHUNK) await tx.creatorConnectionsContent.updateMany({ where: { id: { in: list.slice(start, start + CHUNK) } }, data: { importId: target } });
+    for (let start = 0; start < list.length; start += CHUNK) await tx.creatorConnectionsContent.updateMany({ where: { id: { in: list.slice(start, start + CHUNK) }, brandId }, data: { importId: target } });
   }
-  // Anything still pointing at this upload is in no other upload.
-  await tx.creatorConnectionsContent.deleteMany({ where: { importId } });
+  // Anything of the brand still pointing at this upload is in no other upload of it.
+  await tx.creatorConnectionsContent.deleteMany({ where: { importId, brandId } });
 }

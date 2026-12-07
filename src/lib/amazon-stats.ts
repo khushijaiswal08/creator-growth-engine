@@ -317,7 +317,7 @@ export type AmazonBrandReport = {
 
 /**
  * One brand's Attribution figures for a period. `creators` is the viewer's scope; the brand is added
- * on top, so the two brands are never mixed. The period always bounds the query.
+ * on top, so brands are never mixed. The period always bounds the query.
  */
 export async function amazonBrandReport(brandId: string, creators: Prisma.CampaignCreatorWhereInput, period: Range, buckets: { from: Date; to: Date; label: string; unit: "week" | "month" }[]): Promise<AmazonBrandReport> {
   const scoped: Prisma.CampaignCreatorWhereInput = { AND: [creators, { campaign: { brandId } }] };

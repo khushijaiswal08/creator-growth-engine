@@ -98,7 +98,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
               Brand
             </label>
             <NativeSelect id="brand" name="brand" defaultValue={filter.brand} className="h-8 w-auto">
-              <option value="">Both brands</option>
+              <option value="">All brands</option>
               {BRANDS.map((brand) => (
                 <option key={brand.id} value={brand.id}>
                   {brand.name}

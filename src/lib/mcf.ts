@@ -1,12 +1,14 @@
 import { countryCodeForName } from "@/lib/countries";
-import { isBrandId, type BrandId } from "@/lib/brands";
+import { isBrandId, sellerAccountOf, type BrandId } from "@/lib/brands";
 
 /**
  * Amazon Multi-Channel Fulfillment through the Selling Partner API
  * (Fulfillment Outbound, version 2020-07-01). Server-side only.
  *
- * Switched on per brand, since each brand is its own seller account:
- *   SPAPI_LWA_CLIENT_ID, SPAPI_LWA_CLIENT_SECRET  the private app's credentials
+ * Switched on per seller account (My Whimsical Corner ships from Cotton Print Club's, with its token):
+ *   SPAPI_LWA_CLIENT_ID, SPAPI_LWA_CLIENT_SECRET  the private app's credentials, or per seller account
+ *   SPAPI_LWA_CLIENT_ID_RIDHI, SPAPI_LWA_CLIENT_SECRET_RIDHI (and ..._COTTON_PRINT_CLUB) when each account
+ *                                                 has its own app (7 Dec 2026: Ridhi and CPC do); these win
  *   SPAPI_REFRESH_TOKEN_RIDHI, SPAPI_REFRESH_TOKEN_COTTON_PRINT_CLUB
  *                                                 one self-authorised token per seller account
  *   SPAPI_BASE_URL   default https://sellingpartnerapi-na.amazon.com
@@ -25,11 +27,21 @@ const USER_AGENT = "CreatorGrowthEngine/1.0 (Language=TypeScript; Platform=Netli
 
 const baseUrl = () => (process.env.SPAPI_BASE_URL?.trim() || "https://sellingpartnerapi-na.amazon.com").replace(/\/+$/, "");
 const tokenUrl = () => process.env.SPAPI_LWA_URL?.trim() || "https://api.amazon.com/auth/o2/token";
-const refreshTokenEnv = (brandId: BrandId) => `SPAPI_REFRESH_TOKEN_${brandId.toUpperCase().replace(/-/g, "_")}`;
+const accountSuffix = (brandId: BrandId) => sellerAccountOf(brandId).toUpperCase().replace(/-/g, "_");
+const refreshTokenEnv = (brandId: BrandId) => `SPAPI_REFRESH_TOKEN_${accountSuffix(brandId)}`;
+/** The seller account's own app if it has one, otherwise the shared app. */
+function clientCredentials(brandId: BrandId): { id: string; secret: string } {
+  const ownId = process.env[`SPAPI_LWA_CLIENT_ID_${accountSuffix(brandId)}`]?.trim();
+  const ownSecret = process.env[`SPAPI_LWA_CLIENT_SECRET_${accountSuffix(brandId)}`]?.trim();
+  if (ownId && ownSecret) return { id: ownId, secret: ownSecret };
+  return { id: process.env.SPAPI_LWA_CLIENT_ID?.trim() ?? "", secret: process.env.SPAPI_LWA_CLIENT_SECRET?.trim() ?? "" };
+}
 
 /** Whether one-click Amazon orders are switched on for this brand. */
 export function mcfConfigured(brandId: string): boolean {
-  return Boolean(isBrandId(brandId) && process.env.SPAPI_LWA_CLIENT_ID?.trim() && process.env.SPAPI_LWA_CLIENT_SECRET?.trim() && process.env[refreshTokenEnv(brandId)]?.trim());
+  if (!isBrandId(brandId)) return false;
+  const client = clientCredentials(brandId);
+  return Boolean(client.id && client.secret && process.env[refreshTokenEnv(brandId)]?.trim());
 }
 
 export class McfError extends Error {
@@ -65,8 +77,8 @@ async function accessToken(brandId: BrandId): Promise<string> {
     body: new URLSearchParams({
       grant_type: "refresh_token",
       refresh_token: process.env[refreshTokenEnv(brandId)]?.trim() ?? "",
-      client_id: process.env.SPAPI_LWA_CLIENT_ID?.trim() ?? "",
-      client_secret: process.env.SPAPI_LWA_CLIENT_SECRET?.trim() ?? "",
+      client_id: clientCredentials(brandId).id,
+      client_secret: clientCredentials(brandId).secret,
     }),
     // Short limits throughout: a scheduled run and a button press must both finish well inside the function limit.
     signal: AbortSignal.timeout(6_000),

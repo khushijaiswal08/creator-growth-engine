@@ -13,7 +13,7 @@ const money = (value: number | null) => (value === null ? "" : value.toFixed(2))
 /**
  * The Amazon sales page as CSV, for ONE brand and one period: the creators, creator by product,
  * the weeks (or months) of the period, and units sold by product variant. Each brand is its own
- * seller account, so a file never holds both; a brand this person does not work on does not exist for them.
+ * seller account, so a file never holds two; a brand this person does not work on does not exist for them.
  */
 export async function GET(request: Request) {
   const user = await requireUser();

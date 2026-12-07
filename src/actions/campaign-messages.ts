@@ -52,7 +52,7 @@ export async function addFeaturedProducts(_prev: AddProductsState, formData: For
     }),
   );
   const asins = [...new Set(parsed.map((item) => item.asin).filter((asin): asin is string => Boolean(asin)))];
-  // Every brand is searched so "belongs to the other brand" can be said; only the brand id and flags are read.
+  // Every brand is searched so "belongs to another brand" can be said; only the brand id and flags are read.
   const found = asins.length
     ? await db.product.findMany({ where: { asin: { in: asins } }, select: { id: true, asin: true, brandId: true, archived: true, giftable: true, stock: true } })
     : [];

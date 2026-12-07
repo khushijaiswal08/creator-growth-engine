@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { logActivity } from "@/lib/activity";
 import { openAddress } from "@/lib/address-crypto";
 import type { BrandScope } from "@/lib/brand-scope";
-import { brandName } from "@/lib/brands";
+import { brandName, isBrandId, sellerAccountOf } from "@/lib/brands";
 import { db } from "@/lib/db";
 import { SENT_LINES } from "@/lib/gift-flow";
 import { giftReference } from "@/lib/gifts";
@@ -81,7 +81,8 @@ export function erpOrderFor(gift: NonNullable<Awaited<ReturnType<typeof loadOrde
   const creator = gift.campaignCreator.influencer;
   return {
     reference: giftReference(gift.id),
-    brand: gift.campaignCreator.campaign.brandId,
+    // The ERP knows seller accounts: a My Whimsical Corner gift ships from Cotton Print Club's.
+    brand: isBrandId(gift.campaignCreator.campaign.brandId) ? sellerAccountOf(gift.campaignCreator.campaign.brandId) : gift.campaignCreator.campaign.brandId,
     campaign: gift.campaignCreator.campaign.name,
     creator: { name: creator.name, instagram: creator.profiles[0]?.handle ?? null, email: creator.email },
     shipTo: {
@@ -159,7 +160,7 @@ export async function sendGiftToErp(giftId: string, scope: BrandScope, userId: s
   if (reply.status === 200 && reply.body?.ok && typeof url === "string" && /^https?:\/\//.test(url)) {
     await db.$transaction(async (tx) => {
       await tx.giftOrder.update({ where: { id: gift.id }, data: { erpSentAt: now, erpUrl: url, erpError: null } });
-      await logActivity(tx, { userId, kind: "note", campaignCreatorId: gift.campaignCreatorId, body: `Sent the gift to the ERP as ${order.reference} (${brandName(order.brand)}).` });
+      await logActivity(tx, { userId, kind: "note", campaignCreatorId: gift.campaignCreatorId, body: `Sent the gift to the ERP as ${order.reference} (${brandName(gift.campaignCreator.campaign.brandId)}).` });
     });
     return { ok: true, url, alreadySent: false };
   }

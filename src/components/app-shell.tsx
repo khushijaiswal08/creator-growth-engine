@@ -20,6 +20,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useDismiss } from "@/components/use-dismiss";
+import { BRANDS } from "@/lib/brands";
 import type { RachnaCounts } from "@/lib/rachna";
 import { SIDEBAR_COOKIE } from "@/lib/sidebar";
 
@@ -34,7 +35,7 @@ type ShellUser = {
   /** The brand on the account, when there is one. */
   brandName: string | null;
   brandShort: string | null;
-  /** The brand someone with both brands is looking at. */
+  /** The brand someone who may see every brand is looking at. */
   viewBrand: string | null;
 };
 
@@ -151,7 +152,7 @@ function SidebarHead({ onToggle }: { onToggle: () => void }) {
         <Mark />
         <span className={cn("min-w-0", ui.label)}>
           <span className="block text-[15px] leading-tight font-extrabold tracking-[-0.01em] text-foreground">Creator Setu</span>
-          <span className="block truncate text-[11.5px] font-semibold text-muted-foreground">Ridhi · Cotton Print Club</span>
+          <span className="block truncate text-[11.5px] font-semibold text-muted-foreground">{BRANDS.map((brand) => brand.short).join(" · ")}</span>
         </span>
       </Link>
       <button type="button" onClick={onToggle} title={label} aria-label={label} className={cn(ICON_BUTTON, "size-8 rounded-lg bg-surface shadow-[0_1px_2px_rgba(15,23,42,0.08)]", push)}>

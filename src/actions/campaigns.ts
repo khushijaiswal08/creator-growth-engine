@@ -62,7 +62,7 @@ export async function createCampaign(_prev: FormState, formData: FormData): Prom
     return { error: `You work on ${brandName(user.brandId ?? "")}, so you can only create campaigns for that brand.` };
   }
 
-  // Names are unique across both brands, so this check is deliberately not limited to one.
+  // Names are unique across all brands, so this check is deliberately not limited to one.
   const existing = await db.campaign.findFirst({
     where: { name: { equals: parsed.data.name, mode: "insensitive" } },
     select: { id: true },

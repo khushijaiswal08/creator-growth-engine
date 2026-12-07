@@ -6,7 +6,7 @@ import { auth } from "@/auth";
 import { isBrandId } from "@/lib/brands";
 import { db } from "@/lib/db";
 
-/** Remembers which brand someone who may see both has chosen to look at. A preference, not a permission. */
+/** Remembers which brand someone who may see every brand has chosen to look at. A preference, not a permission. */
 export const BRAND_VIEW_COOKIE = "brand-view";
 
 export type SessionUser = {
@@ -14,9 +14,9 @@ export type SessionUser = {
   name: string;
   email: string;
   role: Role;
-  /** The brand on the account; null means both. This is what the person is allowed to see and change. */
+  /** The brand on the account; null means all. This is what the person is allowed to see and change. */
   brandId: string | null;
-  /** The brand the lists are narrowed to right now; null means both. See src/lib/brand-scope.ts. */
+  /** The brand the lists are narrowed to right now; null means all. See src/lib/brand-scope.ts. */
   viewBrand: string | null;
   /** Profile photo as a data URL, when the person has set one. */
   avatarUrl: string | null;
@@ -35,10 +35,10 @@ const loadSessionUser = cache(async () => {
   });
   if (!user) redirect("/logout");
 
-  // Admins run the whole portal, so they always have both brands whatever is stored.
+  // Admins run the whole portal, so they always have every brand whatever is stored.
   const brandId = user.role === "admin" ? null : user.brandId;
   const picked = (await cookies()).get(BRAND_VIEW_COOKIE)?.value ?? "";
-  // The sidebar choice only narrows the view of someone who may see both; it can never widen anyone's.
+  // The sidebar choice only narrows the view of someone who may see every brand; it can never widen anyone's.
   const viewBrand = brandId ?? (isBrandId(picked) ? picked : null);
 
   return { ...user, brandId, viewBrand };

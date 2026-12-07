@@ -71,8 +71,8 @@ export type InviteBackRow = {
  * Proven creators: a Star or a Good bet on the same grade the Ranking shows.
  * With a campaign chosen, everything is judged inside that campaign's brand
  * only (their work for it, and whether they are busy with it), so a creator
- * who only ever worked with the other brand is never "invited back", and the
- * other brand's figures never reach this one's records. Blocks and the
+ * who only ever worked with another brand is never "invited back", and other
+ * brands' figures never reach this one's records. Blocks and the
  * repeat-gift date count every brand, as the gift rules do.
  */
 export async function inviteBackList(viewer: BrandScope, campaign: { id: string; brandId: string } | null, now = new Date()): Promise<InviteBackRow[]> {

@@ -182,7 +182,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
     <>
       <PageHeader
         title="Content"
-        meta={`${brandsLabel(view.brandId, "Both brands")} · ${files} ${files === 1 ? "file" : "files"}, ${countOf(["received"])} to review · ${total} ${total === 1 ? "post" : "posts"}${chosen ? ` in ${chosen.name}` : ""}`}
+        meta={`${brandsLabel(view.brandId, "All brands")} · ${files} ${files === 1 ? "file" : "files"}, ${countOf(["received"])} to review · ${total} ${total === 1 ? "post" : "posts"}${chosen ? ` in ${chosen.name}` : ""}`}
       />
 
       {suggestions.length > 0 ? <PostSuggestions suggestions={suggestions} /> : null}

@@ -317,7 +317,7 @@ export default async function InfluencerPage({
                 </button>
               </form>
             ) : (
-              <p className="px-3 py-2 text-xs text-muted-foreground">Also works with the other brand, so only an admin can archive.</p>
+              <p className="px-3 py-2 text-xs text-muted-foreground">Also works with another brand, so only an admin can archive.</p>
             )}
           </ActionMenu>
         </div>
@@ -341,7 +341,7 @@ export default async function InfluencerPage({
                     <h2>Journey</h2>
                     <p className="mt-2 text-muted-foreground">
                       {elsewhere > 0 && scope.brandId === null
-                        ? "Not in a campaign of the brand you are looking at. Choose the other brand at the top to see their work with this creator."
+                        ? "Not in a campaign of the brand you are looking at. Choose their brand at the top to see their work with this creator."
                         : "Not in any campaign yet."}
                     </p>
                     {openCampaigns.length > 0 ? <AddToCampaignForm influencerId={influencer.id} campaigns={openCampaigns} /> : null}

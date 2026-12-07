@@ -149,6 +149,7 @@ export function ConnectionsUpload({ brands }: { brands: Brand[] }) {
                   {result.replaced > 0 ? ` ${count(result.replaced, "row", "rows")} from earlier uploads for the same days were replaced, so nothing counts twice.` : ""}
                   {result.merged > 0 ? ` ${count(result.merged, "row was", "rows were")} listed twice and added together.` : ""}
                   {result.skipped > 0 ? ` ${count(result.skipped, "row", "rows")} left out (no date, creator or product, or a figure that is not a number).` : ""}
+                  {result.otherBrandRows > 0 ? ` ${count(result.otherBrandRows, "row", "rows")} of ${result.otherBrandName}'s campaigns left out: upload the same file under ${result.otherBrandName} for those.` : ""}
                 </p>
               </>
             ) : (
@@ -159,6 +160,7 @@ export function ConnectionsUpload({ brands }: { brands: Brand[] }) {
                 <p className="mt-1 text-xs text-foreground">
                   {result.alreadyHad > 0 ? `${count(result.alreadyHad, "link was", "links were")} already saved. ` : ""}
                   {result.skipped > 0 ? `${count(result.skipped, "row", "rows")} left out (no creator, or not a web link). ` : ""}
+                  {result.otherBrandRows > 0 ? `${count(result.otherBrandRows, "row", "rows")} of ${result.otherBrandName}'s campaigns left out: upload the same file under ${result.otherBrandName} for those. ` : ""}
                 </p>
               </>
             )}

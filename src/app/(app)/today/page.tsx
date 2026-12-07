@@ -150,7 +150,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   const ccPosted = sumOf(ccByStatus.filter((row) => row.status === "content_received" || row.status === "content_posted" || row.status === "completed"));
   const total = queues.reduce((sum, queue) => sum + queue.count, 0);
   const target = targets.get(view.brandId ?? DEFAULT_BRAND) ?? { daily: 0, weekly: 0 };
-  // The gift target is per brand team, so "Both" adds the brands' targets together.
+  // The gift target is per brand team, so "All" adds the brands' targets together.
   const giftTarget = [...targets.values()].reduce((sum, row) => sum + row.weeklyGifts, 0);
   // This person's own week, the way the sidebar and the weekly email count it.
   const sent = mine.weekMessages;

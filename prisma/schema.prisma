@@ -856,6 +856,8 @@ model GiftOrder {
   mcfStatus         String?
   mcfError          String?         @db.Text
   mcfCheckedAt      DateTime?
+  // Automatic Amazon orders (src/lib/mcf-auto.ts): how many ticks Amazon could not be reached for this gift; after 3 the gift waits for a person.
+  mcfAutoTries      Int             @default(0)
   mcfPackageNumber  Int?
   // The parcel status Amazon last reported, so a problem is raised only when it changes.
   mcfPackageStatus  String?

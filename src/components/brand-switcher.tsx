@@ -19,12 +19,12 @@ function useChooseBrand() {
 }
 
 /**
- * Top-bar control for someone who may see both brands: one segment per
- * brand plus "Both". Narrows every list; it is a preference, not a permission.
+ * Top-bar control for someone who may see every brand: one segment per
+ * brand plus "All". Narrows every list; it is a preference, not a permission.
  */
 export function BrandSegments({ current }: { current: string | null }) {
   const { choose, pending } = useChooseBrand();
-  const options = [{ id: "", label: "Both" }, ...BRANDS.map((brand) => ({ id: brand.id, label: brand.short }))];
+  const options = [{ id: "", label: "All" }, ...BRANDS.map((brand) => ({ id: brand.id, label: brand.short }))];
   return (
     <div role="group" aria-label="Brand shown" className={cn("inline-flex gap-0.5 rounded-xl bg-surface-2 p-1", pending && "opacity-60")}>
       {options.map((option) => {
@@ -62,7 +62,7 @@ export function BrandSwitcher({ current }: { current: string | null }) {
         disabled={pending}
         className="h-9 w-full rounded-md border border-input bg-surface px-2 text-sm font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
       >
-        <option value="">Both brands</option>
+        <option value="">All brands</option>
         {BRANDS.map((brand) => (
           <option key={brand.id} value={brand.id}>
             {brand.name}

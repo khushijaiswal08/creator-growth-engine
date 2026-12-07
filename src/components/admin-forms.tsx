@@ -149,11 +149,11 @@ export function RemoveSuppressionForm({ id, label }: { id: string; label: string
   );
 }
 
-/** Which brand a person works on. Admins always have both, whatever is picked here. */
+/** Which brand a person works on. Admins always have every brand, whatever is picked here. */
 function BrandChoice({ id, defaultValue, className }: { id?: string; defaultValue: string; className?: string }) {
   return (
     <NativeSelect id={id} name="brandId" defaultValue={defaultValue} className={className}>
-      <option value="">Both brands</option>
+      <option value="">All brands</option>
       {BRANDS.map((brand) => (
         <option key={brand.id} value={brand.id}>
           {brand.name} only
@@ -200,7 +200,7 @@ export function CreateUserForm() {
         </div>
       </div>
       <p className="text-muted-foreground">
-        Someone who works on one brand sees and changes only that brand&apos;s campaigns, creators and gift orders. Admins always see both.
+        Someone who works on one brand sees and changes only that brand&apos;s campaigns, creators and gift orders. Admins always see every brand.
       </p>
       <FormError state={state} />
       <TemporaryPassword state={state} />
@@ -248,8 +248,8 @@ export function UserRow({
           </label>
           <label className="grid gap-1 text-xs font-medium text-muted-foreground">
             Works on
-            {/* The key resets the select when a save turns the stored value back (an admin always has both). */}
-            <BrandChoice key={user.brandId ?? "both"} defaultValue={user.brandId ?? ""} className="h-8 w-52 text-foreground" />
+            {/* The key resets the select when a save turns the stored value back (an admin always has every brand). */}
+            <BrandChoice key={user.brandId ?? "all"} defaultValue={user.brandId ?? ""} className="h-8 w-52 text-foreground" />
           </label>
           <SubmitButton size="sm" variant="outline" pending={edit.pending} pendingLabel="Saving...">
             Save

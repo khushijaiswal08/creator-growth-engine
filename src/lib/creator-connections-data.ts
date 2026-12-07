@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { BRANDS, cornerOf } from "@/lib/brands";
+import { BRANDS } from "@/lib/brands";
 import { connectionsTotals, type ConnectionsTotals, type SuggestedMatch, suggestMatches } from "@/lib/creator-connections";
 import { type ContentKind, linkHost } from "@/lib/creator-connections-file";
 import { decidedNames } from "@/lib/creator-connections-import";
@@ -37,11 +37,30 @@ export function plainRow(row: RawRow): ConnectionsRow {
   return { ...row, salesUsd: num(row.salesUsd), commissionUsd: num(row.commissionUsd) };
 }
 
-/** The latest months (typed in or from a file) for these brands, newest first, for the Amazon sales page. */
+/**
+ * Which of these (brand, creator) pairs are inside the brand: the creator is in
+ * one of its campaigns (the scope rule of brand-scope.ts). Keyed "brandId|influencerId".
+ */
+async function creatorsInBrand(pairs: { brandId: string; influencerId: string | null }[]): Promise<Set<string>> {
+  const wanted = pairs.filter((pair): pair is { brandId: string; influencerId: string } => pair.influencerId !== null);
+  if (wanted.length === 0) return new Set();
+  const links = await db.campaignCreator.findMany({
+    where: { influencerId: { in: [...new Set(wanted.map((pair) => pair.influencerId))] }, campaign: { brandId: { in: [...new Set(wanted.map((pair) => pair.brandId))] } } },
+    select: { influencerId: true, campaign: { select: { brandId: true } } },
+  });
+  return new Set(links.map((link) => `${link.campaign.brandId}|${link.influencerId}`));
+}
+
+/**
+ * The latest months (typed in or from a file) for these brands, newest first, for the Amazon sales page.
+ * 7 Dec 2026: a month linked to a creator who is in none of the month's brand's campaigns shows as not
+ * matched, so a brand's page never names another brand's creator.
+ */
 export async function recentConnectionsRows(brandIds: string[], take = 40): Promise<ConnectionsRow[]> {
   if (brandIds.length === 0) return [];
   const rows = await db.creatorConnectionsMonth.findMany({ where: { brandId: { in: brandIds } }, orderBy: [{ month: "desc" }, { amazonCreatorName: "asc" }], take, select: CONNECTIONS_ROW_SELECT });
-  return rows.map(plainRow);
+  const inside = await creatorsInBrand(rows);
+  return rows.map((row) => plainRow(row.influencerId && !inside.has(`${row.brandId}|${row.influencerId}`) ? { ...row, influencerId: null, influencer: null } : row));
 }
 
 /**
@@ -139,7 +158,10 @@ function contentRow(row: RawContent, influencer: { id: string; name: string } | 
   return { id: row.id, brandId: row.brandId, campaignName: row.campaignName, amazonCreatorName: row.amazonCreatorName, url: row.url, firstSeenAt: row.firstSeenAt, kind, host: linkHost(row.url), influencer };
 }
 
-/** The latest content links from the uploaded files for these brands, newest first, and how many there are in all. */
+/**
+ * The latest content links from the uploaded files for these brands, newest first, and how many there are in all.
+ * 7 Dec 2026: the creator is named only when they are in one of the link's brand's campaigns.
+ */
 export async function recentContentLinks(brandIds: string[], take = 30): Promise<{ rows: ContentLinkRow[]; total: number }> {
   if (brandIds.length === 0) return { rows: [], total: 0 };
   const where = { brandId: { in: brandIds } };
@@ -153,7 +175,11 @@ export async function recentContentLinks(brandIds: string[], take = 30): Promise
     db.creatorConnectionsContent.count({ where }),
   ]);
   const decided = new Map(await Promise.all([...new Set(rows.map((row) => row.brandId))].map(async (brandId) => [brandId, await decidedNames(db, brandId)] as const)));
-  const linkedId = (row: { brandId: string; creatorKey: string }) => decided.get(row.brandId)?.get(row.creatorKey) ?? null;
+  const inside = await creatorsInBrand(rows.map((row) => ({ brandId: row.brandId, influencerId: decided.get(row.brandId)?.get(row.creatorKey) ?? null })));
+  const linkedId = (row: { brandId: string; creatorKey: string }) => {
+    const id = decided.get(row.brandId)?.get(row.creatorKey) ?? null;
+    return id && inside.has(`${row.brandId}|${id}`) ? id : null;
+  };
   const ids = [...new Set(rows.map(linkedId).filter((id): id is string => id !== null))];
   const names = new Map((await db.influencer.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((row) => [row.id, row]));
   return {
@@ -167,7 +193,7 @@ export async function recentContentLinks(brandIds: string[], take = 30): Promise
 
 /**
  * One creator's content links from the uploaded files, inside the brands the
- * scope covers (brandId null: both), newest first.
+ * scope covers (brandId null: all), newest first.
  */
 export async function contentLinksOf(influencerId: string, brandId: string | null, take = 20): Promise<{ rows: ContentLinkRow[]; total: number }> {
   const brands = brandId ? [brandId] : BRANDS.map((brand) => brand.id as string);
@@ -187,7 +213,7 @@ export async function contentLinksOf(influencerId: string, brandId: string | nul
   return { rows: rows.map((row) => contentRow(row, influencer)), total };
 }
 
-export type ConnectionsCampaignRow = { brandId: string; campaignName: string; corner: string | null; firstDay: Date | null; lastDay: Date | null; creators: number; clicks: number; orders: number; salesUsd: number; commissionUsd: number };
+export type ConnectionsCampaignRow = { brandId: string; campaignName: string; firstDay: Date | null; lastDay: Date | null; creators: number; clicks: number; orders: number; salesUsd: number; commissionUsd: number };
 
 /** Every Creator Connections campaign in the uploads, brand by brand, with its totals over all the days uploaded. Best-selling first. */
 export async function connectionsCampaigns(brandIds: string[]): Promise<ConnectionsCampaignRow[]> {
@@ -203,7 +229,6 @@ export async function connectionsCampaigns(brandIds: string[]): Promise<Connecti
     .map((row) => ({
       brandId: row.brandId,
       campaignName: row.campaignName,
-      corner: cornerOf(row.brandId, row.campaignName),
       firstDay: row._min.day,
       lastDay: row._max.day,
       creators: people.get(`${row.brandId}|${row.campaignName}`) ?? 0,

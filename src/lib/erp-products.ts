@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { importErpProducts, type ErpProduct, type ProductImportReport } from "@/lib/products";
 
 /**
- * The product list from the company ERP (24 Nov 2026). Umesh's ERP keeps both brands' Amazon
+ * The product list from the company ERP (24 Nov 2026). Umesh's ERP keeps every seller account's Amazon
  * listings in the company Supabase and serves them, read only, at one web address as JSON. Setu
  * reads it about once an hour (and when an admin presses "Sync now"), so new Amazon listings, stock
  * and live/not-live changes arrive without anyone uploading a file. The rules for what changes

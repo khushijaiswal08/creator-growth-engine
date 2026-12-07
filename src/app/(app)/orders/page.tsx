@@ -124,7 +124,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     <>
       <PageHeader
         title="Gifts"
-        meta={`${brandsLabel(view.brandId, "Both brands")} · ${openCount} open · ${countOf.get("needs_approval") ?? 0} to approve`}
+        meta={`${brandsLabel(view.brandId, "All brands")} · ${openCount} open · ${countOf.get("needs_approval") ?? 0} to approve`}
       >
         <GiftCreatorButton campaigns={giftCampaigns.map((campaign) => ({ id: campaign.id, name: campaign.name, brand: brandShortName(campaign.brandId) }))} />
         <Button asChild variant="outline">

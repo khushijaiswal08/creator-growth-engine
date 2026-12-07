@@ -185,7 +185,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
   // "Email to my manager": the headline figures in a plain message the mail app opens.
   const subject = `Creator Setu: ${period.label}${chosen ? `, ${chosen.name}` : ""}`;
   const body = [
-    `${brandsLabel(view.brandId, "Both brands")} · ${period.label},${formatDay(period.from)} to ${formatDay(new Date(period.to.getTime() - 1))}`,
+    `${brandsLabel(view.brandId, "All brands")} · ${period.label},${formatDay(period.from)} to ${formatDay(new Date(period.to.getTime() - 1))}`,
     "",
     `Messages sent: ${figures.messages} (${before.messages} the period before)`,
     `Replies: ${figures.replies}${replyRateNow !== null ? `, reply rate ${replyRateNow}%` : ""}`,
@@ -225,7 +225,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     <>
       <PageHeader
         title="Reports"
-        meta={`${brandsLabel(view.brandId, "Both brands")}${chosen ? ` · ${chosen.name}` : ""} · ${period.label} · ${formatShortDay(period.from)} to ${formatDay(new Date(period.to.getTime() - 1))}`}
+        meta={`${brandsLabel(view.brandId, "All brands")}${chosen ? ` · ${chosen.name}` : ""} · ${period.label} · ${formatShortDay(period.from)} to ${formatDay(new Date(period.to.getTime() - 1))}`}
       >
         <Button asChild variant="outline">
           <a href={href({}).replace("/reports/performance?", "/reports/performance/export?")}>
@@ -508,7 +508,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
 type AmazonFigures = Awaited<ReturnType<typeof attributionTotals>>;
 
 /** What one brand's creator links brought in on Amazon, from its Attribution uploads, against the previous period. */
-/** A creator's Amazon orders, one line per brand when both are in view (never added together). */
+/** A creator's Amazon orders, one line per brand when more than one is in view (never added together). */
 function CreatorOrders({ orders, named }: { orders: { brand: string; orders: number }[]; named: boolean }) {
   if (orders.length === 0) return <span className="text-muted-foreground">–</span>;
   if (!named) return <>{orders[0].orders}</>;

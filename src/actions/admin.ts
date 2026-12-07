@@ -156,12 +156,12 @@ export async function removeSuppression(_prev: FormState, formData: FormData): P
 export type UserFormState = { error?: string; message?: string; temporaryPassword?: string } | null;
 
 /**
- * The brand chosen for a user on the form: one brand, or null for both.
- * An admin runs the whole portal, so an admin always has both.
+ * The brand chosen for a user on the form: one brand, or null for all of them.
+ * An admin runs the whole portal, so an admin always has every brand.
  */
 function chosenBrand(formData: FormData, role: string): { brandId: string | null } | { error: string } {
   const raw = field(formData, "brandId");
-  if (raw !== "" && !isBrandId(raw)) return { error: "Choose a brand, or both brands." };
+  if (raw !== "" && !isBrandId(raw)) return { error: "Choose a brand, or all brands." };
   return { brandId: role === "admin" || raw === "" ? null : raw };
 }
 
