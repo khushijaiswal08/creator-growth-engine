@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
+import { COOKIE_PATH } from "@/lib/base-path";
 import { isBrandId } from "@/lib/brands";
 import { BRAND_VIEW_COOKIE, requireUser } from "@/lib/session";
 
@@ -19,9 +20,9 @@ export async function setBrandView(brandId: string): Promise<void> {
 
   const store = await cookies();
   if (isBrandId(brandId)) {
-    store.set(BRAND_VIEW_COOKIE, brandId, { httpOnly: true, sameSite: "lax", path: "/", secure, maxAge: 365 * 24 * 60 * 60 });
+    store.set(BRAND_VIEW_COOKIE, brandId, { httpOnly: true, sameSite: "lax", path: COOKIE_PATH, secure, maxAge: 365 * 24 * 60 * 60 });
   } else {
-    store.delete(BRAND_VIEW_COOKIE);
+    store.delete({ name: BRAND_VIEW_COOKIE, path: COOKIE_PATH });
   }
   revalidatePath("/", "layout");
 }

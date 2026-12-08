@@ -1,5 +1,6 @@
 "use client";
 
+import { withBase } from "@/lib/base-path";
 import { ZoomIn } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { lookupZip, submitSelection } from "@/actions/selection";
@@ -636,7 +637,7 @@ export function SelectionForm({
         />
         <span>
           I agree to these details being used to send me this product. See our{" "}
-          <a className="link" href="/privacy" target="_blank">
+          <a className="link" href={withBase("/privacy")} target="_blank">
             privacy page
           </a>
           .

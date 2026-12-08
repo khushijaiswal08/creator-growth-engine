@@ -1,5 +1,6 @@
 "use client";
 
+import { withBase } from "@/lib/base-path";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { AutoSubmitSelect } from "@/components/auto-submit-select";
@@ -58,7 +59,7 @@ export function SortSelects({
   }
 
   return (
-    <form method="get" action={path} onSubmit={send} className="col-span-2 grid gap-2 md:flex md:items-end">
+    <form method="get" action={withBase(path)} onSubmit={send} className="col-span-2 grid gap-2 md:flex md:items-end">
       {Object.entries(keep).map(([name, value]) => (value && name !== "page" ? <input key={name} type="hidden" name={name} value={value} /> : null))}
       <label className="grid gap-1 text-xs text-muted-foreground">
         Sort by

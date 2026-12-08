@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { appBaseUrl } from "@/lib/app-url";
+import { withBase } from "@/lib/base-path";
 import { stateMatches } from "@/lib/meta-connection-crypto";
 import { MetaGraphError } from "@/lib/meta-graph";
 import { CONNECTION_COOKIE, connectionFromUserToken, cookieOptions, exchangeCode, missingMetaLoginSettings, sealedConnection, STATE_COOKIE } from "@/lib/meta-connection";
@@ -20,7 +21,7 @@ export async function GET(request: Request) {
   const base = await appBaseUrl();
   const back = (result: string) => {
     const response = NextResponse.redirect(`${base}/admin?meta=${result}#instagram`);
-    response.cookies.set(STATE_COOKIE, "", cookieOptions(0, "/api/meta"));
+    response.cookies.set(STATE_COOKIE, "", cookieOptions(0, withBase("/api/meta")));
     response.headers.set("Cache-Control", "no-store");
     return response;
   };

@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -101,7 +102,7 @@ export default async function ReviewPage({
         }
       >
         <Button asChild variant="outline">
-          <a href={`/campaigns/${campaign.id}/review/export${query ? `?${query}` : ""}`}>Export CSV</a>
+          <a href={withBase(`/campaigns/${campaign.id}/review/export${query ? `?${query}` : ""}`)}>Export CSV</a>
         </Button>
       </PageHeader>
 

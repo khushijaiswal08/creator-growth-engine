@@ -3,6 +3,7 @@
 import { AuthError } from "next-auth";
 import { cookies } from "next/headers";
 import { signIn } from "@/auth";
+import { COOKIE_PATH, withBase } from "@/lib/base-path";
 import { field, type FormState } from "@/lib/form";
 import { RACHNA_INTRO_COOKIE } from "@/lib/rachna";
 import { signInErrorMessage, wasRefused } from "@/lib/sign-in-errors";
@@ -13,13 +14,14 @@ export async function login(_prev: FormState, formData: FormData): Promise<FormS
     signIn("credentials", {
       email: field(formData, "email"),
       password: typeof password === "string" ? password : "",
-      // Auth.js only follows same-origin redirects.
-      redirectTo: field(formData, "callbackUrl") || "/today",
+      // Auth.js only follows same-origin redirects. It turns a path into an address on this host without the
+      // droplet's /setu prefix, so the prefix is added here (full addresses are left as they are).
+      redirectTo: withBase(field(formData, "callbackUrl") || "/today"),
     });
 
   // Rachna introduces herself on the first page after a sign-in. Auth.js redirects by throwing,
   // so the cookie is left before the attempt; a failed attempt leaves a harmless cookie behind.
-  (await cookies()).set(RACHNA_INTRO_COOKIE, "1", { path: "/", maxAge: 600, sameSite: "lax" });
+  (await cookies()).set(RACHNA_INTRO_COOKIE, "1", { path: COOKIE_PATH, maxAge: 600, sameSite: "lax" });
   try {
     try {
       await attempt();

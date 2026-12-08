@@ -1,3 +1,5 @@
+import { withBase } from "@/lib/base-path";
+import { withPrefix } from "@/lib/app-url";
 import { cn } from "cn";
 import { Download, Mail } from "lucide-react";
 import type { Metadata } from "next";
@@ -198,7 +200,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
         : `Amazon from creator links${amazon.length > 1 ? ` (${row.brand.name})` : ""}: ${(row.gap ?? "").toLowerCase()}`,
     ),
     "",
-    `Full report: ${process.env.APP_URL ?? ""}${href({})}`,
+    `Full report: ${withPrefix(process.env.APP_URL?.trim() ?? "")}${href({})}`,
   ].join("\n");
   const mailto = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 
@@ -228,7 +230,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
         meta={`${brandsLabel(view.brandId, "All brands")}${chosen ? ` · ${chosen.name}` : ""} · ${period.label} · ${formatShortDay(period.from)} to ${formatDay(new Date(period.to.getTime() - 1))}`}
       >
         <Button asChild variant="outline">
-          <a href={href({}).replace("/reports/performance?", "/reports/performance/export?")}>
+          <a href={withBase(href({}).replace("/reports/performance?", "/reports/performance/export?"))}>
             <Download strokeWidth={2.4} />
             Export CSV
           </a>

@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Avatar } from "@/components/avatar";
@@ -70,7 +71,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
     <>
       <PageHeader title="Search" meta={q ? `${total === 0 ? "Nothing" : total} found for "${q}"` : "Creators, campaigns and gift orders."} />
 
-      <form action="/search" method="get" role="search" className="mb-8 flex max-w-xl gap-2">
+      <form action={withBase("/search")} method="get" role="search" className="mb-8 flex max-w-xl gap-2">
         <Input type="search" name="q" defaultValue={q} placeholder="Name, handle, email, campaign, SKU, tracking number" autoFocus aria-label="Search" />
         <Button type="submit" variant="action">
           Search

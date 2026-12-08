@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { addressFrom } from "@/lib/client-ip";
 import { db } from "@/lib/db";
 
 /** 5 failed sign-ins per email + IP in 15 minutes, then that pair is locked until the window passes. */
@@ -7,10 +8,9 @@ export const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 
 const PURGE_AFTER_MS = 24 * 60 * 60 * 1000;
 
-/** The caller's address as the platform reports it (Netlify and Vercel both set x-forwarded-for). */
+/** The caller's address as the platform reports it (Netlify, or the droplet's nginx): see client-ip.ts. */
 export function clientIp(request: Request | undefined): string {
-  const forwarded = request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || request?.headers.get("x-real-ip")?.trim() || "unknown";
+  return addressFrom(request?.headers, { netlifyHeader: false });
 }
 
 /** One-way key for an email + IP pair, so neither is stored in readable form. */

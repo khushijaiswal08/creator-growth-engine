@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { addressFrom } from "@/lib/client-ip";
 import { db } from "@/lib/db";
 
 /**
@@ -31,11 +32,9 @@ export const RATE_LIMITS = {
 
 const PURGE_AFTER_MS = 24 * 60 * 60 * 1000;
 
-/** The caller's address as the platform reports it: Netlify's own client-address header first, then x-forwarded-for (which Netlify and Vercel both set). */
+/** The caller's address as the platform reports it (Netlify, or the droplet's nginx): see client-ip.ts. */
 export function callerIp(headers: Headers): string {
-  const netlify = headers.get("x-nf-client-connection-ip")?.trim();
-  const forwarded = headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return netlify || forwarded || headers.get("x-real-ip")?.trim() || "unknown";
+  return addressFrom(headers, { netlifyHeader: true });
 }
 
 function rateLimitKey(rule: RateLimitRule, subject: string): string {

@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import { cn } from "cn";
 import { Download } from "lucide-react";
 import type { Metadata } from "next";
@@ -125,7 +126,7 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
         {/* One file per brand: the two seller accounts never share a file. */}
         {brands.map((brand) => (
           <Button key={brand.id} asChild variant="outline">
-            <a href={exportHref(brand.id)}>
+            <a href={withBase(exportHref(brand.id))}>
               <Download strokeWidth={2.4} />
               {named ? `Export ${brand.short} CSV` : "Export CSV"}
             </a>

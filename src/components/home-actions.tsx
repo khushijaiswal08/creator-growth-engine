@@ -1,5 +1,6 @@
 "use client";
 
+import { withBase } from "@/lib/base-path";
 import { MessageCircle, Search } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
@@ -27,7 +28,7 @@ export function CheckProfileButton() {
             <DialogTitle>Check a profile</DialogTitle>
             <DialogDescription>Paste an Instagram, TikTok or YouTube link. If the creator is already in the portal you land on their page; otherwise you can add them.</DialogDescription>
           </DialogHeader>
-          <form method="get" action="/influencers/new" className="grid gap-3">
+          <form method="get" action={withBase("/influencers/new")} className="grid gap-3">
             <div className="grid gap-1.5">
               <Label htmlFor="check-url">Profile link</Label>
               <Input id="check-url" name="url" type="url" inputMode="url" placeholder="https://www.instagram.com/handle" required autoFocus />

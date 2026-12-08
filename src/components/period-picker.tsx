@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,7 +34,7 @@ export function PeriodPicker({
         </Link>
       ))}
       <span className="mx-1 text-xs text-muted-foreground">or</span>
-      <form method="get" action={path} className="flex flex-wrap items-center gap-2">
+      <form method="get" action={withBase(path)} className="flex flex-wrap items-center gap-2">
         <input type="hidden" name="period" value="custom" />
         {Object.entries(keep).map(([name, value]) => (value ? <input key={name} type="hidden" name={name} value={value} /> : null))}
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">

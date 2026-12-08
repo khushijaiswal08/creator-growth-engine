@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { auth } from "@/auth";
+import { COOKIE_PATH } from "@/lib/base-path";
 import { DEFAULT_GRAPH_VERSION, graphUrl, metaGraphGet, MetaGraphError, redactSecrets } from "@/lib/meta-graph";
 import {
   CONNECTION_TTL_SECONDS,
@@ -49,7 +50,8 @@ export function secureCookies(): boolean {
   );
 }
 
-export function cookieOptions(maxAge: number, path = "/") {
+/** Scoped to the portal's address prefix (COOKIE_PATH: "/setu" on the droplet, "/" on Netlify) unless a narrower path is given. */
+export function cookieOptions(maxAge: number, path = COOKIE_PATH) {
   return { httpOnly: true, secure: secureCookies(), sameSite: "lax" as const, path, maxAge };
 }
 

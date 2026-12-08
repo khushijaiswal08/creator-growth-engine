@@ -1,0 +1,8 @@
+# These files run on a Linux server: they must keep Unix line endings (LF), never Windows ones.
+*.sh       text eol=lf
+*.mjs      text eol=lf
+*.conf     text eol=lf
+*.location text eol=lf
+*.yml      text eol=lf
+*.md       text eol=lf
+.env.example text eol=lf

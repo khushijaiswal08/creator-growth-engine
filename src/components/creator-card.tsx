@@ -1,5 +1,6 @@
 "use client";
 
+import { withBase } from "@/lib/base-path";
 import { cn } from "cn";
 import { AtSign, Check, Clapperboard, Clock, DollarSign, ExternalLink, Eye, Gift, Heart, IdCard, MessageCircle, MousePointerClick, Sparkles, Star, TriangleAlert, X } from "lucide-react";
 import Link from "next/link";
@@ -35,7 +36,7 @@ export function CreatorName({ id, name, className }: { id: string; name: string;
   return (
     <>
       <a
-        href={`/influencers/${id}`}
+        href={withBase(`/influencers/${id}`)}
         className={cn(className, "group/name inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1 align-bottom")}
         title="Open the creator card"
         onClick={(event) => {

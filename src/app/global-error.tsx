@@ -1,5 +1,7 @@
 "use client";
 
+import { withBase } from "@/lib/base-path";
+
 /**
  * The last resort: the whole app failed, including the layout, so the page
  * styles and fonts are not there. It brings its own html and body and plain
@@ -14,7 +16,7 @@ export default function GlobalError({ error }: { error: Error & { digest?: strin
           <p style={{ margin: "0 0 20px", fontSize: 15, lineHeight: 1.5, color: "#64748b" }}>
             Something went wrong on our side. Reload the page in a moment. If it keeps happening, tell your portal admin and quote the reference below.
           </p>
-          <a href="/today" style={{ display: "inline-block", padding: "10px 20px", borderRadius: 12, background: "#b24a6b", color: "#ffffff", fontWeight: 700, fontSize: 15, textDecoration: "none" }}>
+          <a href={withBase("/today")} style={{ display: "inline-block", padding: "10px 20px", borderRadius: 12, background: "#b24a6b", color: "#ffffff", fontWeight: 700, fontSize: 15, textDecoration: "none" }}>
             Reload the portal
           </a>
           {error.digest ? <p style={{ margin: "16px 0 0", fontSize: 12, fontWeight: 600, color: "#64748b" }}>Reference: {error.digest}</p> : null}

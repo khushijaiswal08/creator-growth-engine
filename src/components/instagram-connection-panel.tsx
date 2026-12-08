@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import { DisconnectInstagramButton } from "@/components/instagram-connection";
 import { Panel } from "@/components/panel";
 import { formatDateTime } from "@/lib/format";
@@ -58,7 +59,7 @@ export async function InstagramConnectionPanel({ result }: { result: string | nu
           <div className="flex flex-wrap items-center gap-3">
             {missing.length === 0 ? (
               // A plain link, not <Link>: the browser must leave for Facebook, and nothing may prefetch it.
-              <a href="/api/meta/connect" className="inline-flex h-[42px] items-center justify-center rounded-xl bg-[#1877F2] px-[18px] text-sm font-bold text-white transition-all hover:-translate-y-px hover:bg-[#166FE5]">
+              <a href={withBase("/api/meta/connect")} className="inline-flex h-[42px] items-center justify-center rounded-xl bg-[#1877F2] px-[18px] text-sm font-bold text-white transition-all hover:-translate-y-px hover:bg-[#166FE5]">
                 {login ? "Connect again with Facebook" : "Connect Instagram with Facebook"}
               </a>
             ) : (

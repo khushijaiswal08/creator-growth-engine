@@ -1,5 +1,6 @@
 "use client";
 
+import { withBase } from "@/lib/base-path";
 import { useState, useTransition } from "react";
 import { recordCalibrationVerdict } from "@/actions/calibration";
 import { Button } from "@/components/ui/button";
@@ -50,7 +51,7 @@ export function CalibrationCards({ cards }: { cards: CalibrationCard[] }) {
             </div>
             <div className="grid min-w-0 gap-2">
               <div className="flex flex-wrap items-baseline gap-x-3">
-                <a href={`/influencers/${card.influencerId}`} className="font-heading text-lg font-medium">
+                <a href={withBase(`/influencers/${card.influencerId}`)} className="font-heading text-lg font-medium">
                   {card.name}
                 </a>
                 {card.profileUrl && card.handle ? (

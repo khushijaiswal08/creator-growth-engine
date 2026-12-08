@@ -13,7 +13,7 @@
     "db:migrate:dev": "prisma migrate dev",
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",
-    "test": "tsx --test tests/guards.test.ts tests/analytics.test.ts tests/creator-connections-file.test.ts tests/campaign-messages.test.ts tests/template-wording.test.ts tests/marketplace-filters.test.ts tests/meta-connection.test.ts",
+    "test": "tsx --test tests/guards.test.ts tests/analytics.test.ts tests/creator-connections-file.test.ts tests/campaign-messages.test.ts tests/template-wording.test.ts tests/marketplace-filters.test.ts tests/meta-connection.test.ts tests/base-path.test.ts",
     "db:backup": "tsx --env-file=.env scripts/backup.ts",
     "test:isolation": "tsx --test tests/brand-isolation.test.ts"
   },

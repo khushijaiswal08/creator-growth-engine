@@ -1,5 +1,6 @@
 "use client";
 
+import { withBase } from "@/lib/base-path";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { confirmSuggestedPost, dismissSuggestedPost } from "@/actions/post-finder";
@@ -52,7 +53,7 @@ export function PostSuggestions({ suggestions }: { suggestions: PostSuggestion[]
           <li key={item.id} className="grid gap-2 rounded-xl border p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
             <div className="min-w-0">
               <p className="font-semibold">
-                <a className="hover:text-primary-text" href={`/influencers/${item.creatorId}`}>
+                <a className="hover:text-primary-text" href={withBase(`/influencers/${item.creatorId}`)}>
                   {item.creatorName}
                 </a>{" "}
                 <span className="text-sm font-medium text-muted-foreground">

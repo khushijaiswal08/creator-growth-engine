@@ -1,0 +1,30 @@
+    # SETU (begin) — added by /opt/setu/install-front-door.sh; master copy: Creator-Setu/droplet/front-door-setu.location
+    # The path is NOT removed: Creator Setu is built to live under /setu, so it must see /setu/... as sent.
+    # Addresses are looked up per request (the variable), so a stopped Setu gives a 502 for /setu only and can never
+    # stop the front door for the other projects.
+    location ~ ^/setu(/|$) {
+        set $setu http://setu:3000;
+        proxy_pass $setu;
+        # A proxy_set_header here replaces ALL the ones set for the whole server, so the four from the server block are
+        # repeated (one proxy hop: the visitor's address comes from here, never from the browser), plus two more:
+        #   X-Forwarded-Host  sign-in and Server Actions compare the page's address with it.
+        #   X-Nf-Client-Connection-Ip  is Netlify's visitor-address header. Setu's rate limits read it first, so a
+        #   visitor must never be able to send their own: it is always cleared here.
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Nf-Client-Connection-Ip "";
+        # Amazon, Meta, Dropbox and the AI scoring are asked while the page waits (usually seconds; up to 2 minutes).
+        # The long daily job does not come through here: setu-ticks calls the container directly.
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+        # Pages are sent in parts (the grey "loading" outline first, then the figures). Without this nginx would hold
+        # each page back until the very end, so the loading outline would never show.
+        proxy_buffering off;
+        # CSV and Excel imports are sent through Server Actions, which accept up to 4 MB (next.config.ts), plus form
+        # overhead. Creators' photo and video files do NOT come through here: they go straight to file storage.
+        client_max_body_size 10m;
+    }
+    # SETU (end)

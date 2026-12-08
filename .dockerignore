@@ -1,0 +1,29 @@
+# Never send secrets, people's data or local build output into the image build.
+.env
+.env.*
+**/.env
+**/.env.*
+data/
+backups/
+.content-store/
+node_modules/
+.next/
+out/
+build/
+coverage/
+.git/
+.github/
+.claude/
+.vscode/
+CLAUDE.md
+CLAUDE.local.md
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+# Not needed to build or run the app: tests, the Droplet server files, Netlify's own files.
+tests/
+droplet/
+netlify/
+netlify.toml
+Dockerfile
+.dockerignore

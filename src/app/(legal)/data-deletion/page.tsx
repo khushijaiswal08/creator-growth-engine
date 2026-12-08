@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import type { Metadata } from "next";
 import { BRAND_NAMES, COMPANY_NAME, LEGAL_UPDATED, legalContact } from "@/lib/legal";
 
@@ -46,7 +47,7 @@ export default function DataDeletionPage() {
         </li>
       </ul>
       <p>
-        See our <a className="link" href="/privacy">privacy page</a> for what we hold and who it is shared with.
+        See our <a className="link" href={withBase("/privacy")}>privacy page</a> for what we hold and who it is shared with.
       </p>
     </>
   );

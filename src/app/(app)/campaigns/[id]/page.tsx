@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import type { CreatorStatus, Platform, Prisma, TemplatePurpose } from "@prisma/client";
 import { cn } from "cn";
 import { Check, ChevronRight, GripVertical, Plus, Search } from "lucide-react";
@@ -156,7 +157,7 @@ export default async function CampaignPage({ params, searchParams }: { params: P
             </Link>
           </Button>
           <ActionMenu>
-            <a href={`/campaigns/${campaign.id}/export`} className={MENU_ITEM_CLASS}>
+            <a href={withBase(`/campaigns/${campaign.id}/export`)} className={MENU_ITEM_CLASS}>
               Export CSV
             </a>
             <Link href={`/campaigns/${campaign.id}/review`} className={MENU_ITEM_CLASS}>

@@ -1,0 +1,70 @@
+# Creator Setu on the shared Droplet: the app (container "setu") and its small scheduler (container "setu-ticks").
+# Reached only through the shared front door at https://erp.ridhiblockprint.info/setu ("edge" network). No "ports:" line.
+# Lives at /opt/setu/docker-compose.yml next to .env, setu-ticks.mjs, deploy-setu.sh and .last_good.
+# Do not run "docker compose up" by hand without IMAGE_TAG: there is no "latest" image. Use deploy-setu.sh (README.md).
+name: setu
+
+services:
+  web:
+    image: ghcr.io/ravikumar7357/creator-setu:${IMAGE_TAG:-latest}
+    container_name: setu
+    restart: unless-stopped
+    env_file: .env
+    networks: [default, edge]
+    # THE MEMORY TRIAL. The Droplet has 2 GB in total, shared with R-one, the ERP pages, Flowmerce and RidhiHR360.
+    # Setu is one Node server (no build cache, no dev tools): on Netlify each request ran on its own, so nobody has
+    # measured it as one process. 640 MB is a cautious first cap: a Next.js server like this one usually sits at
+    # 150-300 MB, and a big CSV/Excel import can add 100-200 MB for a moment. memswap_limit is the same number, so it can
+    # never use the Droplet's swap: if it needs more it is stopped on its own (and restarted), and the other apps are
+    # not touched. NODE_OPTIONS keeps Node's own memory under the cap, so it cleans up before the cap is reached.
+    # If, after a day of normal use, OOMKilled=true or the peak is above about 550 MB, see README.md, "The memory trial".
+    mem_limit: 640m
+    memswap_limit: 640m
+    environment:
+      NODE_OPTIONS: --max-old-space-size=448
+    stop_grace_period: 30s
+    healthcheck:
+      # The image has no curl or wget, so Node asks. /setu/health because the app is built to live under /setu.
+      # It answers 200 only when the app AND the database (Supabase) answer.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/setu/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 8s
+      retries: 5
+      start_period: 60s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # THE SCHEDULER: rings Setu's /api/cron addresses at the same UTC times Netlify used (setu-ticks.mjs has the table).
+  # Same image as the app (nothing extra to download); the script is read from /opt/setu/setu-ticks.mjs.
+  # It does NOTHING unless SCHEDULER=on in .env. Only ONE scheduler may ever be on: Netlify's or this one, never both
+  # (a second one sends the Monday email twice and runs the daily jobs twice). README.md, "Switch day".
+  ticks:
+    image: ghcr.io/ravikumar7357/creator-setu:${IMAGE_TAG:-latest}
+    container_name: setu-ticks
+    restart: unless-stopped
+    networks: [default]
+    command: ["node", "/opt/ticks/setu-ticks.mjs"]
+    volumes:
+      - ./setu-ticks.mjs:/opt/ticks/setu-ticks.mjs:ro
+    # Only the two settings the scheduler needs, not the whole .env (no database or Amazon keys in this container).
+    # Docker Compose reads them from /opt/setu/.env (the file next to this one) when it starts the containers.
+    environment:
+      SCHEDULER: ${SCHEDULER:-off}
+      CRON_SECRET: ${CRON_SECRET:-}
+      TZ: UTC
+      SETU_URL: http://setu:3000/setu
+      NODE_OPTIONS: --max-old-space-size=48
+    mem_limit: 96m
+    memswap_limit: 96m
+    # The image's health check asks the app on this container's own port; this container runs no app.
+    healthcheck:
+      disable: true
+    depends_on: [web]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+networks:
+  edge:
+    external: true

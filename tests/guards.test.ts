@@ -3853,10 +3853,10 @@ test("Sign out is a plain request to /logout that deletes the session cookie, ne
   // On the live site (2026-11-12) the Server Action sign-out left people signed in and crashed the page
   // ("An unexpected response was received from the server"), so nobody could switch accounts.
   const shell = readFileSync("src/components/app-shell.tsx", "utf8");
-  assert.match(shell, /<form action="\/logout" method="post">/, "the account menu posts to /logout");
+  assert.match(shell, /<form action=(?:"\/logout"|\{withBase\("\/logout"\)\}) method="post">/, "the account menu posts to /logout (with the /setu prefix on the droplet)");
   assert.doesNotMatch(shell, /action=\{logout\}/, "no Server Action sign-out in the menu");
   const password = readFileSync("src/app/account/password/page.tsx", "utf8");
-  assert.match(password, /<form action="\/logout" method="post">/, "the choose-a-password page can sign out too");
+  assert.match(password, /<form action=(?:"\/logout"|\{withBase\("\/logout"\)\}) method="post">/, "the choose-a-password page can sign out too");
   const route = readFileSync("src/app/logout/route.ts", "utf8");
   assert.match(route, /export async function POST/, "/logout takes the form post");
   assert.match(route, /export async function GET/, "and keeps the GET used by requireUser");

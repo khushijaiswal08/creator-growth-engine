@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import { Download } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -38,7 +39,7 @@ export default async function OutreachReportPage({ searchParams }: { searchParam
     <>
       <PageHeader title="Outreach report" meta={`Last ${OUTREACH_WEEKS} weeks, by person`}>
         <Button asChild variant="outline">
-          <a href={`/reports/outreach/export${chosen ? `?campaign=${chosen.id}` : ""}`}>
+          <a href={withBase(`/reports/outreach/export${chosen ? `?campaign=${chosen.id}` : ""}`)}>
             <Download strokeWidth={2.4} />
             Export CSV
           </a>

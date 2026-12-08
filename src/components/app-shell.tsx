@@ -1,5 +1,6 @@
 "use client";
 
+import { COOKIE_PATH, withBase } from "@/lib/base-path";
 import { cn } from "cn";
 import { KeyRound, LogOut, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Search, Upload, UserPen, X } from "lucide-react";
 import Link from "next/link";
@@ -104,7 +105,7 @@ export function AppShell({
     const showingFull = preference === "expanded" || (preference === null && wideNow);
     const next: SidebarPreference = showingFull ? "collapsed" : "expanded";
     setPreference(next);
-    document.cookie = `${SIDEBAR_COOKIE}=${next}; path=/; max-age=31536000; samesite=lax`;
+    document.cookie = `${SIDEBAR_COOKIE}=${next}; path=${COOKIE_PATH}; max-age=31536000; samesite=lax`;
   }
 
   const width = ASIDE_WIDTH[preference ?? "auto"];
@@ -210,7 +211,7 @@ function TopBar({
         <Mark />
       </Link>
 
-      <form action="/search" method="get" role="search" className="relative hidden min-w-0 flex-[0_1_440px] md:block">
+      <form action={withBase("/search")} method="get" role="search" className="relative hidden min-w-0 flex-[0_1_440px] md:block">
         <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3.5 size-[18px] -translate-y-1/2 text-muted-foreground" strokeWidth={2} />
         <input
           ref={search}
@@ -335,7 +336,7 @@ function ProfileItems({ user, onEdit, onNavigate }: { user: ShellUser; onEdit: (
       <ThemeSwitch />
       <div className="my-1 border-t" />
       {/* A plain form post to /logout, not a Server Action: see src/app/logout/route.ts. */}
-      <form action="/logout" method="post">
+      <form action={withBase("/logout")} method="post">
         <button type="submit" role="menuitem" className={MENU_ITEM}>
           <LogOut className="size-4 text-muted-foreground" strokeWidth={1.75} />
           Sign out

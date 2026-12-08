@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { appBaseUrl } from "@/lib/app-url";
+import { withBase } from "@/lib/base-path";
 import { cookieOptions, loginDialogUrl, missingMetaLoginSettings, newOAuthState, STATE_COOKIE, STATE_TTL_SECONDS } from "@/lib/meta-connection";
 import { requireUser } from "@/lib/session";
 
@@ -18,7 +19,7 @@ export async function GET() {
   }
   const state = newOAuthState();
   const response = NextResponse.redirect(loginDialogUrl(`${base}/api/meta/callback`, state));
-  response.cookies.set(STATE_COOKIE, state, cookieOptions(STATE_TTL_SECONDS, "/api/meta"));
+  response.cookies.set(STATE_COOKIE, state, cookieOptions(STATE_TTL_SECONDS, withBase("/api/meta")));
   response.headers.set("Cache-Control", "no-store");
   return response;
 }

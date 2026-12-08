@@ -1,7 +1,8 @@
 generator client {
   provider      = "prisma-client-js"
-  // "native" for the machine that builds; rhel-openssl-3.0.x for Netlify's function servers (Amazon Linux 2023).
-  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+  // "native" for the machine that builds; rhel-openssl-3.0.x for Netlify's function servers (Amazon Linux 2023);
+  // debian-openssl-3.0.x for the Docker image on the company droplet (Debian bookworm/trixie slim).
+  binaryTargets = ["native", "rhel-openssl-3.0.x", "debian-openssl-3.0.x"]
 }
 
 datasource db {

@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { stat } from "node:fs/promises";
 import path from "node:path";
@@ -138,7 +139,7 @@ function signGrant(grant: LocalGrant): string {
 
 function localUrl(grant: LocalGrant): string {
   const query = new URLSearchParams({ m: grant.method, exp: String(grant.exp), size: String(grant.size), type: grant.type, dl: grant.download, sig: signGrant(grant) });
-  return `/api/content-store/${grant.key.split("/").map(encodeURIComponent).join("/")}?${query}`;
+  return withBase(`/api/content-store/${grant.key.split("/").map(encodeURIComponent).join("/")}?${query}`);
 }
 
 /** Reads and checks a signed local address. Null when the signature is wrong or it has expired. */

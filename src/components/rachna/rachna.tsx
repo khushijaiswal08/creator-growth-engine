@@ -1,5 +1,6 @@
 "use client";
 
+import { COOKIE_PATH, withBase } from "@/lib/base-path";
 import type { CreatorStatus } from "@prisma/client";
 import { cn } from "cn";
 import { Check, Heart, Sparkles, X } from "lucide-react";
@@ -326,7 +327,7 @@ export function RachnaProvider({ userId, tipsOn, counts, intro, children }: { us
   // The first page after signing in: she says hello. The cookie goes, so a reload stays quiet.
   useEffect(() => {
     if (!intro) return;
-    document.cookie = `${RACHNA_INTRO_COOKIE}=; path=/; max-age=0`;
+    document.cookie = `${RACHNA_INTRO_COOKIE}=; path=${COOKIE_PATH}; max-age=0`;
     say({ ...INTRO, anchor: null, kind: "intro" });
     // Once, on mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -451,7 +452,7 @@ export function RachnaPortrait({ pose, size = 80, lively, className }: { pose: R
     <span aria-hidden className={cn("relative block shrink-0", lively && "rachna-float", className)} style={{ width: size, height: size }}>
       <span
         className={cn("rachna-ring block h-full w-full rounded-full bg-surface bg-no-repeat transition-transform", pose === "point" && "-scale-x-100", pose === "sleep" && "-rotate-6 opacity-80 saturate-[.7]", pose === "cheer" && "motion-safe:animate-bounce")}
-        style={{ backgroundImage: "url(/rachna/rachna.webp)", backgroundSize: "150% auto", backgroundPosition: "50% 0" }}
+        style={{ backgroundImage: `url(${withBase("/rachna/rachna.webp")})`, backgroundSize: "150% auto", backgroundPosition: "50% 0" }}
       />
       {pose === "think" ? <span className={cn(BADGE, small ? "size-4 text-[10px]" : "size-6 text-[13px]", "bg-surface text-foreground")}>?</span> : null}
       {pose === "worried" ? <span className={cn(BADGE, small ? "size-4 text-[10px]" : "size-6 text-[13px]", "border-[#f3d9a4] bg-warning-soft dark:border-[#5c4417] text-warning-text")}>!</span> : null}

@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import { Download, UserPlus, Users, X } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -86,7 +87,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
     <>
       <PageHeader title="Creator ranking" meta={`Showing ${rows.length.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} creators · sorted by ${SORTS[sort]}, ${reversed ? words.reversedShort : words.normalShort} · ${periodWords}`}>
         <Button asChild variant="outline">
-          <a href={exportHref}>
+          <a href={withBase(exportHref)}>
             <Download strokeWidth={2.4} />
             Export CSV
           </a>

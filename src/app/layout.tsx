@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import type { Metadata } from "next";
 import { Figtree } from "next/font/google";
 import { RegisterServiceWorker } from "@/components/register-sw";
@@ -16,7 +17,7 @@ export const metadata: Metadata = {
   title: { default: "Creator Setu", template: "%s | Creator Setu" },
   description: "Internal portal for finding, contacting and tracking creators.",
   robots: { index: false, follow: false },
-  manifest: "/manifest.webmanifest",
+  manifest: withBase("/manifest.webmanifest"),
   appleWebApp: { capable: true, title: "Creator Setu", statusBarStyle: "default" },
 };
 

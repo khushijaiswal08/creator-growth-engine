@@ -1,5 +1,6 @@
 "use client";
 
+import { withBase } from "@/lib/base-path";
 import { cn } from "cn";
 import { Filter, X } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -223,7 +224,7 @@ export function RankingFilter({
           aria-label="Filters"
           aria-modal={open && !wide ? true : undefined}
           method="get"
-          action={path}
+          action={withBase(path)}
           // Focusable, so a click on blank space inside keeps the focus in the panel and Escape still closes it.
           tabIndex={-1}
           onSubmit={apply}

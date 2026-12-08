@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { requireUserForPasswordChange } from "@/lib/session";
@@ -25,7 +26,7 @@ export default async function PasswordPage() {
             </Link>
           )}
           {/* Lets someone on a temporary password switch to another account. A plain form post: see src/app/logout/route.ts. */}
-          <form action="/logout" method="post">
+          <form action={withBase("/logout")} method="post">
             <button type="submit" className="link">
               Sign out
             </button>

@@ -1,3 +1,4 @@
+import { withBase } from "@/lib/base-path";
 import type { GiftOrderStatus } from "@prisma/client";
 import { ClipboardPaste, Download } from "lucide-react";
 import type { Metadata } from "next";
@@ -135,7 +136,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         </Button>
         {toOrder.map(({ brand, count }) => (
           <Button asChild variant="action" key={brand.id}>
-            <a href={`/orders/export?brand=${brand.id}`}>
+            <a href={withBase(`/orders/export?brand=${brand.id}`)}>
               <Download strokeWidth={2.4} />
               Amazon file, {brand.short} ({count})
             </a>
