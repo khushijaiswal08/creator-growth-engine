@@ -49,6 +49,9 @@ It takes about a minute, and the link is just for you.`,
     purpose: "reminder",
     body: `We hope your {brand} piece arrived safely and you're enjoying it. We'd love to see it in your space whenever you have a moment to share. If you post, please tag us and mention that it was gifted.
 
+When your photos and videos are ready, you can send us the originals here:
+{upload_link}
+
 Let us know if you need anything from us.`,
   },
   {
