@@ -70,5 +70,5 @@ export async function setCampaignArchived(campaignId: string, archived: boolean,
       body: archived ? `Archived campaign "${campaign.name}" (was ${campaign.status}). Its creators and their history are kept.` : `Restored campaign "${campaign.name}" from the archive as Paused.`,
     });
   });
-  return { ok: true, message: archived ? `Archived "${campaign.name}". Find it under Archived on the Campaigns page.` : `Restored "${campaign.name}" as Paused.` };
+  return { ok: true, message: archived ? `Archived "${campaign.name}". Find it in the Bin on the Campaigns page.` : `Restored "${campaign.name}" as Paused.` };
 }

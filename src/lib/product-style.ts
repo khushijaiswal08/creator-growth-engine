@@ -142,7 +142,7 @@ export function styleHeading(kind: string, style: string): string {
 }
 
 /** "Tissue Box Cover" -> "Tissue Box Covers"; kinds already plural ("Coasters") stay as they are. */
-function pluralKind(kind: string): string {
+export function pluralKind(kind: string): string {
   if (/s$/i.test(kind)) return kind;
   if (/(?:ch|sh|x)$/i.test(kind)) return `${kind}es`;
   return `${kind}s`;

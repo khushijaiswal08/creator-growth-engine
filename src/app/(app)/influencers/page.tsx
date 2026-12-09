@@ -1,8 +1,9 @@
-import { Plus, Search, Trophy, Upload, UserPlus, X } from "lucide-react";
+import { Plus, Search, Trash2, Trophy, Upload, UserPlus, X } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Avatar } from "@/components/avatar";
+import { BinButton } from "@/components/bin-button";
 import { CreatorName } from "@/components/creator-card";
 import { EmptyRow, PageHeader, Panel } from "@/components/panel";
 import { ProfileLinks } from "@/components/profile-links";
@@ -30,6 +31,7 @@ import {
 import { formatCents } from "@/lib/format";
 import { withQuery } from "@/lib/query-string";
 import { type RawRankingParams, sortOrderWords } from "@/lib/ranking";
+import { db } from "@/lib/db";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Creators" };
@@ -48,7 +50,11 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
   const view = viewed(await requireUser());
   const choice = creatorsParams(await searchParams);
   const { q, archived: showArchived, page, sort, reversed } = choice;
-  const { rows: influencers, figures, matched, total, context } = await loadCreatorsList(view, choice);
+  const [{ rows: influencers, figures, matched, total, context }, binCount] = await Promise.all([
+    loadCreatorsList(view, choice),
+    // How many creators are in the Bin (archived), for the Bin button.
+    db.influencer.count({ where: { AND: [view.influencers, { archived: true }] } }),
+  ]);
 
   const none = <span className="text-faint">–</span>;
   const whole = (value: number | null | undefined) => (value === null || value === undefined ? none : value.toLocaleString("en-US"));
@@ -69,14 +75,28 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
   const chips = creatorsChips(choice, context);
   const clearAll = firstPageHref(creatorsCleared(choice));
   const empty = creatorsEmptyKind(choice);
-  const kind = showArchived ? "archived" : "active";
+  const kind = showArchived ? "in the Bin" : "active";
   const count = (value: number) => value.toLocaleString("en-US");
   const sortWords = sort === "name" && !reversed ? "" : ` · sorted by ${CREATOR_SORTS[sort]}, ${reversed ? words.reversedShort : words.normalShort}`;
   const meta = (narrowed ? `Showing ${count(matched)} of ${count(total)} ${kind}` : `${count(matched)} ${kind}`) + sortWords;
 
   return (
     <>
-      <PageHeader title="Creators" meta={meta}>
+      <PageHeader title={showArchived ? "Bin: creators" : "Creators"} meta={meta}>
+        {showArchived ? (
+          <Button asChild variant="outline">
+            <Link id="creators-bin" href={firstPageHref({ ...choice, archived: false })}>
+              Back to creators
+            </Link>
+          </Button>
+        ) : binCount > 0 ? (
+          <Button asChild variant="outline">
+            <Link id="creators-bin" href={firstPageHref({ ...choice, archived: true })}>
+              <Trash2 strokeWidth={2.4} />
+              Bin ({count(binCount)})
+            </Link>
+          </Button>
+        ) : null}
         <Button asChild variant="outline">
           <Link href="/import">
             <Upload strokeWidth={2.4} />
@@ -120,7 +140,7 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
           </button>
         </form>
         <RankingFilter
-          key={JSON.stringify(query)}
+          key={`filter:${JSON.stringify(query)}`}
           groups={creatorsPanel(choice, context)}
           active={creatorsActiveCount(choice)}
           keep={{ sort: query.sort, dir: query.dir, q: query.q }}
@@ -129,7 +149,7 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
           clearLabel="Clear filters"
         />
         <SortSelects
-          key={JSON.stringify(query)}
+          key={`sort:${JSON.stringify(query)}`}
           path={PATH}
           keep={Object.fromEntries(Object.entries(query).filter(([name]) => name !== "sort" && name !== "dir"))}
           sort={sort}
@@ -175,11 +195,14 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
               <TableHead className="text-right">Sales</TableHead>
               {/* Only on wide screens, so the table fits a laptop without hiding columns off the edge (30 Nov 2026). */}
               <TableHead className="max-2xl:hidden">Email</TableHead>
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">Bin</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {influencers.length === 0 ? (
-              <EmptyRow colSpan={11}>
+              <EmptyRow colSpan={12}>
                 {empty === "filters" ? (
                   <>
                     No creators match these filters.{" "}
@@ -223,6 +246,9 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
                     <TableCell className="text-right tabular-nums">{whole(figure?.orders)}</TableCell>
                     <TableCell className="text-right font-semibold tabular-nums">{money(figure?.salesUsd)}</TableCell>
                     <TableCell className="text-muted-foreground max-2xl:hidden">{influencer.email}</TableCell>
+                    <TableCell className="text-right">
+                      <BinButton kind="creator" id={influencer.id} name={influencer.name} binned={showArchived} />
+                    </TableCell>
                   </TableRow>
                 );
               })

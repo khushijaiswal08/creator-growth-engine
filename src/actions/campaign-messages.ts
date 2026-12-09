@@ -4,7 +4,8 @@ import { TemplatePurpose } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { logActivity } from "@/lib/activity";
 import { allowed } from "@/lib/brand-scope";
-import { featuredOutcome, MAX_FEATURED, OUTCOME_WORDS, parseProductLine, resolveShortLink, type AsinMatch } from "@/lib/campaign-messages";
+import { MAX_FEATURED } from "@/lib/campaign-messages";
+import { MAX_PASTED_LINES, pastedLines, resolvePastedProducts, type ProductLineReport } from "@/lib/featured-products";
 import { db, isUniqueViolation } from "@/lib/db";
 import { field, type FormState } from "@/lib/form";
 import { requireUser } from "@/lib/session";
@@ -24,12 +25,10 @@ async function campaignInScope(campaignId: string) {
 }
 
 const NOT_YOURS = "This campaign is not in your brand.";
-/** Most lines read from one paste, so a huge paste cannot keep the server busy. */
-const MAX_LINES = 60;
 
 /* ------------------------------------------------------------------ products */
 
-export type ProductLineReport = { line: string; text: string; tone: "ok" | "warn" | "bad" };
+export type { ProductLineReport };
 export type AddProductsState = (FormState & { lines?: ProductLineReport[] }) | null;
 
 /** Adds the products behind pasted Amazon links or ASINs, and says what happened to each line. */
@@ -38,45 +37,10 @@ export async function addFeaturedProducts(_prev: AddProductsState, formData: For
   if (!scoped) return { error: NOT_YOURS };
   const { user, campaign } = scoped;
 
-  const lines = field(formData, "links").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const lines = pastedLines(field(formData, "links"));
   if (lines.length === 0) return { error: "Paste at least one Amazon link or ASIN." };
-  if (lines.length > MAX_LINES) return { error: `Paste at most ${MAX_LINES} lines at a time.` };
-
-  // Short links are followed one hop at a time, only through Amazon's own addresses (resolveShortLink).
-  const parsed = await Promise.all(
-    lines.map(async (line) => {
-      const result = parseProductLine(line);
-      if (result.kind === "asin") return { line, asin: result.asin };
-      if (result.kind === "short") return { line, asin: await resolveShortLink(result.url), short: true };
-      return { line, asin: null };
-    }),
-  );
-  const asins = [...new Set(parsed.map((item) => item.asin).filter((asin): asin is string => Boolean(asin)))];
-  // Every brand is searched so "belongs to another brand" can be said; only the brand id and flags are read.
-  const found = asins.length
-    ? await db.product.findMany({ where: { asin: { in: asins } }, select: { id: true, asin: true, brandId: true, archived: true, giftable: true, stock: true } })
-    : [];
-  const byAsin = new Map<string, AsinMatch[]>();
-  for (const product of found) {
-    if (!product.asin) continue;
-    byAsin.set(product.asin, [...(byAsin.get(product.asin) ?? []), product]);
-  }
-
-  const next = [...campaign.featuredProductIds];
-  const report: ProductLineReport[] = [];
-  for (const item of parsed) {
-    if (!item.asin) {
-      report.push({ line: item.line, tone: "bad", text: "short" in item ? "Could not open this short link. Paste the full Amazon link instead." : "Not an Amazon product link or ASIN." });
-      continue;
-    }
-    const outcome = featuredOutcome(byAsin.get(item.asin) ?? [], campaign.brandId, next);
-    if (outcome.add) {
-      next.push(outcome.id);
-      report.push({ line: item.line, tone: outcome.note === "added" ? "ok" : "warn", text: OUTCOME_WORDS[outcome.note] });
-    } else {
-      report.push({ line: item.line, tone: outcome.reason === "already" ? "warn" : "bad", text: OUTCOME_WORDS[outcome.reason] });
-    }
-  }
+  if (lines.length > MAX_PASTED_LINES) return { error: `Paste at most ${MAX_PASTED_LINES} lines at a time.` };
+  const { next, report } = await resolvePastedProducts(lines, campaign.brandId, campaign.featuredProductIds);
 
   const added = next.length - campaign.featuredProductIds.length;
   if (added > 0) {

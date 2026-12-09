@@ -8,6 +8,7 @@ import { autoSendApprovedGifts } from "@/lib/mcf-auto";
 import { syncAmazonOrders } from "@/lib/mcf-flow";
 import { erpProductsDue, syncErpProducts } from "@/lib/erp-products";
 import { findCreatorPosts } from "@/lib/post-finder";
+import { refreshWebsiteCollections } from "@/lib/website-collections";
 
 export const dynamic = "force-dynamic";
 
@@ -50,5 +51,8 @@ export async function GET(request: Request) {
   // The post finder: a few shipped creators' public posts per tick (each creator once a day), with what time is left.
   const postsBudgetMs = Math.min(2_500, 8_000 - (Date.now() - started));
   const posts = postsBudgetMs > 800 ? await findCreatorPosts(now, postsBudgetMs).catch(() => null) : null;
-  return Response.json({ ok: true, ...jobs, amazon, autoSend, dropbox, posts });
+  // The Ridhi website's menu collections for the selection link: a few per run, each about once a day.
+  const websiteBudgetMs = Math.min(2_500, 8_000 - (Date.now() - started));
+  const website = websiteBudgetMs > 1_200 ? await refreshWebsiteCollections(now, websiteBudgetMs).catch(() => null) : null;
+  return Response.json({ ok: true, ...jobs, amazon, autoSend, dropbox, posts, website });
 }

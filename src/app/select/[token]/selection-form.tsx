@@ -14,7 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { usePreservedForm } from "@/components/use-preserved-form";
 import { describeProduct } from "@/lib/product-list";
-import { sortStyles, styleHeading } from "@/lib/product-style";
+import { CLASSIC, pluralKind, sortStyles, styleHeading } from "@/lib/product-style";
 import { US_STATES } from "@/lib/us-states";
 
 export type SelectableProduct = {
@@ -30,7 +30,16 @@ export type SelectableProduct = {
   style: string;
   /** Every photo of the listing, main one first. */
   photos: string[];
+  /** The categories (SelectionCategory keys) it is offered under; Ridhi products can be in several. */
+  categories: string[];
 };
+
+/** One entry of the first list: a kind ("Tablecloth"), or for Ridhi a website menu item under its room. */
+export type SelectionCategory = { key: string; label: string; group: string | null };
+
+/** A type within the chosen category: the kind's type ("Ruffle"), or kind and type when the category mixes kinds. */
+type TypeOption = { key: string; style: string; label: string; heading: string; imageUrl: string | null; photos: string[]; prints: number };
+const typeKey = (product: Pick<SelectableProduct, "title" | "style">) => `${product.title}|${product.style}`;
 
 /**
  * Covers a photo: tapping the photo opens it full screen (27 Nov 2026: creators tapped the photo and nothing
@@ -73,14 +82,15 @@ export function SelectionForm({
   products,
 }: {
   token: string;
-  categories: string[];
+  categories: SelectionCategory[];
   products: SelectableProduct[];
 }) {
   const { state, onSubmit, pending } = usePreservedForm(submitSelection);
 
-  const [title, setTitle] = useState(
-    categories.length === 1 ? categories[0] : "",
+  const [category, setCategory] = useState(
+    categories.length === 1 ? categories[0].key : "",
   );
+  const categoryLabel = categories.find((option) => option.key === category)?.label ?? "";
   const [pickedStyle, setPickedStyle] = useState<string | null>(null);
   const [pickedColor, setPickedColor] = useState<string | null>(null);
   const [pickedSize, setPickedSize] = useState<string | null>(null);
@@ -118,27 +128,39 @@ export function SelectionForm({
     "united states of america",
   ].includes(country.trim().toLowerCase());
 
-  const ofTitle = useMemo(
-    () => products.filter((product) => product.title === title),
-    [products, title],
+  const ofCategory = useMemo(
+    () => products.filter((product) => product.categories.includes(category)),
+    [products, category],
   );
 
-  // The product's types in the website menu's order (5 Dec 2026); each shows the photo of its best-stocked print.
-  const styles = useMemo(() => {
-    const found = new Map<string, { imageUrl: string | null; photos: string[]; prints: Set<string> }>();
-    for (const product of ofTitle) {
-      const entry = found.get(product.style) ?? { imageUrl: null, photos: [], prints: new Set<string>() };
+  // The category's types (5 Dec 2026: in the website menu's order); each shows the photo of its best-stocked print.
+  // A category with one kind splits by type ("Ruffle", "Boho"); one that mixes kinds (Christmas Collection) by kind
+  // and type ("Christmas Stockings", "Ruffle Tissue Box Covers").
+  const styles = useMemo((): TypeOption[] => {
+    const kinds = new Set(ofCategory.map((product) => product.title));
+    const found = new Map<string, { kind: string; style: string; imageUrl: string | null; photos: string[]; prints: Set<string> }>();
+    for (const product of ofCategory) {
+      const key = typeKey(product);
+      const entry = found.get(key) ?? { kind: product.title, style: product.style, imageUrl: null, photos: [], prints: new Set<string>() };
       if (!entry.imageUrl && product.imageUrl) Object.assign(entry, { imageUrl: product.imageUrl, photos: product.photos });
       entry.prints.add(product.color ?? "");
-      found.set(product.style, entry);
+      found.set(key, entry);
     }
+    const options = [...found].map(([key, entry]) => {
+      const heading = entry.kind === "Other" ? "Other Gifts" : entry.style === CLASSIC ? pluralKind(entry.kind) : styleHeading(entry.kind, entry.style);
+      return { key, style: entry.style, label: kinds.size === 1 ? entry.style : heading, heading, imageUrl: entry.imageUrl, photos: entry.photos, prints: entry.prints.size };
+    });
+    // One kind: the website menu's order for its types (sortStyles ranks by the type's name). Several: the most prints first.
+    if (kinds.size !== 1) return sortStyles("", options);
+    const byStyle = new Map(options.map((option) => [option.style, option]));
     return sortStyles(
-      title,
-      [...found].map(([key, entry]) => ({ key, imageUrl: entry.imageUrl, photos: entry.photos, prints: entry.prints.size })),
-    );
-  }, [ofTitle, title]);
+      [...kinds][0],
+      options.map((option) => ({ key: option.style, prints: option.prints })),
+    ).map(({ key }) => byStyle.get(key)!);
+  }, [ofCategory]);
   const style = styles.length === 1 ? styles[0].key : pickedStyle;
-  const ofStyle = useMemo(() => (style === null ? [] : ofTitle.filter((product) => product.style === style)), [ofTitle, style]);
+  const ofStyle = useMemo(() => (style === null ? [] : ofCategory.filter((product) => typeKey(product) === style)), [ofCategory, style]);
+  const typeHeading = styles.find((option) => option.key === style)?.heading ?? categoryLabel;
 
   // Prints arrive best-stocked first; each shows the first photo found for it, and that listing's photos up close.
   const colors = useMemo(() => {
@@ -208,9 +230,9 @@ export function SelectionForm({
           <NativeSelect
             id="sel-title"
             required
-            value={title}
+            value={category}
             onChange={(event) => {
-              setTitle(event.target.value);
+              setCategory(event.target.value);
               setPickedStyle(null);
               setPickedColor(null);
               setPickedSize(null);
@@ -219,20 +241,32 @@ export function SelectionForm({
             }}
           >
             <option value="">Choose</option>
-            {categories.map((option) => (
-              <option key={option} value={option}>
-                {option}
-              </option>
-            ))}
+            {categoryGroups(categories).map(({ group, options }) =>
+              group ? (
+                <optgroup key={group} label={group}>
+                  {options.map((option) => (
+                    <option key={option.key} value={option.key}>
+                      {option.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : (
+                options.map((option) => (
+                  <option key={option.key} value={option.key}>
+                    {option.label}
+                  </option>
+                ))
+              ),
+            )}
           </NativeSelect>
         </div>
 
-        {title && styles.length > 1 ? (
+        {category && styles.length > 1 ? (
           <fieldset className="grid gap-2">
             <legend className="mb-1.5 text-sm font-medium">
               Type{" "}
               <span className="font-normal text-muted-foreground">
-                ({styles.length} types of {title.toLowerCase()})
+                ({styles.length} types of {categoryLabel.toLowerCase()})
               </span>
             </legend>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -255,7 +289,7 @@ export function SelectionForm({
                   <span className="flex h-full items-center gap-2.5 rounded-lg border-2 border-border bg-surface p-2 shadow-card peer-checked:border-primary peer-checked:bg-primary-soft peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
                     <ProductPhoto url={option.imageUrl} size={64} className="size-14 shrink-0 rounded-md" />
                     <span className="grid min-w-0 gap-0.5">
-                      <span className="text-sm leading-tight font-semibold">{option.key}</span>
+                      <span className="text-sm leading-tight font-semibold">{option.label}</span>
                       <span className="text-xs text-muted-foreground">
                         {option.prints} {option.prints === 1 ? "print" : "prints"}
                       </span>
@@ -267,10 +301,10 @@ export function SelectionForm({
           </fieldset>
         ) : null}
 
-        {title && style !== null && colors.length > 1 ? (
+        {category && style !== null && colors.length > 1 ? (
           <fieldset className="grid gap-2">
             <legend className="mb-1.5 text-sm font-medium">
-              {styles.length > 1 ? `${styleHeading(title, style)}: print or colour` : "Print or colour"}{" "}
+              {styles.length > 1 ? `${typeHeading}: print or colour` : "Print or colour"}{" "}
               <span className="font-normal text-muted-foreground">
                 ({colors.length} to choose from)
               </span>
@@ -313,12 +347,12 @@ export function SelectionForm({
                     {option.photos.length > 0 ? (
                       <SeePhotos
                         count={option.photos.length}
-                        label={option.key || title}
+                        label={option.key || typeHeading}
                         className="inset-x-0 top-0 aspect-square"
                         onOpen={() =>
                           setViewing({
                             photos: option.photos,
-                            title: option.key ? `${title}, ${option.key}` : title,
+                            title: option.key ? `${typeHeading}, ${option.key}` : typeHeading,
                             chooseLabel: `Choose ${option.key || "this print"}`,
                             onChoose: () => {
                               setPickedColor(option.key);
@@ -343,6 +377,36 @@ export function SelectionForm({
               ) : null}
             </div>
           </fieldset>
+        ) : null}
+
+        {/* Only one print (pillow inserts, say): there is no grid to pick from, so until a size is chosen (then "You chose"
+            shows it) the creator still sees what it looks like (8 Dec 2026: Khushi saw no photo at all). */}
+        {category && style !== null && colors.length === 1 && !chosen && colors[0].imageUrl ? (
+          <div className="grid gap-1.5">
+            <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <ZoomIn className="size-4 shrink-0" aria-hidden />
+              Tap the photo to see it up close.
+            </p>
+            <span className="relative block w-40 overflow-hidden rounded-md border bg-surface shadow-card sm:w-48">
+              <ProductPhoto url={colors[0].imageUrl} size={192} className="aspect-square w-full" />
+              {colors[0].photos.length > 0 ? (
+                <SeePhotos
+                  count={colors[0].photos.length}
+                  label={colors[0].key || typeHeading}
+                  className="inset-x-0 top-0 aspect-square"
+                  onOpen={() =>
+                    setViewing({
+                      photos: colors[0].photos,
+                      title: colors[0].key ? `${typeHeading}, ${colors[0].key}` : typeHeading,
+                    })
+                  }
+                />
+              ) : null}
+              {colors[0].key ? (
+                <span className="block px-1 py-1.5 text-center text-xs leading-tight">{colors[0].key}</span>
+              ) : null}
+            </span>
+          </div>
         ) : null}
 
         {color !== null && sizes.length > 1 ? (
@@ -664,4 +728,15 @@ export function SelectionForm({
       ) : null}
     </form>
   );
+}
+
+/** The categories under their room headings (Ridhi), in order; categories without a room stand alone. */
+function categoryGroups(categories: SelectionCategory[]): { group: string | null; options: SelectionCategory[] }[] {
+  const out: { group: string | null; options: SelectionCategory[] }[] = [];
+  for (const option of categories) {
+    const last = out.at(-1);
+    if (last && last.group === option.group && option.group !== null) last.options.push(option);
+    else out.push({ group: option.group, options: [option] });
+  }
+  return out;
 }

@@ -4908,7 +4908,7 @@ test("Background connections that stop working are shown to admins (Home and Adm
 
 test("The creator's product page: every photo of a print opens full screen with zoom, and looking never picks it", () => {
   const page = readFileSync("src/app/select/[token]/page.tsx", "utf8");
-  assert.ok(page.includes("imageUrls: true") && page.includes("photos: [...new Set([imageUrl, ...(imageUrls ?? [])]"), "the main photo first, then the listing's other photos");
+  assert.ok(page.includes("imageUrls: true") && page.includes("photos: [...new Set([product.imageUrl, ...(product.imageUrls ?? [])]"), "the main photo first, then the listing's other photos");
   assert.ok(!/stock[,:]/.test(page.slice(page.indexOf("const products: SelectableProduct[]"))), "stock numbers stay on the server");
   const form = readFileSync("src/app/select/[token]/selection-form.tsx", "utf8");
   assert.ok(form.includes("<PhotoViewer photos={viewing.photos}") && form.includes("<SeePhotos"));
@@ -4941,7 +4941,7 @@ test("The creator's product page asks for the type first (Rectangle & Square, Ro
   const form = readFileSync("src/app/select/[token]/selection-form.tsx", "utf8");
   assert.ok(form.includes('name="pick-style"') && form.includes("ofStyle.filter((product) => (product.color ?? \"\") === color)"), "prints are those of the chosen type");
   assert.ok(form.includes("const style = styles.length === 1 ? styles[0].key : pickedStyle;"), "one type only: no extra step");
-  assert.ok(readFileSync("src/app/select/[token]/page.tsx", "utf8").includes("style: productStyle(title, listingName, size),"));
+  assert.ok(readFileSync("src/app/select/[token]/page.tsx", "utf8").includes("style: productStyle(product.title, product.listingName, product.size)"));
 });
 
 /* --------------------------------------------------------------------------
@@ -5049,7 +5049,8 @@ test("Website menu groups: types follow the website's order, with headings as th
   assert.equal(styleHeading("Coasters", "Classic"), "Classic Coasters", "an already plural kind gets no second s");
   assert.equal(styleHeading("Desk Organizer", "Piping"), "Piping Desk Organizers");
   const form = readFileSync("src/app/select/[token]/selection-form.tsx", "utf8");
-  assert.ok(form.includes("return sortStyles(\n      title,") && form.includes("`${styleHeading(title, style)}: print or colour`"), "the page uses the order and the headings");
+  // 8 Dec 2026: types are keyed kind|type (a Ridhi menu item can mix kinds), so the order is taken from the type's name.
+  assert.ok(form.includes("options.map((option) => ({ key: option.style, prints: option.prints }))") && form.includes("styleHeading(entry.kind, entry.style)") && form.includes("`${typeHeading}: print or colour`"), "the page uses the order and the headings");
   // Every SKU is one size: two SKUs of one print in different sizes are both offered, none folded away.
   assert.ok(form.includes('const sizes = [...new Set(ofColor.map((product) => product.size ?? ""))]') && form.includes("This comes in {matches.length} versions."), "each size is a choice, and two SKUs of one size are both reachable");
 });
@@ -6433,4 +6434,85 @@ test("Facebook Login on the live site needs APP_URL, so the return address never
       else env[key] = value;
     }
   }
+});
+
+test("The bin on the Creators and Campaigns rows: asks first with what is linked, moves to the Bin (never deletes), restores, logs it, and stays inside the brand (9 Dec 2026)", async () => {
+  const { previewCreatorBin, setCreatorBinned, previewCampaignBin } = await import("@/lib/bin");
+  const { setCampaignArchived } = await import("@/lib/campaign-removal");
+  const { allowed } = await import("@/lib/brand-scope");
+  const { user, campaign } = await makeUserAndCampaign("bin-campaign", ["runner"]);
+  const admin = { userId: user.id, role: "admin", scope: allowed({ id: user.id, brandId: "test", viewBrand: null }) };
+  const marketer = { ...admin, role: "marketer" };
+
+  const creator = await makeCreator(campaign.id, "bin_maya", { status: "product_shipped" });
+  const product = await db.product.create({ data: { brandId: "test", sku: "BIN-1", title: "Runner", stock: 3 } });
+  const address = { shipName: "x", address1: "x", city: "x", state: "x", postalCode: "x", country: "United States" };
+  const [openGift, doneGift] = await Promise.all([
+    db.giftOrder.create({ data: { campaignCreatorId: creator.id, productId: product.id, status: "shipped", ...address } }),
+    db.giftOrder.create({ data: { campaignCreatorId: creator.id, productId: product.id, status: "delivered", ...address } }),
+  ]);
+  await db.message.create({ data: { campaignCreatorId: creator.id, userId: user.id, channel: "dm", direction: "outbound", body: "Hi" } });
+
+  // The question asked first counts what is linked, and says an open gift is not cancelled.
+  assert.deepEqual(await previewCreatorBin(creator.influencerId, marketer), { ok: true, name: "Person bin_maya", binned: false, openGifts: 1, lines: ["In 1 campaign", "2 gift orders (1 still open)", "1 message", "0 posts, 0 uploaded files"] });
+  assert.deepEqual(await previewCampaignBin(campaign.id, admin), { ok: true, name: "bin-campaign", binned: false, openGifts: 1, lines: ["1 creator", "2 gift orders (1 still open)", "1 message"] });
+  assert.deepEqual(await previewCampaignBin(campaign.id, marketer), { ok: false, error: "Only an admin can move a campaign to the Bin." }, "campaigns follow the admin-only archive rule");
+
+  // Binning a creator hides them (archived) and keeps every gift, message and campaign link; it is logged.
+  const before = await db.activity.count({ where: { influencerId: creator.influencerId } });
+  assert.deepEqual(await setCreatorBinned(creator.influencerId, true, marketer), { ok: true, message: "Person bin_maya moved to the Bin." });
+  assert.equal((await db.influencer.findUniqueOrThrow({ where: { id: creator.influencerId } })).archived, true);
+  assert.equal(await db.giftOrder.count({ where: { id: { in: [openGift.id, doneGift.id] } } }), 2, "gift orders are never deleted");
+  assert.equal((await db.giftOrder.findUniqueOrThrow({ where: { id: openGift.id } })).status, "shipped", "an open gift is not cancelled");
+  assert.equal(await db.message.count({ where: { campaignCreatorId: creator.id } }), 1);
+  assert.equal((await readCreator(creator.id)).status, "product_shipped", "the creator's stage in the campaign is kept");
+  const logged = await db.activity.findFirstOrThrow({ where: { influencerId: creator.influencerId, kind: "influencer_archived" }, orderBy: { createdAt: "desc" } });
+  assert.equal(logged.body, "Moved to the Bin. Campaigns, gifts, messages and history are kept.");
+  assert.equal(logged.userId, user.id);
+  assert.deepEqual(await setCreatorBinned(creator.influencerId, true, marketer), { ok: true, message: "Person bin_maya is already in the Bin." });
+  assert.equal(await db.activity.count({ where: { influencerId: creator.influencerId } }), before + 1, "a second press logs nothing");
+  const inBin = await previewCreatorBin(creator.influencerId, marketer);
+  assert.ok(inBin.ok && inBin.binned, "the Bin view offers Restore");
+  assert.deepEqual(await setCreatorBinned(creator.influencerId, false, marketer), { ok: true, message: "Person bin_maya is back on the Creators list." });
+  assert.equal((await db.influencer.findUniqueOrThrow({ where: { id: creator.influencerId } })).archived, false);
+  assert.equal((await db.activity.findFirstOrThrow({ where: { influencerId: creator.influencerId }, orderBy: { createdAt: "desc" } })).kind, "influencer_unarchived");
+
+  // Binning a campaign is the archive: status archived, everything kept, restored as Paused.
+  assert.equal((await setCampaignArchived(campaign.id, true, admin)).ok, true);
+  assert.equal((await db.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).status, "archived");
+  assert.equal(await db.campaignCreator.count({ where: { campaignId: campaign.id } }), 1);
+  assert.equal(await db.giftOrder.count({ where: { campaignCreator: { campaignId: campaign.id } } }), 2);
+  const campaignInBin = await previewCampaignBin(campaign.id, admin);
+  assert.ok(campaignInBin.ok && campaignInBin.binned);
+  assert.equal((await setCampaignArchived(campaign.id, false, admin)).ok, true);
+  assert.equal((await db.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).status, "paused");
+
+  // Another brand's creator and campaign do not exist for this person, and nothing about them changes.
+  const elsewhere = await db.campaign.create({ data: { name: "bin-elsewhere", brandId: "elsewhere", brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const theirs = await makeCreator(elsewhere.id, "bin_other");
+  assert.deepEqual(await previewCreatorBin(theirs.influencerId, marketer), { ok: false, error: "That creator is not one you can change." });
+  assert.deepEqual(await setCreatorBinned(theirs.influencerId, true, admin), { ok: false, error: "That creator is not one you can change." });
+  assert.deepEqual(await previewCampaignBin(elsewhere.id, admin), { ok: false, error: "That campaign is not one you can change." });
+  assert.equal((await db.influencer.findUniqueOrThrow({ where: { id: theirs.influencerId } })).archived, false);
+
+  // A creator who also works with another brand: binning hides them from everyone, so only someone who sees every brand may.
+  await db.campaignCreator.create({ data: { campaignId: elsewhere.id, influencerId: creator.influencerId } });
+  const shared = await setCreatorBinned(creator.influencerId, true, marketer);
+  assert.equal(shared.ok, false);
+  if (!shared.ok) assert.match(shared.error, /also works with another brand/);
+  assert.equal((await previewCreatorBin(creator.influencerId, marketer)).ok, false, "the question already says so");
+  const everyBrand = { ...admin, scope: allowed({ id: user.id, brandId: null, viewBrand: null }) };
+  assert.equal((await setCreatorBinned(creator.influencerId, true, everyBrand)).ok, true);
+  assert.equal((await setCreatorBinned(creator.influencerId, false, everyBrand)).ok, true);
+
+  // The rows carry the bin, the server action checks the person, and the old archive button uses the same rule.
+  const actions = readFileSync("src/actions/bin.ts", "utf8");
+  assert.ok(actions.includes("await requireUser()") && actions.includes("scope: allowed(user)"), "every bin action is signed in and limited to the account's brand");
+  assert.ok(readFileSync("src/actions/influencers.ts", "utf8").includes("await setCreatorBinned("), "the creator page's Archive uses the same rule");
+  for (const page of ["src/app/(app)/influencers/page.tsx", "src/app/(app)/campaigns/page.tsx"]) {
+    assert.ok(readFileSync(page, "utf8").includes("<BinButton kind="), `${page} has a bin in each row`);
+  }
+  const button = readFileSync("src/components/bin-button.tsx", "utf8");
+  assert.ok(button.includes("<Dialog open={open}") && button.includes("Nothing is deleted."), "the bin asks first and says nothing is deleted");
+  assert.ok(!/\.delete(Many)?\(/.test(readFileSync("src/lib/bin.ts", "utf8")), "the bin never deletes a row");
 });

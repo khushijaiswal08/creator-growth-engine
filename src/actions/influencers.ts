@@ -1,21 +1,16 @@
 "use server";
 
-import type { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { logActivity } from "@/lib/activity";
 import { addCreator, attachToCampaign, checkAmazonHandleEdit, enrichProfile, profileFields } from "@/lib/add-creator";
 import { allowed } from "@/lib/brand-scope";
+import { setCreatorBinned } from "@/lib/bin";
 import { isEmail } from "@/lib/csv";
 import { db, isUniqueViolation } from "@/lib/db";
 import { field, optionalField, type FormState } from "@/lib/form";
 import { parseProfileUrl, profileLabel } from "@/lib/profile-url";
 import { requireUser } from "@/lib/session";
-
-/** True when the creator is also in a campaign outside the given brand's campaigns. */
-async function sharedWithAnotherBrand(influencerId: string, ownCreators: Prisma.CampaignCreatorWhereInput): Promise<boolean> {
-  return (await db.campaignCreator.count({ where: { influencerId, NOT: ownCreators } })) > 0;
-}
 
 export async function addInfluencerByUrl(_prev: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser();
@@ -143,29 +138,15 @@ export async function updateInfluencer(_prev: FormState, formData: FormData): Pr
   return { message: "Saved." };
 }
 
-/** Creators are never hard-deleted; archiving hides them from the default list. */
+/**
+ * Creators are never hard-deleted; archiving (the Bin) hides them from the default list. Archiving hides the
+ * creator from everyone, so someone tied to one brand may not do it to a creator another brand also works with;
+ * a person who sees all brands can. The rule lives in src/lib/bin.ts, shared with the bin on the Creators list.
+ */
 export async function setInfluencerArchived(influencerId: string, archived: boolean): Promise<void> {
   const user = await requireUser();
-
-  const scope = allowed(user);
-  const current = await db.influencer.findFirst({
-    where: { id: influencerId, ...scope.influencers },
-    select: { archived: true },
-  });
-  if (!current || current.archived === archived) return;
-  // Archiving hides the creator from everyone. Someone tied to one brand may not do that to a
-  // creator another brand also works with; a person who sees all brands can.
-  if (scope.brandId && (await sharedWithAnotherBrand(influencerId, scope.creators))) return;
-
-  await db.$transaction(async (tx) => {
-    await tx.influencer.update({ where: { id: influencerId }, data: { archived } });
-    await logActivity(tx, {
-      userId: user.id,
-      kind: archived ? "influencer_archived" : "influencer_unarchived",
-      influencerId,
-      body: archived ? "Archived." : "Restored from archive.",
-    });
-  });
+  const result = await setCreatorBinned(typeof influencerId === "string" ? influencerId : "", archived === true, { userId: user.id, role: user.role, scope: allowed(user) });
+  if (!result.ok) return;
 
   revalidatePath(`/influencers/${influencerId}`);
   revalidatePath("/influencers");

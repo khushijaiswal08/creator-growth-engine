@@ -55,7 +55,7 @@ type View = (typeof VIEWS)[number];
 // Discovery calls outside APIs from a Server Action on this page.
 export const maxDuration = 300;
 
-type Query = { view?: string; status?: string; q?: string; page?: string; mine?: string; owner?: string; platform?: string; followers?: string };
+type Query = { view?: string; pasted?: string; added?: string; status?: string; q?: string; page?: string; mine?: string; owner?: string; platform?: string; followers?: string };
 
 export default async function CampaignPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Query> }) {
   const user = await requireUser();
@@ -244,7 +244,7 @@ export default async function CampaignPage({ params, searchParams }: { params: P
 
       {board ? <BoardView campaignId={id} data={board} keep={keep} templates={templates} senderName={user.name} now={now} creatorConnections={campaign.creatorConnections} /> : null}
       {list ? <ListView campaignId={id} data={list} keep={keep} filter={filter} page={page} countByStatus={countByStatus} total={total} templates={templates} senderName={user.name} now={now} creatorConnections={campaign.creatorConnections} /> : null}
-      {view === "messages" ? <MessagesView campaign={campaign} /> : null}
+      {view === "messages" ? <MessagesView campaign={campaign} pasted={count(query.pasted)} added={count(query.added)} /> : null}
       {view === "discovery" && isAdmin ? <DiscoveryView campaign={campaign} /> : null}
       {view === "settings" && isAdmin ? <SettingsView campaign={campaign} creators={total} /> : null}
     </>
@@ -536,7 +536,21 @@ async function ListView({
  * A campaign's own products and messages (5 Dec 2026, Yahika: "Christmas 2026" sends Christmas pieces with
  * Christmas wording). Anyone on the campaign's brand may change them, like the campaign's timers.
  */
-async function MessagesView({ campaign }: { campaign: { id: string; name: string; brandId: string; featuredProductIds: string[]; creatorConnections: boolean } }) {
+/** A small whole number from the address, or null. */
+function count(value: string | undefined): number | null {
+  return value && /^\d{1,3}$/.test(value) ? Number(value) : null;
+}
+
+async function MessagesView({
+  campaign,
+  pasted = null,
+  added = null,
+}: {
+  campaign: { id: string; name: string; brandId: string; featuredProductIds: string[]; creatorConnections: boolean };
+  /** Product lines pasted on the New campaign form, and how many became products (8 Dec 2026). */
+  pasted?: number | null;
+  added?: number | null;
+}) {
   const [found, offered, general, own, settings] = await Promise.all([
     campaign.featuredProductIds.length > 0
       ? db.product.findMany({
@@ -574,6 +588,12 @@ async function MessagesView({ campaign }: { campaign: { id: string; name: string
 
   return (
     <div className="grid gap-5">
+      {pasted !== null && added !== null ? (
+        <p role="status" className={cn("rounded-md px-4 py-3 text-sm", added === pasted ? "bg-success-soft text-success-text" : "bg-warning-soft text-warning-text")}>
+          Campaign created. {added} of the {pasted} product {pasted === 1 ? "link was" : "links were"} added to its selection link.
+          {added < pasted ? " Paste the others again in the box below to see why they were left out." : ""}
+        </p>
+      ) : null}
       {/* Here, not in the admin-only Settings tab (7 Dec 2026): the person running the campaign (Aditi) switches it herself. */}
       <section className="card overflow-hidden">
         <div className="border-b px-4 py-3">

@@ -73,6 +73,24 @@ export function CampaignForm({ brands, defaultBrand }: { brands: { id: string; n
         </div>
       </div>
 
+      {/* 8 Dec 2026: Yahika looked for this while creating a campaign; it was only on the Products & messages tab. */}
+      <div className="grid gap-1.5">
+        <Label htmlFor="links">
+          Products for the selection link <span className="font-normal text-muted-foreground">(optional)</span>
+        </Label>
+        <Textarea
+          id="links"
+          name="links"
+          rows={4}
+          placeholder={"https://www.amazon.com/dp/B0XXXXXXXX\nB0XXXXXXXX"}
+          className="font-mono text-sm"
+        />
+        <p className="text-xs text-muted-foreground">
+          Paste Amazon product links or ASINs, one per line. Creators in this campaign will choose only from these. Leave it empty to
+          offer every product. You can add or remove products later on the campaign&apos;s Products &amp; messages tab.
+        </p>
+      </div>
+
       <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" name="creatorConnections" value="on" className="mt-1" />
         <span>

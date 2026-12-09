@@ -87,6 +87,30 @@ function cleanPhotos(urls: readonly string[] | null | undefined, main: string | 
   return kept;
 }
 
+/**
+ * Photos the ERP sends for several different prints of the same brand at once (8 Dec 2026: every Christmas
+ * stocking and many tablecloths came through with their family's main photo, so the creator saw the same picture
+ * under every print). Such a photo says nothing about one print: it never replaces the print's own photo.
+ * Keys are the cleaned web address of the main photo, and the extra photos joined, per brand.
+ */
+export function photosSharedAcrossPrints(rows: readonly Pick<ErpProduct, "brand" | "colour" | "image_url" | "image_urls">[]): Set<string> {
+  const prints = new Map<string, Set<string>>();
+  const note = (key: string, colour: string) => {
+    const seen = prints.get(key) ?? new Set<string>();
+    seen.add(colour);
+    prints.set(key, seen);
+  };
+  for (const row of rows) {
+    const colour = (row.colour ?? "").trim().toLowerCase();
+    if (!colour) continue; // a row without a print (a parent listing) may well carry its children's photo
+    const main = row.image_url && /^https:\/\//.test(row.image_url) ? webAddress(row.image_url) : null;
+    if (main) note(`${row.brand}|${main}`, colour);
+    const extra = cleanPhotos(row.image_urls, null);
+    if (extra.length > 0) note(`${row.brand}|${extra.join(" ")}`, colour);
+  }
+  return new Set([...prints].filter(([, colours]) => colours.size > 1).map(([key]) => key));
+}
+
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
 /** Every stored product, keyed by lower-case SKU. */
@@ -552,6 +576,7 @@ export async function importErpProducts(
   const ownAsins = new Set(rows.filter((row) => row.asin && !AMAZON_FOUND_SKU.test(row.sku)).map((row) => row.asin));
   const stored = await loadProducts();
   const spelling = colourSpellings(rows.map((row) => row.colour || stored.get(row.sku.toLowerCase())?.color || ""));
+  const familyPhotos = photosSharedAcrossPrints(rows);
 
   const creates: NewProduct[] = [];
   const updates: ProductUpdate[] = [];
@@ -606,11 +631,15 @@ export async function importErpProducts(
 
     const asin = row.asin && ASIN_RE.test(row.asin) ? row.asin : null;
     const amazonUrl = (row.amazon_url && /^https:\/\//.test(row.amazon_url) ? webAddress(row.amazon_url) : null) ?? amazonUrlFor(asin);
-    const imageUrl = row.image_url && /^https:\/\//.test(row.image_url) ? webAddress(row.image_url) : null;
+    const erpImage = row.image_url && /^https:\/\//.test(row.image_url) ? webAddress(row.image_url) : null;
+    // A family photo (shared by several prints) only fills a gap: the print's own photo, from the Amazon report, stays.
+    const imageUrl = erpImage && familyPhotos.has(`${row.brand}|${erpImage}`) && current?.imageUrl ? null : erpImage;
     const price = typeof row.price_usd === "number" && Number.isFinite(row.price_usd) && row.price_usd >= 0 && row.price_usd < 100_000_000 ? row.price_usd.toFixed(2) : null;
     const stock = typeof row.fba_stock === "number" && Number.isInteger(row.fba_stock) && row.fba_stock >= 0 ? row.fba_stock : null;
     const own = carriesName || isOwnLabel(brandId, named);
-    const erpPhotos = cleanPhotos(row.image_urls, imageUrl ?? current?.imageUrl ?? null);
+    const sentPhotos = cleanPhotos(row.image_urls, null);
+    const familyExtras = sentPhotos.length > 0 && familyPhotos.has(`${row.brand}|${sentPhotos.join(" ")}`) && (current?.imageUrls.length ?? 0) > 0;
+    const erpPhotos = familyExtras ? [] : cleanPhotos(row.image_urls, imageUrl ?? current?.imageUrl ?? null);
     const next: ProductValues = {
       title: current?.title || categoryFromName(name),
       listingName: name || current?.listingName || null,

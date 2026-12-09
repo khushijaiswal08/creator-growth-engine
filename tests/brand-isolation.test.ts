@@ -341,7 +341,7 @@ for (const [mine, theirs] of [
 
     // Forged Server Actions against the other brand's records change nothing.
     const ids = actionIds();
-    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction", "saveConnectionsMonth", "suggestConnectionsMatch", "saveAmazonCreatorDetails", "searchAttributionCreators", "linkAttributionName", "markNotCreator", "uploadAttributionProducts", "removeAttributionUpload", "uploadAttributionReport", "uploadConnectionsFile", "linkConnectionsName", "markConnectionsNotCreator", "searchConnectionsCreators", "getCreatorCard"]) {
+    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction", "saveConnectionsMonth", "suggestConnectionsMatch", "saveAmazonCreatorDetails", "searchAttributionCreators", "linkAttributionName", "markNotCreator", "uploadAttributionProducts", "removeAttributionUpload", "uploadAttributionReport", "uploadConnectionsFile", "linkConnectionsName", "markConnectionsNotCreator", "searchConnectionsCreators", "getCreatorCard", "previewCreatorBinAction", "previewCampaignBinAction", "setCreatorBinnedAction"]) {
       assert.ok(ids.has(name), `action id for ${name} found in the build`);
     }
     const before = {
@@ -375,6 +375,13 @@ for (const [mine, theirs] of [
     await callAction(cookie, ids.get("approveGiftItems")!, [other.giftId, { [other.giftId]: true }]);
     await callAction(cookie, ids.get("markDelivered")!, [other.giftId]);
     await callAction(cookie, ids.get("setInfluencerArchived")!, [other.influencerId, true]);
+    // The bin on the Creators and Campaigns rows (9 Dec 2026): the question asked first names nothing of the other brand,
+    // and binning their creator is refused.
+    for (const [action, id] of [["previewCreatorBinAction", other.influencerId], ["previewCampaignBinAction", other.campaignId]]) {
+      assert.doesNotMatch(await (await callAction(cookie, ids.get(action)!, [id])).text(), new RegExp(`${theirs} (creator|campaign)|gift order`), `${action} tells nothing about the other brand`);
+    }
+    assert.match(await (await callAction(cookie, ids.get("previewCreatorBinAction")!, [me.influencerId])).text(), /gift order/, "the own brand's creator gets the question with its counts");
+    await callAction(cookie, ids.get("setCreatorBinnedAction")!, [other.influencerId, true]);
     // Creator-supplied numbers and a refresh of public numbers aimed at the other brand's profile.
     await callAction(cookie, ids.get("saveCreatorInsight")!, [other.profileId, { reach7d: "100", reach30d: "9999", profileViews30d: "5", usAudiencePct: "50", evidence: "forged", note: "forged", asOf: "2026-10-01" }]);
     await callAction(cookie, ids.get("refreshPublicNumbers")!, [other.profileId]);
@@ -453,6 +460,7 @@ for (const [mine, theirs] of [
     assert.equal(afterwards.insights, before.insights, "no creator numbers saved on the other brand's profile by a forged call");
     assert.equal(await db.creatorConnectionsMonth.count({ where: { amazonCreatorName: "forged storefront" } }), 0, "no Creator Connections month saved by a forged call");
     assert.equal(afterwards.influencer.amazonTier, null, "the other brand's creator's Amazon tier not changed by a forged call");
+    assert.equal(afterwards.influencer.archived, false, "the other brand's creator not moved to the Bin by a forged call");
     assert.equal(afterwards.publicPosts, before.publicPosts, "no public posts written for the other brand's profile");
     assert.equal(afterwards.links, before.links, "nobody invited into or out of the other brand by a forged call");
     assert.equal((await db.campaign.findUniqueOrThrow({ where: { id: other.campaignId } })).status, "active", "the other brand's campaign neither deleted nor archived by a forged call");

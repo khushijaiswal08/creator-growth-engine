@@ -8,7 +8,9 @@ import { allowed } from "@/lib/brand-scope";
 import { brandName, isBrandId } from "@/lib/brands";
 import { setCampaignCreatorConnections } from "@/lib/campaign-flags";
 import { deleteEmptyCampaign, setCampaignArchived as archiveOrRestore, type RemovalResult } from "@/lib/campaign-removal";
+import { MAX_FEATURED } from "@/lib/campaign-messages";
 import { db } from "@/lib/db";
+import { MAX_PASTED_LINES, pastedLines, resolvePastedProducts } from "@/lib/featured-products";
 import { field, splitKeywords, type FormState } from "@/lib/form";
 import { requireUser } from "@/lib/session";
 import { CAMPAIGN_STATUSES } from "@/lib/status";
@@ -70,6 +72,12 @@ export async function createCampaign(_prev: FormState, formData: FormData): Prom
   });
   if (existing) return { error: "A campaign with this name already exists." };
 
+  // 8 Dec 2026: the products its selection link offers can be pasted here already (Amazon links or ASINs), the
+  // same way as on the Products & messages tab; lines that do not match a product of this brand are left out.
+  const lines = pastedLines(field(formData, "links"));
+  if (lines.length > MAX_PASTED_LINES) return { error: `Paste at most ${MAX_PASTED_LINES} product links.` };
+  const featuredProductIds = lines.length ? (await resolvePastedProducts(lines, parsed.data.brandId, [])).next.slice(0, MAX_FEATURED) : [];
+
   const campaign = await db.$transaction(async (tx) => {
     const created = await tx.campaign.create({
       data: {
@@ -78,18 +86,20 @@ export async function createCampaign(_prev: FormState, formData: FormData): Prom
         negativeKeywords: splitKeywords(field(formData, "negativeKeywords")),
         // 7 Dec 2026: an Amazon Creator Connections campaign, where Send message goes to Amazon first.
         creatorConnections: formData.get("creatorConnections") === "on",
+        featuredProductIds,
       },
     });
     await logActivity(tx, {
       userId: user.id,
       kind: "campaign_created",
-      body: `Created campaign "${created.name}".`,
+      body: `Created campaign "${created.name}"${featuredProductIds.length ? ` with ${featuredProductIds.length} ${featuredProductIds.length === 1 ? "product" : "products"}` : ""}.`,
     });
     return created;
   });
 
   revalidatePath("/campaigns");
-  redirect(`/campaigns/${campaign.id}`);
+  // With pasted products: straight to its Products & messages tab, which says how many lines were added.
+  redirect(lines.length ? `/campaigns/${campaign.id}?view=messages&pasted=${lines.length}&added=${featuredProductIds.length}` : `/campaigns/${campaign.id}`);
 }
 
 /**

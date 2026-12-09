@@ -1,7 +1,8 @@
-import { Plus } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { EmptyRow, PageHeader, Panel } from "@/components/panel";
+import { BinButton } from "@/components/bin-button";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { viewed } from "@/lib/brand-scope";
@@ -32,14 +33,17 @@ export default async function CampaignsPage({
 
   return (
     <>
-      <PageHeader title={showArchived ? "Archived campaigns" : "Campaigns"} meta={showArchived ? undefined : "One board per campaign"}>
+      <PageHeader title={showArchived ? "Bin: campaigns" : "Campaigns"} meta={showArchived ? "Moved to the Bin. Restore brings one back as Paused." : "One board per campaign"}>
         {showArchived ? (
           <Button asChild variant="outline">
             <Link href="/campaigns">Back to campaigns</Link>
           </Button>
         ) : archivedCount > 0 ? (
           <Button asChild variant="outline">
-            <Link href="/campaigns?archived=1">Archived ({archivedCount})</Link>
+            <Link href="/campaigns?archived=1">
+              <Trash2 strokeWidth={2.4} />
+              Bin ({archivedCount})
+            </Link>
           </Button>
         ) : null}
         <Button asChild variant="action">
@@ -61,12 +65,15 @@ export default async function CampaignsPage({
               <TableHead className="text-right">Target posts</TableHead>
               <TableHead>Deadline</TableHead>
               <TableHead>Niche keywords</TableHead>
+              <TableHead className="w-12 text-right">
+                <span className="sr-only">Bin</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {campaigns.length === 0 ? (
-              <EmptyRow colSpan={7}>
-                {showArchived ? "No archived campaigns." : "No campaigns yet. Create the first one."}
+              <EmptyRow colSpan={8}>
+                {showArchived ? "The Bin is empty." : "No campaigns yet. Create the first one."}
               </EmptyRow>
             ) : (
               campaigns.map((campaign) => (
@@ -85,6 +92,9 @@ export default async function CampaignsPage({
                   <TableCell>{formatCalendarDay(campaign.deadline)}</TableCell>
                   <TableCell className="max-w-md truncate text-muted-foreground">
                     {campaign.nicheKeywords.join(", ")}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <BinButton kind="campaign" id={campaign.id} name={campaign.name} binned={campaign.status === "archived"} />
                   </TableCell>
                 </TableRow>
               ))
