@@ -153,7 +153,7 @@ export function DiscoveryPanel({ campaignId, hasKeywords, marketplace }: { campa
               [
                 ["Found", summary.found],
                 ["New", summary.added],
-                ["Already known", summary.alreadyKnown],
+                ["Already in your campaigns", summary.alreadyKnown],
                 ["Skipped", summary.skipped],
                 [summary.source === "youtube" ? "Quota units" : "API calls", summary.quotaUsed],
               ] as const

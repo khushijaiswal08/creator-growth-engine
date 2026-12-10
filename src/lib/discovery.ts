@@ -8,6 +8,7 @@ import { describeMarketplaceFilters, parseMarketplaceFilters, type MarketplaceFi
 import { normalizeHandle, profileLabel } from "@/lib/profile-url";
 import { profilePostRows } from "@/lib/public-posts";
 import { SLICE_LOCK_MS, unlocked } from "@/lib/run-lock";
+import { SEND_BLOCKED_STATUSES } from "@/lib/status";
 import { loadSuppressions } from "@/lib/suppression";
 import { youtubeBudget } from "@/lib/youtube-quota";
 
@@ -30,7 +31,7 @@ export type DiscoverySummary = {
 
 const candidateKey = (candidate: Pick<Candidate, "platform" | "handle">) => `${candidate.platform}:${candidate.handle}`;
 
-const RUN_INCLUDE = { campaign: { select: { id: true, name: true, brief: true, nicheKeywords: true, negativeKeywords: true } } } satisfies Prisma.DiscoveryRunInclude;
+const RUN_INCLUDE = { campaign: { select: { id: true, name: true, brandId: true, brief: true, nicheKeywords: true, negativeKeywords: true } } } satisfies Prisma.DiscoveryRunInclude;
 type RunRow = Prisma.DiscoveryRunGetPayload<{ include: typeof RUN_INCLUDE }>;
 
 function summarise(run: RunRow, done: boolean): DiscoverySummary {
@@ -50,13 +51,18 @@ function summarise(run: RunRow, done: boolean): DiscoverySummary {
 }
 
 /**
- * Drops candidates already in the system or on the do-not-contact list and
- * adds the rest to the campaign as `discovered`, in one transaction. Every
- * route into the portal (a discovery slice, a reviewer naming a post's author)
- * goes through here, so nobody skips the checks.
+ * Adds discovered creators to the campaign as `discovered`. The only duplicate
+ * that counts is inside the campaign's own brand (9 Dec 2026: the brands work
+ * with the same creators): someone already in this campaign or another campaign
+ * of the same brand is "known" and left alone; someone Setu has only through
+ * another brand (or through no campaign) is the same person attached to this
+ * campaign, never a second copy. The do-not-contact list still blocks, and so
+ * does a blacklisted or unsubscribed link in any brand. Every route into the
+ * portal (a discovery slice, a Marketplace pick, a reviewer naming a post's
+ * author) goes through here, so nobody skips the checks.
  */
 async function admitCandidates(
-  run: { id: string; source: DataSource; campaignId: string; campaignName: string },
+  run: { id: string; source: DataSource; campaignId: string; campaignName: string; brandId: string },
   candidates: Candidate[],
   userId: string,
 ): Promise<{ added: number; alreadyKnown: number; skipped: number; outcomes: Map<string, "added" | "known" | "blocked"> }> {
@@ -65,30 +71,82 @@ async function admitCandidates(
   const outcomes = new Map<string, "added" | "known" | "blocked">();
   if (unique.length === 0) return { added: 0, alreadyKnown: 0, skipped: 0, outcomes };
 
-  const [known, suppressions] = await Promise.all([
-    db.socialProfile.findMany({ where: { handle: { in: unique.map((candidate) => candidate.handle) } }, select: { platform: true, handle: true } }),
-    loadSuppressions(unique.map((candidate) => ({ email: candidate.email, profiles: [candidate] }))),
+  // Links are read for this campaign's brand only, so the decision never depends on another brand's campaigns.
+  const stored = await db.socialProfile.findMany({
+    where: { handle: { in: unique.map((candidate) => candidate.handle) } },
+    select: {
+      platform: true,
+      handle: true,
+      influencerId: true,
+      influencer: {
+        select: {
+          email: true,
+          archived: true,
+          profiles: { select: { platform: true, handle: true } },
+          campaigns: { where: { campaign: { brandId: run.brandId } }, select: { campaignId: true } },
+        },
+      },
+    },
+  });
+  const storedByKey = new Map(stored.map((profile) => [candidateKey(profile), profile]));
+  const existingIds = [...new Set(stored.map((profile) => profile.influencerId))];
+  const [suppressions, sendBlocked] = await Promise.all([
+    loadSuppressions([
+      ...unique.map((candidate) => ({ email: candidate.email, profiles: [candidate] })),
+      ...stored.map((profile) => ({ email: profile.influencer.email, profiles: profile.influencer.profiles })),
+    ]),
+    existingIds.length > 0
+      ? db.campaignCreator.findMany({ where: { influencerId: { in: existingIds }, status: { in: [...SEND_BLOCKED_STATUSES] } }, select: { influencerId: true } })
+      : Promise.resolve([]),
   ]);
-  const knownKeys = new Set(known.map(candidateKey));
+  const blockedIds = new Set(sendBlocked.map((link) => link.influencerId));
 
   const influencers: Prisma.InfluencerCreateManyInput[] = [];
   const profiles: Prisma.SocialProfileCreateManyInput[] = [];
   const posts: Prisma.ProfilePostCreateManyInput[] = [];
   const links: Prisma.CampaignCreatorCreateManyInput[] = [];
   const activities: Prisma.ActivityCreateManyInput[] = [];
+  /** People Setu already has only through another brand (or no campaign), attached to this campaign as they are. */
+  const attached = new Map<string, { linkId: string; keys: string[] }>();
   const sourceLabel = SOURCE_LABELS[run.source];
   let alreadyKnown = 0;
   let skipped = 0;
+  const markKnown = (key: string) => {
+    alreadyKnown += 1;
+    outcomes.set(key, "known");
+  };
+  const markBlocked = (key: string) => {
+    skipped += 1;
+    outcomes.set(key, "blocked");
+  };
 
   for (const candidate of unique) {
-    if (knownKeys.has(candidateKey(candidate))) {
-      alreadyKnown += 1;
-      outcomes.set(candidateKey(candidate), "known");
+    const key = candidateKey(candidate);
+    const existing = storedByKey.get(key);
+    if (existing) {
+      const person = existing.influencer;
+      // Already in this campaign or an earlier one of the same brand: the team has them.
+      if (person.campaigns.length > 0) markKnown(key);
+      else if (
+        suppressions.reasonFor({ email: person.email, profiles: person.profiles }) ||
+        suppressions.reasonFor({ email: candidate.email, profiles: [candidate] }) ||
+        blockedIds.has(existing.influencerId)
+      ) {
+        markBlocked(key);
+      }
+      // In the bin: left alone (the bin works the same for every brand).
+      else if (person.archived) markKnown(key);
+      else {
+        // Two handles of the same person in one batch make one link.
+        const already = attached.get(existing.influencerId);
+        if (already) already.keys.push(key);
+        else attached.set(existing.influencerId, { linkId: createId(), keys: [key] });
+        outcomes.set(key, "added");
+      }
       continue;
     }
     if (suppressions.reasonFor({ email: candidate.email, profiles: [candidate] })) {
-      skipped += 1;
-      outcomes.set(candidateKey(candidate), "blocked");
+      markBlocked(key);
       continue;
     }
     const influencerId = createId();
@@ -119,7 +177,7 @@ async function admitCandidates(
       { userId, influencerId, kind: "influencer_created", body: `Found by discovery (${sourceLabel}): ${label}.` },
       { userId, influencerId, campaignCreatorId: linkId, kind: "added_to_campaign", body: `Added to campaign "${run.campaignName}" as Discovered by discovery (${sourceLabel}).` },
     );
-    outcomes.set(candidateKey(candidate), "added");
+    outcomes.set(key, "added");
   }
 
   if (influencers.length > 0) {
@@ -131,7 +189,29 @@ async function admitCandidates(
       db.activity.createMany({ data: activities }),
     ]);
   }
-  return { added: influencers.length, alreadyKnown, skipped, outcomes };
+
+  let attachedCount = 0;
+  if (attached.size > 0) {
+    // The same fields a new creator's link gets. Their shared profile is not touched.
+    // A second run adding the same person at the same moment is skipped, not an error.
+    await db.campaignCreator.createMany({
+      data: [...attached].map(([influencerId, { linkId }]) => ({ id: linkId, campaignId: run.campaignId, influencerId, status: "discovered" as const, discoveryRunId: run.id })),
+      skipDuplicates: true,
+    });
+    const linkIds = [...attached.values()].map((entry) => entry.linkId);
+    const made = new Set((await db.campaignCreator.findMany({ where: { id: { in: linkIds } }, select: { id: true } })).map((link) => link.id));
+    const attachActivities: Prisma.ActivityCreateManyInput[] = [];
+    for (const [influencerId, { linkId, keys }] of attached) {
+      if (made.has(linkId)) {
+        attachedCount += 1;
+        attachActivities.push({ userId, influencerId, campaignCreatorId: linkId, kind: "added_to_campaign", body: `Added to campaign "${run.campaignName}" as Discovered by discovery (${sourceLabel}).` });
+      } else {
+        for (const key of keys) markKnown(key);
+      }
+    }
+    if (attachActivities.length > 0) await db.activity.createMany({ data: attachActivities });
+  }
+  return { added: influencers.length + attachedCount, alreadyKnown, skipped, outcomes };
 }
 
 /** Starts a run and does its first slice. The screen or the job tick does the rest. */
@@ -204,7 +284,7 @@ export async function discoverySlice(runId: string, now = new Date()): Promise<D
   let note = step.note;
   let status = step.status;
   try {
-    admitted = await admitCandidates({ id: run.id, source: run.source, campaignId: run.campaign.id, campaignName: run.campaign.name }, step.candidates, run.startedById);
+    admitted = await admitCandidates({ id: run.id, source: run.source, campaignId: run.campaign.id, campaignName: run.campaign.name, brandId: run.campaign.brandId }, step.candidates, run.startedById);
   } catch (error) {
     console.error("Saving discovery results failed", error);
     status = "failed";
@@ -238,7 +318,7 @@ export async function discoverySlice(runId: string, now = new Date()): Promise<D
       data: {
         userId: run.startedById,
         kind: "discovery_run",
-        body: `Discovery (${SOURCE_LABELS[run.source]}) for "${run.campaign.name}": ${updated.found} found, ${updated.added} new, ${updated.alreadyKnown} already known, ${updated.skipped} skipped, ${updated.quotaUsed} ${run.source === "youtube" ? "quota units" : "API calls"}. ${RUN_STATUS_LABELS[updated.status]}.`,
+        body: `Discovery (${SOURCE_LABELS[run.source]}) for "${run.campaign.name}": ${updated.found} found, ${updated.added} added, ${updated.alreadyKnown} already in this brand's campaigns, ${updated.skipped} skipped, ${updated.quotaUsed} ${run.source === "youtube" ? "quota units" : "API calls"}. ${RUN_STATUS_LABELS[updated.status]}.`,
       },
     });
   }
@@ -257,12 +337,12 @@ export type PickedOutcome = { runId: string; added: number; alreadyKnown: number
 
 /**
  * Creators a person picked from a live Creator Marketplace search go into the
- * campaign as Discovered through the same checks as a run (already in the
- * portal, do-not-contact list). The pick is recorded as a finished run, so it
+ * campaign as Discovered through the same checks as a run (already in this
+ * brand's campaigns, do-not-contact list). The pick is recorded as a finished run, so it
  * shows under Recent runs and the Review queue can trace it. Nobody is contacted.
  */
 export async function admitPickedCreators(args: { campaignId: string; userId: string; candidates: Candidate[]; filters: MarketplaceFilters | null; quotaUsed: number; note: string | null }): Promise<PickedOutcome> {
-  const campaign = await db.campaign.findUniqueOrThrow({ where: { id: args.campaignId }, select: { id: true, name: true, nicheKeywords: true, negativeKeywords: true } });
+  const campaign = await db.campaign.findUniqueOrThrow({ where: { id: args.campaignId }, select: { id: true, name: true, brandId: true, nicheKeywords: true, negativeKeywords: true } });
   const now = new Date();
   const run = await db.discoveryRun.create({
     data: {
@@ -280,7 +360,7 @@ export async function admitPickedCreators(args: { campaignId: string; userId: st
       },
     },
   });
-  const admitted = await admitCandidates({ id: run.id, source: "meta_marketplace", campaignId: campaign.id, campaignName: campaign.name }, args.candidates, args.userId);
+  const admitted = await admitCandidates({ id: run.id, source: "meta_marketplace", campaignId: campaign.id, campaignName: campaign.name, brandId: campaign.brandId }, args.candidates, args.userId);
   const filterText = args.filters ? describeMarketplaceFilters(args.filters) : null;
   const note = [`Picked by hand from a Creator Marketplace search${filterText && filterText !== "No filters" ? ` (${filterText})` : ""}.`, args.note].filter(Boolean).join(" ");
   await db.discoveryRun.update({
@@ -298,7 +378,7 @@ export async function admitPickedCreators(args: { campaignId: string; userId: st
     data: {
       userId: args.userId,
       kind: "discovery_run",
-      body: `Sent ${args.candidates.length} creators from a Creator Marketplace search to the Review queue of "${campaign.name}": ${admitted.added} new, ${admitted.alreadyKnown} already known, ${admitted.skipped} on the do-not-contact list.`,
+      body: `Sent ${args.candidates.length} creators from a Creator Marketplace search to the Review queue of "${campaign.name}": ${admitted.added} added, ${admitted.alreadyKnown} already in this brand's campaigns, ${admitted.skipped} on the do-not-contact list.`,
     },
   });
   return {
@@ -362,13 +442,13 @@ export async function attributePost(args: { runId: string; permalink: string; ha
   const handle = normalizeHandle("instagram", args.handle);
   if (!handle) return { ok: false, error: "That does not look like an Instagram handle." };
 
-  const run = await db.discoveryRun.findUniqueOrThrow({ where: { id: args.runId }, include: { campaign: { select: { id: true, name: true } } } });
+  const run = await db.discoveryRun.findUniqueOrThrow({ where: { id: args.runId }, include: { campaign: { select: { id: true, name: true, brandId: true } } } });
   const report = run.report as MetaReport | null;
   const post = report?.pending.find((item) => item.permalink === args.permalink);
   if (!report || !post) return { ok: false, error: "That post is no longer waiting for a handle." };
 
   const { candidate, statsFound } = await lookupInstagramAccount(handle, post);
-  const admitted = await admitCandidates({ id: run.id, source: "meta_free", campaignId: run.campaign.id, campaignName: run.campaign.name }, [candidate], args.userId);
+  const admitted = await admitCandidates({ id: run.id, source: "meta_free", campaignId: run.campaign.id, campaignName: run.campaign.name, brandId: run.campaign.brandId }, [candidate], args.userId);
   const outcome = admitted.outcomes.get(candidateKey(candidate)) ?? "known";
 
   const nextReport: MetaReport = {
@@ -385,7 +465,7 @@ export async function attributePost(args: { runId: string; permalink: string; ha
       data: {
         userId: args.userId,
         kind: "discovery_run",
-        body: `Named @${handle} as the author of a post from Instagram discovery for "${run.campaign.name}": ${outcome === "added" ? "added as Discovered" : outcome === "known" ? "already in the portal" : "on the do-not-contact list, not added"}.`,
+        body: `Named @${handle} as the author of a post from Instagram discovery for "${run.campaign.name}": ${outcome === "added" ? "added as Discovered" : outcome === "known" ? "already in this brand's campaigns" : "on the do-not-contact list, not added"}.`,
       },
     }),
   ]);

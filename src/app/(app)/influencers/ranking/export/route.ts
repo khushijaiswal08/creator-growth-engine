@@ -4,7 +4,7 @@ import { GRADES } from "@/lib/creator-card";
 import { csvLine, csvResponse } from "@/lib/csv-out";
 import { dayValueInZone } from "@/lib/format";
 import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
-import { type BrandMoney, filterChips, loadRanking, rankingParams, SORTS, sortOrderWords } from "@/lib/ranking";
+import { amazonFiltersShown, type BrandMoney, filterChips, loadRanking, rankingParams, SORTS, sortOrderWords, withoutAmazonFilters } from "@/lib/ranking";
 import { requireUser } from "@/lib/session";
 
 const money = (value: number | null) => (value === null ? "" : value.toFixed(2));
@@ -17,7 +17,9 @@ const money = (value: number | null) => (value === null ? "" : value.toFixed(2))
 export async function GET(request: Request) {
   const view = viewed(await requireUser());
   const search = new URL(request.url).searchParams;
-  const choice = rankingParams(Object.fromEntries(search.entries()));
+  // The same rule as the page: Ridhi's view ignores the Amazon filters.
+  const asked = rankingParams(Object.fromEntries(search.entries()));
+  const choice = amazonFiltersShown(view) ? asked : withoutAmazonFilters(asked);
   const { rows, period, owners, campaigns } = await loadRanking(view, choice);
   const brands = brandsIn(view);
   const named = brands.length > 1;

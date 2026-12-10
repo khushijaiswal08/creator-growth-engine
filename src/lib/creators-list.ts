@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { CampaignStatus, Prisma } from "@prisma/client";
 import { type BrandScope, brandsIn } from "@/lib/brand-scope";
 import { type CreatorFigures, creatorFiguresFor, creatorFiguresWhere } from "@/lib/creator-figures";
 import { creatorSearchWhere } from "@/lib/creator-search";
@@ -329,15 +329,63 @@ function displaySelect(view: BrandScope) {
   } satisfies Prisma.InfluencerSelect;
 }
 
+/** What the Status column needs from a creator's campaign link. */
+const statusSelect = {
+  id: true,
+  influencerId: true,
+  status: true,
+  statusNote: true,
+  statusNoteAt: true,
+  statusNoteBy: true,
+  campaign: { select: { name: true } },
+} satisfies Prisma.CampaignCreatorSelect;
+
+export type CreatorStatusLink = Prisma.CampaignCreatorGetPayload<{ select: typeof statusSelect }>;
+
+/**
+ * The campaign link each row's Status column shows and edits. A link the team wrote a note on comes first, so the note
+ * stays in the list when the creator joins or moves in another campaign (clearing the note lets it go). Without a note
+ * it is the most recently active campaign in view, the same one the creator card puts first (src/lib/creator-card-data.ts).
+ * When the list is narrowed to one campaign (the Campaign drop-down), the row shows and edits that campaign's link.
+ */
+async function statusLinksFor(ids: string[], view: BrandScope, campaignId = ""): Promise<Map<string, CreatorStatusLink>> {
+  const byCreator = new Map<string, CreatorStatusLink>();
+  if (ids.length === 0) return byCreator;
+  const links = await db.campaignCreator.findMany({
+    where: { AND: [view.creators, { influencerId: { in: ids } }, campaignId ? { campaignId } : {}] },
+    orderBy: [{ statusNoteAt: { sort: "desc", nulls: "last" } }, { updatedAt: "desc" }, { id: "asc" }],
+    select: statusSelect,
+  });
+  for (const link of links) if (!byCreator.has(link.influencerId)) byCreator.set(link.influencerId, link);
+  return byCreator;
+}
+
 export type CreatorsListResult = {
   rows: Prisma.InfluencerGetPayload<{ select: ReturnType<typeof displaySelect> }>[];
   figures: Map<string, CreatorFigures>;
+  /** Each row's campaign link for the Status column; missing for a creator in no campaign in view. */
+  statuses: Map<string, CreatorStatusLink>;
   /** Creators that pass every filter (all pages). */
   matched: number;
   /** Active (or archived) creators in view before any filter or search, for "Showing 37 of 1,355". */
   total: number;
-  context: PanelContext;
+  context: CreatorsPanelContext;
 };
+
+/** A campaign the Campaign drop-down offers: inside the brand scope, with its brand and whether it is still running. */
+export type CampaignChoice = { id: string; name: string; brandId: string; status: CampaignStatus };
+export type CreatorsPanelContext = PanelContext & { campaigns: CampaignChoice[] };
+
+/** The Campaign drop-down's sections: running campaigns first, then finished ones, then the Bin. */
+export function campaignChoiceGroups(campaigns: CampaignChoice[], prefixBrand: (brandId: string) => string = () => ""): { label: string; options: { value: string; label: string }[] }[] {
+  const option = (campaign: CampaignChoice) => ({ value: campaign.id, label: prefixBrand(campaign.brandId) + campaign.name });
+  const groups = [
+    { label: "Running", options: campaigns.filter((campaign) => campaign.status !== "completed" && campaign.status !== "archived").map(option) },
+    { label: "Finished", options: campaigns.filter((campaign) => campaign.status === "completed").map(option) },
+    { label: "In the Bin", options: campaigns.filter((campaign) => campaign.status === "archived").map(option) },
+  ];
+  return groups.filter((group) => group.options.length > 0);
+}
 
 /** One page of the Creators list, filtered and sorted as chosen, with what the Filter panel can offer in this view. */
 export async function loadCreatorsList(view: BrandScope, params: CreatorsParams, now = new Date()): Promise<CreatorsListResult> {
@@ -370,25 +418,26 @@ export async function loadCreatorsList(view: BrandScope, params: CreatorsParams,
   sortCreators(entries, params.sort, params.reversed);
 
   const pageIds = entries.slice(skip, skip + CREATORS_PAGE_SIZE).map((entry) => entry.id);
-  const [found, figures, total, context] = await Promise.all([
+  const [found, figures, total, context, statuses] = await Promise.all([
     pageIds.length > 0 ? db.influencer.findMany({ where: { AND: [view.influencers, { id: { in: pageIds } }] }, select }) : [],
     allFigures ?? creatorFiguresFor(pageIds, view),
     withTotal,
     options,
+    statusLinksFor(pageIds, view, params.filters.campaign),
   ]);
   const byId = new Map(found.map((row) => [row.id, row]));
   const rows = pageIds.map((id) => byId.get(id)).filter((row) => row !== undefined);
-  return { rows, figures, matched: entries.length, total: total ?? entries.length, context };
+  return { rows, figures, statuses, matched: entries.length, total: total ?? entries.length, context };
 }
 
 /** What the Filter panel can offer in this view: tiers, platforms, owners and campaigns inside the brand scope. */
-async function panelContext(view: BrandScope): Promise<PanelContext> {
+async function panelContext(view: BrandScope): Promise<CreatorsPanelContext> {
   const brandIds = brandsIn(view).map((brand) => brand.id);
   const [tiers, platforms, owners, campaigns, attribution] = await Promise.all([
     db.influencer.findMany({ where: { AND: [view.influencers, { amazonTier: { not: null } }] }, distinct: ["amazonTier"], select: { amazonTier: true } }),
     db.socialProfile.findMany({ where: { influencer: view.influencers }, distinct: ["platform"], select: { platform: true } }),
     db.campaignCreator.findMany({ where: { AND: [view.creators, { ownerId: { not: null } }] }, distinct: ["ownerId"], select: { owner: { select: { id: true, name: true } } } }),
-    db.campaign.findMany({ where: view.campaigns, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    db.campaign.findMany({ where: view.campaigns, select: { id: true, name: true, brandId: true, status: true }, orderBy: { name: "asc" } }),
     db.reportImport.findFirst({ where: { kind: "attribution", brandId: { in: brandIds } }, select: { id: true } }),
   ]);
   return {

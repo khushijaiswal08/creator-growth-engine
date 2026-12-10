@@ -9,7 +9,7 @@ import { ReviewQueue, type ReviewCard } from "@/components/review-queue";
 import { ScoringButton } from "@/components/scoring-button";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { allowed } from "@/lib/brand-scope";
+import { allowed, withinBrand } from "@/lib/brand-scope";
 import { loadProfileInsights } from "@/lib/creator-insights-data";
 import { db } from "@/lib/db";
 import { pendingPosts, SOURCE_LABELS } from "@/lib/discovery";
@@ -44,7 +44,7 @@ export default async function ReviewPage({
   // The queue reads start with the access check; for a campaign this person may not see,
   // they are thrown away by notFound() before anything renders.
   const [campaign, { items: shown, waiting }, waitingPosts, unscored] = await Promise.all([
-    db.campaign.findFirst({ where: { id, ...scope.campaigns }, select: { id: true, name: true } }),
+    db.campaign.findFirst({ where: { id, ...scope.campaigns }, select: { id: true, name: true, brandId: true } }),
     loadReviewQueuePage(id, filters, CARDS_PER_PAGE),
     pendingPosts(id),
     user.role === "admin"
@@ -52,9 +52,9 @@ export default async function ReviewPage({
       : 0,
   ]);
   if (!campaign) notFound();
-  // Look-alikes are only looked for among creators this person may see.
+  // Look-alikes are only looked for among this campaign's brand: a person another brand works with is no duplicate here (9 Dec 2026).
   const [duplicates, records, insights] = await Promise.all([
-    findPossibleDuplicates(shown, scope.influencers),
+    findPossibleDuplicates(shown, (withinBrand(scope, campaign.brandId) ?? scope).influencers),
     trackRecordFor(shown.map((item) => item.influencerId), scope),
     loadProfileInsights(shown.flatMap((item) => item.profiles.map(({ id, platform }) => ({ id, platform }))), new Date()),
   ]);

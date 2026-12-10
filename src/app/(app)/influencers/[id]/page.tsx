@@ -266,7 +266,7 @@ export default async function InfluencerPage({
 
       {notice === "exists" ? (
         <p role="status" className="card mb-4 px-4 py-2.5 text-sm">
-          That profile or Amazon handle was already in the system, so you were taken to the existing creator instead of creating a duplicate.
+          That profile or Amazon handle was already in Setu, so the same creator was used instead of making a duplicate. If you picked a campaign, they are now in it.
         </p>
       ) : null}
 

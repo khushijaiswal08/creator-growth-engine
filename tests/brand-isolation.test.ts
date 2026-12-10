@@ -341,7 +341,7 @@ for (const [mine, theirs] of [
 
     // Forged Server Actions against the other brand's records change nothing.
     const ids = actionIds();
-    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction", "saveConnectionsMonth", "suggestConnectionsMatch", "saveAmazonCreatorDetails", "searchAttributionCreators", "linkAttributionName", "markNotCreator", "uploadAttributionProducts", "removeAttributionUpload", "uploadAttributionReport", "uploadConnectionsFile", "linkConnectionsName", "markConnectionsNotCreator", "searchConnectionsCreators", "getCreatorCard", "previewCreatorBinAction", "previewCampaignBinAction", "setCreatorBinnedAction"]) {
+    for (const name of ["updateCreatorStatus", "decideGift", "approveGiftItems", "markDelivered", "setInfluencerArchived", "reviewContent", "archiveContent", "saveAttributionLink", "archiveAttributionLink", "uploadBusinessReport", "sendToAmazon", "previewForAmazon", "inviteBackToCampaign", "applyTidyUp", "undoTidy", "saveCreatorInsight", "refreshPublicNumbers", "deleteCampaign", "setCampaignArchived", "checkMarketplaceFieldsAction", "saveConnectionsMonth", "suggestConnectionsMatch", "saveAmazonCreatorDetails", "searchAttributionCreators", "linkAttributionName", "markNotCreator", "uploadAttributionProducts", "removeAttributionUpload", "uploadAttributionReport", "uploadConnectionsFile", "linkConnectionsName", "markConnectionsNotCreator", "searchConnectionsCreators", "getCreatorCard", "previewCreatorBinAction", "previewCampaignBinAction", "setCreatorBinnedAction", "saveStatusNoteAction", "previewCreatorLink"]) {
       assert.ok(ids.has(name), `action id for ${name} found in the build`);
     }
     const before = {
@@ -382,6 +382,14 @@ for (const [mine, theirs] of [
     }
     assert.match(await (await callAction(cookie, ids.get("previewCreatorBinAction")!, [me.influencerId])).text(), /gift order/, "the own brand's creator gets the question with its counts");
     await callAction(cookie, ids.get("setCreatorBinnedAction")!, [other.influencerId, true]);
+    // The Status column's own note (9 Dec 2026): writing one on the other brand's creator, or a forged shape, is refused.
+    await callAction(cookie, ids.get("saveStatusNoteAction")!, [other.creatorId, "forged note"]);
+    await callAction(cookie, ids.get("saveStatusNoteAction")!, [{ id: other.creatorId }, 12345]);
+    // Reading a pasted link on the Add creator form (9 Dec 2026): the other brand's creator is never named or linked.
+    const otherLink = await (await callAction(cookie, ids.get("previewCreatorLink")!, [`https://www.instagram.com/${theirs}_creator/`])).text();
+    assert.doesNotMatch(otherLink, new RegExp(`${theirs} creator|${other.influencerId}`), "previewCreatorLink tells nothing about the other brand's creator");
+    await callAction(cookie, ids.get("previewCreatorLink")!, [{ url: "forged" }]);
+    if (mine === "ridhi") assert.match(await (await callAction(cookie, ids.get("previewCreatorLink")!, [`https://www.instagram.com/${mine}_creator/`])).text(), new RegExp(me.influencerId), "the own brand's creator is linked");
     // Creator-supplied numbers and a refresh of public numbers aimed at the other brand's profile.
     await callAction(cookie, ids.get("saveCreatorInsight")!, [other.profileId, { reach7d: "100", reach30d: "9999", profileViews30d: "5", usAudiencePct: "50", evidence: "forged", note: "forged", asOf: "2026-10-01" }]);
     await callAction(cookie, ids.get("refreshPublicNumbers")!, [other.profileId]);
@@ -484,6 +492,7 @@ for (const [mine, theirs] of [
     assert.equal(afterwards.asset.status, before.asset.status, "file not approved by a forged call");
     assert.equal(afterwards.asset.archived, false, "file not removed by a forged call");
     assert.equal(afterwards.creator.status, before.creator.status, "status unchanged by a forged call");
+    assert.equal(afterwards.creator.statusNote, null, "no status note written on the other brand's creator by a forged call");
     assert.equal(afterwards.gift.status, before.gift.status, "gift unchanged by a forged call");
     assert.equal(afterwards.gift.mcfSentAt, null, "the other brand's gift not sent to Amazon by a forged call");
     assert.equal(afterwards.influencer.archived, false, "creator not archived by a forged call");

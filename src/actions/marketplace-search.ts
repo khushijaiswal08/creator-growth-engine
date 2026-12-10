@@ -30,7 +30,10 @@ import { loadSuppressions } from "@/lib/suppression";
  * contacted.
  */
 
-/** Where a creator from the search already stands in the portal. */
+/**
+ * Where a creator from the search stands for this campaign's brand: "in_portal" means in another campaign of the
+ * same brand. A creator another brand works with counts as "new" here (9 Dec 2026: the brands share creators).
+ */
 export type RowStatus = "new" | "in_portal" | "in_campaign" | "do_not_contact";
 export type SearchRow = MarketplaceRow & { status: RowStatus };
 export type SearchAccount = { igUsername: string | null; source: "login" | "env" };
@@ -48,16 +51,16 @@ export type AddResult =
 const NOT_CONNECTED = "Instagram Creator Marketplace is not connected. An admin can connect it in Admin › Connected Instagram account.";
 const LOGIN_EXPIRED = "The Facebook connection has expired. Connect Instagram again in Admin › Connected Instagram account.";
 
-type Gate = { ok: true; userId: string; caller: MarketplaceCaller; account: SearchAccount } | { ok: false; error: string; notConnected?: boolean };
+type Gate = { ok: true; userId: string; brandId: string; caller: MarketplaceCaller; account: SearchAccount } | { ok: false; error: string; notConnected?: boolean };
 
 async function gate(campaignId: string): Promise<Gate> {
   const user = await requireUser();
   if (user.role !== "admin") return { ok: false, error: "Only an admin can search the Instagram Creator Marketplace." };
-  const campaign = await db.campaign.findFirst({ where: { id: campaignId, ...allowed(user).campaigns }, select: { id: true } });
+  const campaign = await db.campaign.findFirst({ where: { id: campaignId, ...allowed(user).campaigns }, select: { id: true, brandId: true } });
   if (!campaign) return { ok: false, error: "This campaign no longer exists." };
   const connection = await marketplaceConnection();
   if (!connection) return { ok: false, error: NOT_CONNECTED, notConnected: true };
-  return { ok: true, userId: user.id, caller: { token: connection.token, igUserId: connection.igUserId }, account: { igUsername: connection.igUsername, source: connection.source } };
+  return { ok: true, userId: user.id, brandId: campaign.brandId, caller: { token: connection.token, igUserId: connection.igUserId }, account: { igUsername: connection.igUsername, source: connection.source } };
 }
 
 /** Meta's message (already free of secrets), or the fallback. A Facebook Login token that stopped working is told as such. */
@@ -82,7 +85,7 @@ export async function searchMarketplaceAction(campaignId: string, filtersInput: 
   } catch (error) {
     return { ok: false, error: failure(error, "The Instagram Creator Marketplace search failed.", checked.account) };
   }
-  const rows = await withStatus(campaignId, page.rows);
+  const rows = await withStatus(campaignId, checked.brandId, page.rows);
   return {
     ok: true,
     rows,
@@ -94,24 +97,28 @@ export async function searchMarketplaceAction(campaignId: string, filtersInput: 
   };
 }
 
-/** Marks who is already in the portal, already in this campaign, or on the do-not-contact list. */
-async function withStatus(campaignId: string, rows: MarketplaceRow[]): Promise<SearchRow[]> {
+/**
+ * Marks who is already in this campaign, in another campaign of the same brand, or on the do-not-contact list.
+ * Only this brand's links are read, so another brand's campaigns never show and never stop a pick.
+ */
+async function withStatus(campaignId: string, brandId: string, rows: MarketplaceRow[]): Promise<SearchRow[]> {
   if (rows.length === 0) return [];
   const handles = rows.map((row) => row.username);
   const [profiles, suppressions] = await Promise.all([
     db.socialProfile.findMany({
       where: { platform: "instagram", handle: { in: handles } },
-      select: { handle: true, influencer: { select: { campaigns: { where: { campaignId }, select: { id: true } } } } },
+      select: { handle: true, influencer: { select: { campaigns: { where: { campaign: { brandId } }, select: { campaignId: true } } } } },
     }),
     loadSuppressions(rows.map((row) => ({ email: null, profiles: [{ platform: "instagram" as const, handle: row.username }] }))),
   ]);
-  const known = new Map(profiles.map((profile) => [profile.handle, profile.influencer.campaigns.length > 0]));
+  const links = new Map(profiles.map((profile) => [profile.handle, profile.influencer.campaigns.map((link) => link.campaignId)]));
   return rows.map((row) => {
+    const brandLinks = links.get(row.username) ?? [];
     const status: RowStatus = suppressions.reasonFor({ email: null, profiles: [{ platform: "instagram", handle: row.username }] })
       ? "do_not_contact"
-      : known.get(row.username)
+      : brandLinks.includes(campaignId)
         ? "in_campaign"
-        : known.has(row.username)
+        : brandLinks.length > 0
           ? "in_portal"
           : "new";
     return { ...row, status };
@@ -135,10 +142,12 @@ export async function creatorInsightsAction(campaignId: string, username: string
 
 /**
  * Sends the creators a person ticked into the campaign as Discovered, through
- * the normal checks (already in the portal, do-not-contact list). Creators
- * already in the portal are counted as such without asking Meta, as the normal
- * checks would not add them anyway. Each other one's profile and follower count
- * is read from Meta first; AI fit scoring and a person's decision in the Review
+ * the normal checks (already in this brand's campaigns, do-not-contact list).
+ * Creators already in this brand's campaigns are counted as such without asking
+ * Meta, as the normal checks would not add them anyway. A creator Setu has only
+ * through another brand is added as they are (their profile is already stored,
+ * so Meta is not asked either). Each new one's profile and follower count is
+ * read from Meta first; AI fit scoring and a person's decision in the Review
  * queue follow as for any discovered creator.
  */
 export async function addMarketplaceCreatorsToReviewAction(campaignId: string, usernames: unknown, filtersInput?: unknown): Promise<AddResult> {
@@ -151,15 +160,21 @@ export async function addMarketplaceCreatorsToReviewAction(campaignId: string, u
   const filters = filtersInput === undefined ? null : parseMarketplaceFilters(filtersInput);
   if (filters && !filters.ok) return { ok: false, error: filters.error };
 
-  // Already in the portal: admitCandidates would not add them to this campaign, so no Meta call is spent on them.
-  const knownRows = await db.socialProfile.findMany({ where: { platform: "instagram", handle: { in: handles } }, select: { handle: true } });
-  const known = new Set(knownRows.map((row) => row.handle));
+  // Already in this brand's campaigns: admitCandidates would not add them, so no Meta call is spent on them.
+  // Already stored through another brand only: admitCandidates adds them as they are, so no Meta call either.
+  const storedRows = await db.socialProfile.findMany({
+    where: { platform: "instagram", handle: { in: handles } },
+    select: { handle: true, influencer: { select: { campaigns: { where: { campaign: { brandId: checked.brandId } }, select: { id: true }, take: 1 } } } },
+  });
+  const known = new Set(storedRows.filter((row) => row.influencer.campaigns.length > 0).map((row) => row.handle));
+  const stored = new Set(storedRows.map((row) => row.handle));
   const knownOutcomes = Object.fromEntries([...known].map((handle) => [handle, "known" as const]));
-  const toFetch = handles.filter((handle) => !known.has(handle));
-  if (toFetch.length === 0) return { ok: true, added: 0, alreadyKnown: known.size, skipped: 0, outcomes: knownOutcomes, detailsMissing: 0 };
+  const toFetch = handles.filter((handle) => !stored.has(handle));
+  const storedElsewhere = handles.filter((handle) => stored.has(handle) && !known.has(handle));
+  if (toFetch.length === 0 && storedElsewhere.length === 0) return { ok: true, added: 0, alreadyKnown: known.size, skipped: 0, outcomes: knownOutcomes, detailsMissing: 0 };
 
   const counter = { attempts: 0 };
-  const candidates: Candidate[] = [];
+  const candidates: Candidate[] = storedElsewhere.map((handle) => bareProfile("meta_marketplace", "instagram", handle));
   const withoutDetails = new Set<string>();
   let stop: MetaGraphError | null = null;
   await mapLimit(

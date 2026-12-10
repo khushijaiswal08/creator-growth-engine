@@ -24,6 +24,7 @@ import { suggestedTemplate } from "@/lib/next-action";
 import { giftsToApprove, ownOutreach, sharedBrandTargets } from "@/lib/outreach-stats";
 import { contentRateFor, previousPeriod, resolvePeriod } from "@/lib/performance-stats";
 import { pickFor } from "@/lib/rachna";
+import { remindersFromIn } from "@/lib/reminders-from";
 import { isWarmth, warmthRank } from "@/lib/reply-reader";
 import { requireUser } from "@/lib/session";
 import { connectionProblems } from "@/lib/connection-health";
@@ -87,7 +88,9 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   const ccRow = { AND: [CREATOR_CONNECTIONS_ROW] };
   const ccWhere = { campaign: openCampaign, influencer: { archived: false }, ...ccRow };
   // Everything due in any queue, for the queue, Creator Connections and Hot counts.
-  const dueAny = dueWhere(view, DUE_STATUSES, now);
+  // Reminders from before the brand's "start fresh" time stay off, the same as on the bell.
+  const fresh = await remindersFromIn(view);
+  const dueAny = dueWhere(view, DUE_STATUSES, now, fresh);
 
   const narrowed = { ...(amazonOnly ? ccRow : {}), ...(hotOnly ? { replyWarmth: "hot" } : {}) };
 
@@ -99,7 +102,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
         activeQueue && activeQueue !== queue.key
           ? []
           : db.campaignCreator.findMany({
-              where: { ...dueWhere(view, queue.statuses, now), ...narrowed },
+              where: { ...dueWhere(view, queue.statuses, now, fresh), ...narrowed },
               orderBy: { nextActionDueAt: "asc" },
               take: showAll ? ALL : PER_QUEUE,
               select: {

@@ -7,6 +7,7 @@ import { allowed } from "@/lib/brand-scope";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/session";
 import { parseCreatorStatus, statusChangeText } from "@/lib/status";
+import { saveStatusNote, type StatusNoteResult } from "@/lib/status-note";
 
 type ActionResult = { ok: true } | { ok: false; error: string };
 
@@ -51,4 +52,16 @@ export async function updateCreatorStatus(
   revalidatePath(`/influencers/${current.influencerId}`);
   revalidatePath("/today");
   return { ok: true };
+}
+
+/**
+ * Saves the team's own note in the Status column of the Creators list, or clears it with an empty note.
+ * Limited to the account's brand (src/lib/status-note.ts); the creator's real status is never changed.
+ */
+export async function saveStatusNoteAction(campaignCreatorId: string, note: string): Promise<StatusNoteResult> {
+  const user = await requireUser();
+  const id = typeof campaignCreatorId === "string" ? campaignCreatorId : "";
+  const result = await saveStatusNote(id, note, { userId: user.id, userName: user.name, scope: allowed(user) });
+  if (result.ok) revalidatePath("/influencers");
+  return result;
 }

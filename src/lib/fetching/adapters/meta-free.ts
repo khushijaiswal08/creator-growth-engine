@@ -1,7 +1,7 @@
 import { reserveHashtag, toHashtag } from "@/lib/hashtag-quota";
 import { redactSecrets } from "@/lib/meta-graph";
 import { normalizeHandle } from "@/lib/profile-url";
-import type { Brief, Candidate, CreatorSource, DiscoveryResult, DiscoveryStep, PublicPost } from "../types";
+import type { Brief, Candidate, CreatorSource, DiscoveryResult, DiscoveryStep, ProfileData, PublicPost } from "../types";
 import { bareProfile, clip, emailInText, matchesNegative } from "./shared";
 
 /**
@@ -262,6 +262,45 @@ export async function recentPublicPosts(handle: string, deadline?: number): Prom
   return { ok: true, posts: postsFrom(found.media?.data ?? []) };
 }
 
+/** How long adding a creator may wait for Instagram's numbers: well inside Netlify's 10-second limit. */
+export const ENRICH_BUDGET_MS = 6_000;
+
+export type InstagramEnrichOutcome = "found" | "not_professional" | "not_configured" | "rate_limited" | "token" | "unavailable" | "timeout";
+
+/** Plain notes kept on the profile when Instagram's numbers could not be read (9 Dec 2026). */
+export const ENRICH_NOTES: Record<Exclude<InstagramEnrichOutcome, "found">, string> = {
+  not_professional: "Instagram only shares numbers for business or creator accounts, and this one is personal, so followers were not read.",
+  not_configured: "Instagram is not connected yet (the Meta key is missing), so followers were not read.",
+  rate_limited: "Instagram's hourly limit was reached, so followers were not read. Use Refresh public numbers later.",
+  token: "The Meta key has expired, so followers were not read. An admin needs to renew it.",
+  unavailable: "Instagram could not be reached, so followers were not read. Use Refresh public numbers later.",
+  timeout: "Instagram took too long to answer, so followers were not read. Use Refresh public numbers later.",
+};
+
+/**
+ * Followers, name, bio, website, latest post and engagement for one Instagram handle through Business Discovery,
+ * whatever CREATOR_SOURCE says, for a creator added from a pasted link (9 Dec 2026). Never throws and never waits
+ * past `budgetMs`: on any failure the profile comes back bare, with a note saying why, so adding is never blocked.
+ */
+export async function enrichInstagramProfile(handle: string, budgetMs = ENRICH_BUDGET_MS): Promise<{ profile: ProfileData; outcome: InstagramEnrichOutcome }> {
+  const bare = bareProfile("manual", "instagram", handle);
+  const failed = (outcome: Exclude<InstagramEnrichOutcome, "found">) => ({ profile: { ...bare, fetchNote: ENRICH_NOTES[outcome] }, outcome });
+  const { token, businessId } = metaCredentials();
+  if (!token || !businessId) return failed("not_configured");
+  try {
+    const found = await businessDiscovery(makeCaller(token, Date.now() + budgetMs), businessId, bare.handle, true);
+    if (!found) return failed("not_professional");
+    const candidate: ProfileData = { ...bareProfile("meta_free", "instagram", bare.handle), fetchedAt: new Date() };
+    fillFromDiscovery(candidate, found);
+    return { profile: candidate, outcome: "found" };
+  } catch (error) {
+    if (error instanceof RateLimited) return failed("rate_limited");
+    if (error instanceof TokenInvalid) return failed("token");
+    if (error instanceof MetaOutOfTime) return failed("timeout");
+    return failed("unavailable");
+  }
+}
+
 const emptyReport = (): MetaReport => ({
   hashtags: [],
   oembed: { calls: 0, withAuthor: 0, withoutAuthor: 0, failed: 0 },
@@ -461,6 +500,7 @@ export const metaFreeSource: CreatorSource = {
   },
 
   async enrichProfile(platform, handle) {
+    if (platform === "instagram") return (await enrichInstagramProfile(handle)).profile;
     return bareProfile("meta_free", platform, handle);
   },
 };

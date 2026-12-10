@@ -255,6 +255,10 @@ before(async () => {
             },
           });
         }
+        // 9 Dec 2026, adding a creator from a pasted link: a personal account, Meta's rate limit, a Meta that answers too late.
+        if (named?.startsWith("personal_")) return send(400, { error: { code: 110, message: "Invalid user id" } });
+        if (named?.startsWith("limited_")) return send(400, { error: { code: 4, message: "(#4) Application request limit reached" } });
+        if (named?.startsWith("slow_")) await new Promise((resolve) => setTimeout(resolve, 900));
         if (named) {
           return send(200, {
             business_discovery: { username: named, name: `Name of ${named}`, biography: "Home and textiles.", followers_count: 5000, media: { data: [{ caption: "Spring table", permalink: "https://www.instagram.com/p/x/", timestamp: "2026-09-30T10:00:00+0000", like_count: 100, comments_count: 10 }] } },
@@ -3516,7 +3520,9 @@ test("Creator Marketplace: reads pages with the after cursor, adds new creators 
   const { user, campaign } = await makeUserAndCampaign("marketplace-ok", ["table linens"]);
   await db.campaign.update({ where: { id: campaign.id }, data: { negativeKeywords: ["giveaway only"] } });
   await db.suppression.create({ data: { platform: "instagram", handle: "mk_blocked", reason: "asked us to stop" } });
-  const known = await db.influencer.create({ data: { name: "Already here", profiles: { create: { platform: "instagram", handle: "mk_known" } } } });
+  // Already in an earlier campaign of the same brand ("test"): known. (Only another brand having them would not stop the add.)
+  const earlier = await db.campaign.create({ data: { name: "marketplace-ok-earlier", brandId: "test", brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const known = await db.influencer.create({ data: { name: "Already here", profiles: { create: { platform: "instagram", handle: "mk_known" } }, campaigns: { create: { campaignId: earlier.id, status: "contacted" } } } });
 
   marketplace.mode = "ok";
   marketplace.requests.length = 0;
@@ -3641,7 +3647,8 @@ test("Creator Marketplace live search: one page of rows with the cursor, a creat
   // Picked creators: added as Discovered with Meta's details; the known one and the do-not-contact one are not added.
   const { user, campaign } = await makeUserAndCampaign("marketplace-pick", ["table linens"]);
   await db.suppression.create({ data: { platform: "instagram", handle: "mk_pick_blocked", reason: "asked us to stop" } });
-  await db.influencer.create({ data: { name: "Known pick", profiles: { create: { platform: "instagram", handle: "mk_pick_known" } } } });
+  const pickEarlier = await db.campaign.create({ data: { name: "marketplace-pick-earlier", brandId: "test", brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  await db.influencer.create({ data: { name: "Known pick", profiles: { create: { platform: "instagram", handle: "mk_pick_known" } }, campaigns: { create: { campaignId: pickEarlier.id, status: "contacted" } } } });
   const details = await withMarketplaceEnv({}, () => Promise.all(["mk_pick_new", "mk_pick_known", "mk_pick_blocked"].map((name) => getCreatorInsights(caller, name))));
   const picked = await admitPickedCreators({ campaignId: campaign.id, userId: user.id, candidates: details.map((item) => marketplaceCandidate(item!)), filters, quotaUsed: 3, note: null });
   assert.deepEqual([picked.added, picked.alreadyKnown, picked.skipped], [1, 1, 1]);
@@ -3652,6 +3659,115 @@ test("Creator Marketplace live search: one page of rows with the cursor, a creat
   assert.deepEqual([run.status, run.found, run.added, run.quotaUsed, run.cursor], ["completed", 3, 1, 3, null], "a finished run the job tick never picks up");
   assert.match(run.note ?? "", /Picked by hand from a Creator Marketplace search \(creators in IN; verified only\)/);
   assert.equal(JSON.stringify(run).includes(PAGE_TOKEN), false);
+});
+
+test("Shared creators (9 Dec 2026): a creator only another brand works with is added to this brand's campaign as they are; only the same brand's earlier campaigns make them known; do-not-contact still blocks", async () => {
+  const { admitPickedCreators } = await import("@/lib/discovery");
+  const { bareProfile } = await import("@/lib/fetching/adapters/shared");
+  const { user, campaign } = await makeUserAndCampaign("shared-creators", ["table linens"]);
+  const make = (name: string, brandId: string) => db.campaign.create({ data: { name, brandId, brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const [sameBrandEarlier, otherBrand] = await Promise.all([make("shared-creators-earlier", "test"), make("shared-creators-other-brand", "shared-other")]);
+  const person = (handle: string, data: Record<string, unknown> = {}, links: { campaignId: string; status: CreatorStatus }[] = []) =>
+    db.influencer.create({ data: { name: `Person ${handle}`, ...data, profiles: { create: { platform: "instagram", handle, followers: 4321 } }, campaigns: { create: links } } });
+  const other = await person("sh_other", {}, [{ campaignId: otherBrand.id, status: "contacted" }]);
+  await person("sh_same", {}, [{ campaignId: sameBrandEarlier.id, status: "product_shipped" }]);
+  const loose = await person("sh_none");
+  const blacklisted = await person("sh_blacklisted", {}, [{ campaignId: otherBrand.id, status: "blacklisted" }]);
+  await person("sh_dnc_email", { email: "stop@shared.example" }, [{ campaignId: otherBrand.id, status: "contacted" }]);
+  await db.suppression.create({ data: { email: "stop@shared.example", reason: "asked us to stop" } });
+  await person("sh_binned", { archived: true }, [{ campaignId: otherBrand.id, status: "contacted" }]);
+  // One person with two handles: one link, not two.
+  const twin = await person("sh_twin_a", {}, [{ campaignId: otherBrand.id, status: "completed" }]);
+  await db.socialProfile.create({ data: { influencerId: twin.id, platform: "tiktok", handle: "sh_twin_b" } });
+
+  const people = await db.influencer.count();
+  const candidates = [
+    ...["sh_other", "sh_same", "sh_none", "sh_blacklisted", "sh_dnc_email", "sh_binned", "sh_twin_a"].map((handle) => bareProfile("meta_marketplace", "instagram", handle)),
+    bareProfile("meta_marketplace", "tiktok", "sh_twin_b"),
+  ];
+  const picked = await admitPickedCreators({ campaignId: campaign.id, userId: user.id, candidates, filters: null, quotaUsed: 0, note: null });
+  assert.deepEqual(picked.outcomes, {
+    sh_other: "added",
+    sh_same: "known",
+    sh_none: "added",
+    sh_blacklisted: "blocked",
+    sh_dnc_email: "blocked",
+    sh_binned: "known",
+    sh_twin_a: "added",
+    "tiktok:sh_twin_b": "added",
+  });
+  assert.deepEqual([picked.added, picked.alreadyKnown, picked.skipped], [3, 2, 2], "three people attached (the twin once)");
+  assert.equal(await db.influencer.count(), people, "nobody is created twice");
+
+  // The other brand's creator is the same person, now also in this campaign as Discovered, with the run noted.
+  const link = await db.campaignCreator.findUniqueOrThrow({ where: { campaignId_influencerId: { campaignId: campaign.id, influencerId: other.id } } });
+  assert.deepEqual([link.status, link.discoveryRunId], ["discovered", picked.runId]);
+  const stillTheirs = await db.campaignCreator.findUniqueOrThrow({ where: { campaignId_influencerId: { campaignId: otherBrand.id, influencerId: other.id } } });
+  assert.equal(stillTheirs.status, "contacted", "the other brand's link is untouched");
+  assert.equal((await db.socialProfile.findUniqueOrThrow({ where: { platform_handle: { platform: "instagram", handle: "sh_other" } } })).followers, 4321, "the shared profile is not overwritten");
+  const activity = await db.activity.findMany({ where: { influencerId: other.id } });
+  assert.deepEqual(activity.map((entry) => [entry.kind, entry.campaignCreatorId]), [["added_to_campaign", link.id]], "logged on this campaign only; no 'creator created'");
+  assert.ok(!activity.some((entry) => entry.body?.includes("shared-creators-other-brand")), "the other brand's campaign is never named");
+  assert.equal(await db.campaignCreator.count({ where: { campaignId: campaign.id, influencerId: loose.id } }), 1);
+  assert.equal(await db.campaignCreator.count({ where: { campaignId: campaign.id, influencerId: twin.id } }), 1);
+  assert.equal(await db.campaignCreator.count({ where: { campaignId: campaign.id, influencerId: blacklisted.id } }), 0);
+  const run = await db.discoveryRun.findUniqueOrThrow({ where: { id: picked.runId } });
+  assert.deepEqual([run.added, run.alreadyKnown, run.skipped], [3, 2, 2]);
+
+  // Picked again: now they are in this campaign, so known; nothing new is written.
+  const again = await admitPickedCreators({ campaignId: campaign.id, userId: user.id, candidates: [bareProfile("meta_marketplace", "instagram", "sh_other")], filters: null, quotaUsed: 0, note: null });
+  assert.deepEqual([again.added, again.alreadyKnown, again.outcomes.sh_other], [0, 1, "known"]);
+
+  // The Marketplace screen: "in portal" means in this brand; creators only another brand has can be sent.
+  const action = readFileSync("src/actions/marketplace-search.ts", "utf8");
+  assert.ok(action.includes("where: { campaign: { brandId } }") && action.includes("brandId: checked.brandId"), "row status and the pre-check read this brand's links only");
+  const screen = readFileSync("src/components/marketplace-search.tsx", "utf8");
+  assert.ok(screen.includes('in_portal: "Already in your campaigns"') && !screen.includes("already in the portal"));
+});
+
+test("Shared creators (9 Dec 2026): Add creator never warns about another brand, and the CSV import names the same brand's earlier campaigns only", async () => {
+  const page = readFileSync("src/app/(app)/influencers/new/page.tsx", "utf8");
+  assert.ok(!/another brand|other team/i.test(page), "no other-brand warning on Add creator");
+  assert.ok(page.includes("Already in your campaign") && page.includes("is not in any of your campaigns yet"));
+  assert.match(
+    page,
+    /campaignCreator\.findFirst\(\{ where: \{ influencerId: profile\.influencerId, status: \{ in: \[\.\.\.SEND_BLOCKED_STATUSES\] \} \}/,
+    "a creator marked Unsubscribed or Blacklisted in any brand gets the Do not contact pill on Add creator",
+  );
+  const messages = readFileSync("src/actions/messages.ts", "utf8");
+  assert.match(
+    messages,
+    /campaignCreator\.findFirst\(\{ where: \{ influencerId: creator\.influencerId, status: \{ in: \[\.\.\.SEND_BLOCKED_STATUSES\] \} \}/,
+    "no message to a creator who opted out or was blocked in any brand's campaign",
+  );
+  const preview = readFileSync("src/lib/creator-preview.ts", "utf8");
+  assert.ok(!preview.includes('kind: "other"'), "the paste preview treats another brand's creator as new");
+  const form = readFileSync("src/components/add-influencer-form.tsx", "utf8");
+  assert.ok(!/another brand|that team/i.test(form));
+
+  const { importCreators } = await import("@/lib/creator-import");
+  const { allowed } = await import("@/lib/brand-scope");
+  const { CREATOR_STATUS_LABELS } = await import("@/lib/status");
+  const { user } = await makeUserAndCampaign("shared-import", ["home decor"]);
+  const make = (name: string, brandId: string) => db.campaign.create({ data: { name, brandId, brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const [earlier, target, theirs] = await Promise.all([make("Shared import earlier", "shared-a"), make("Shared import new", "shared-a"), make("Shared import theirs", "shared-b")]);
+  const shared = await db.influencer.create({
+    data: {
+      name: "Shared Person",
+      profiles: { create: { platform: "instagram", handle: "shared_import" } },
+      campaigns: { create: [{ campaignId: earlier.id, status: "contacted" }, { campaignId: theirs.id, status: "completed" }] },
+    },
+  });
+  const onlyTheirs = await db.influencer.create({ data: { name: "Their Person", profiles: { create: { platform: "instagram", handle: "shared_import_theirs" } }, campaigns: { create: { campaignId: theirs.id, status: "completed" } } } });
+  const csv = ["handle,platform", "shared_import,instagram", "shared_import_theirs,instagram"].join("\n");
+  const report = await importCreators(csv, { userId: user.id, scope: allowed({ id: user.id, brandId: "shared-a", viewBrand: "shared-a" }), fallbackCampaignId: target.id, fileName: "shared.csv" });
+  assert.ok(report.ok);
+  const notesOf = (handle: string) => report.details.find((row) => row.handle === handle)?.notes.join(" ") ?? "";
+  assert.ok(notesOf("shared_import").includes(`Already in your campaign "Shared import earlier" as ${CREATOR_STATUS_LABELS.contacted}.`));
+  assert.ok(!JSON.stringify(report).includes("Shared import theirs"), "the other brand's campaign is never named");
+  assert.ok(!/another brand|other team/i.test(notesOf("shared_import_theirs")));
+  // Both are added to the new campaign all the same.
+  assert.equal(await db.campaignCreator.count({ where: { campaignId: target.id, influencerId: { in: [shared.id, onlyTheirs.id] } } }), 2);
 });
 
 test("Creator Marketplace: a bad token (190), missing permission, missing settings and Meta's rate limit each stop with a clear message", async () => {
@@ -3905,7 +4021,7 @@ test("Dark theme: every colour token has a dark value, the theme is set before p
   assert.deepEqual([...leftovers("src"), ...leftovers("public")], [], "the old name is gone from everything people see");
 });
 
-test("Message window: Product type, then the exact product by its real name, only from the campaign brand; {product} gets colour and type", async () => {
+test("product words: {product} gets colour and type; product labels can be told apart", async () => {
   const { productPhrase, productLabel, distinctLabels, fillTemplate } = await import("@/lib/template");
   assert.equal(productPhrase({ title: "Pillow Cover", color: "Aquamarine Blue" }), "our Aquamarine Blue Pillow Cover");
   assert.equal(productPhrase({ title: " Tablecloth ", color: null }), "our Tablecloth");
@@ -3923,15 +4039,29 @@ test("Message window: Product type, then the exact product by its real name, onl
   assert.equal(productLabel({ title: "Napkins", color: "Sage", size: "Set of 4", listingName: null }), "Sage · Napkins · Set of 4");
   const vars = { name: "Maya", handle: "", platform: "Instagram", sender: "Khushi", product: productPhrase(ruffle), brand: "", selection_link: "", upload_link: "", amazon_link: "" };
   assert.equal(fillTemplate("Just following up about gifting you {product}.", vars), "Just following up about gifting you our Aquamarine Blue Pillow Cover.");
-  const action = readFileSync("src/actions/messages.ts", "utf8");
-  assert.ok(action.includes('db.product.groupBy({ by: ["title"], where: { brandId, giftable: true, archived: false }'), "types: one brand only, giftable and live");
-  assert.ok(action.includes("where: { brandId: sendable.creator.campaign.brandId, giftable: true, archived: false, ...kindWhere([type]) }"), "products: the creator's campaign brand only, giftable and live (old and new kind names alike)");
-  const fn = action.slice(action.indexOf("export async function productsForMessage"));
-  assert.ok(fn.indexOf("requireUser()") > 0 && fn.indexOf("loadSendable(campaignCreatorId, allowed(user))") > 0 && fn.indexOf("loadSendable(") < fn.indexOf("db.product.findMany"), "signed in, and only for a creator this person may message, before any product is read");
+});
+
+test("Message window (9 Dec 2026): no Product dropdown, {product} reads naturally without one, Copy & open Instagram and a plain Open Instagram", async () => {
+  const { fillTemplate, remainingPlaceholders, withoutProduct } = await import("@/lib/template");
+  const vars = { name: "Maya", handle: "maya", platform: "Instagram", sender: "Khushi", product: "", brand: "Ridhi", selection_link: "", upload_link: "", amazon_link: "" };
+  const fill = (body: string) => fillTemplate(withoutProduct(body), vars);
+  assert.equal(fill("we think {product} would sit well in your home."), "we think a piece from our collection would sit well in your home.");
+  assert.equal(fill("Just following up about gifting you {product}."), "Just following up about gifting you a piece from our collection.");
+  assert.equal(fill("Thank you so much for creating with our {product}."), "Thank you so much for creating with our pieces.");
+  assert.equal(fill("that {product} is right and your {product} arrived"), "that a piece from our collection is right and your piece arrived");
+  assert.deepEqual(remainingPlaceholders(fill("Hi {name}, {product} for {brand}")), [], "never a raw placeholder");
+  assert.equal(withoutProduct("No product here {name}."), "No product here {name}.", "other placeholders untouched");
+
   const dialog = readFileSync("src/components/message-button.tsx", "utf8");
-  assert.ok(/<NativeSelect\s+id="msg-product-type"/.test(dialog), "the type is a dropdown");
-  assert.ok(/<NativeSelect\s+id="msg-product"\s/.test(dialog), "the exact product is a dropdown");
-  assert.ok(dialog.includes("Other (type it)"), "free text stays possible");
+  for (const gone of ['id="msg-product', "productsForMessage", "Other (type it)", "cge:last-product"]) assert.ok(!dialog.includes(gone), `${gone} is gone`);
+  assert.ok(dialog.includes("fillTemplate(giftProduct ? template.body : withoutProduct(template.body)"), "the creator's chosen product still fills {product}");
+  assert.ok(dialog.includes('"Copy & open Instagram"') && />\s*Open Instagram\s*</.test(dialog), "two buttons");
+  const open = dialog.slice(dialog.indexOf("function openInstagram()"), dialog.indexOf("if (outcome) {"));
+  assert.ok(open.includes("messageUrl(instagram.platform, instagram.handle)") && !open.includes("logOutboundMessage") && !open.includes("execCommand"), "Open Instagram only opens: nothing copied or logged");
+  const buttons = dialog.slice(dialog.indexOf("<DialogFooter>", dialog.indexOf("msg-body")));
+  assert.equal((buttons.match(/variant="action"/g) ?? []).length, 2, "both buttons are pink");
+  const messages = readFileSync("src/actions/messages.ts", "utf8");
+  assert.ok(!messages.includes("productsForMessage") && !messages.includes("productTypes"), "the server no longer lists products for the window");
 });
 
 test("automatic Amazon orders: off by default, only brands with keys an admin switched on, after the hold, within the 24-hour cap, and never twice", async () => {
@@ -6515,4 +6645,423 @@ test("The bin on the Creators and Campaigns rows: asks first with what is linked
   const button = readFileSync("src/components/bin-button.tsx", "utf8");
   assert.ok(button.includes("<Dialog open={open}") && button.includes("Nothing is deleted."), "the bin asks first and says nothing is deleted");
   assert.ok(!/\.delete(Many)?\(/.test(readFileSync("src/lib/bin.ts", "utf8")), "the bin never deletes a row");
+});
+
+test("The Status column on the Creators list: the team's own note shows instead of the journey status, never changes it, stays inside the brand and is logged (9 Dec 2026)", async () => {
+  const { saveStatusNote, cleanStatusNote, STATUS_NOTE_MAX } = await import("@/lib/status-note");
+  const { loadCreatorsList, creatorsParams } = await import("@/lib/creators-list");
+  const { allowed } = await import("@/lib/brand-scope");
+  const { user, campaign } = await makeUserAndCampaign("status-note", ["runner"]);
+  const scope = allowed({ id: user.id, brandId: "test", viewBrand: null });
+  const who = { userId: user.id, userName: "Yahika", scope };
+
+  // Typed notes are made tidy: one line, trimmed, at most 80 characters; anything that is not text is empty.
+  assert.equal(cleanStatusNote("  Interested,\n  paid  "), "Interested, paid");
+  assert.equal(cleanStatusNote("x".repeat(200)).length, STATUS_NOTE_MAX);
+  assert.equal(cleanStatusNote(12345), "");
+  assert.equal(cleanStatusNote({ note: "x" }), "");
+
+  const creator = await makeCreator(campaign.id, "note_maya", { status: "replied" });
+  // The list knows each row's campaign link and its journey status.
+  const list = await loadCreatorsList(scope, creatorsParams({ q: "note_maya" }));
+  assert.equal(list.statuses.get(creator.influencerId)?.id, creator.id);
+  assert.equal(list.statuses.get(creator.influencerId)?.status, "replied");
+  assert.equal(list.statuses.get(creator.influencerId)?.statusNote, null, "no note: the automatic status shows");
+
+  // Saving a note keeps the real status, records who and when, and logs it.
+  assert.deepEqual(await saveStatusNote(creator.id, "  Interested, paid ", who), { ok: true, note: "Interested, paid" });
+  let saved = await db.campaignCreator.findUniqueOrThrow({ where: { id: creator.id } });
+  assert.equal(saved.statusNote, "Interested, paid");
+  assert.equal(saved.statusNoteBy, "Yahika");
+  assert.ok(saved.statusNoteAt);
+  assert.equal(saved.status, "replied", "a note never changes the creator's status");
+  const logged = await db.activity.findFirstOrThrow({ where: { campaignCreatorId: creator.id }, orderBy: { createdAt: "desc" } });
+  assert.deepEqual([logged.kind, logged.body, logged.userId], ["note", 'Status note set to "Interested, paid".', user.id]);
+
+  // The journey moves on: the note stays as written.
+  await db.campaignCreator.update({ where: { id: creator.id }, data: { status: "product_shipped" } });
+  assert.equal((await loadCreatorsList(scope, creatorsParams({ q: "note_maya" }))).statuses.get(creator.influencerId)?.statusNote, "Interested, paid");
+
+  // The same note again writes and logs nothing.
+  const count = await db.activity.count({ where: { campaignCreatorId: creator.id } });
+  assert.equal((await saveStatusNote(creator.id, "Interested, paid", who)).ok, true);
+  assert.equal(await db.activity.count({ where: { campaignCreatorId: creator.id } }), count);
+
+  // Clearing it brings back the automatic status.
+  assert.deepEqual(await saveStatusNote(creator.id, "   ", who), { ok: true, note: null });
+  saved = await db.campaignCreator.findUniqueOrThrow({ where: { id: creator.id } });
+  assert.deepEqual([saved.statusNote, saved.statusNoteAt, saved.statusNoteBy, saved.status], [null, null, null, "product_shipped"]);
+  assert.equal((await db.activity.findFirstOrThrow({ where: { campaignCreatorId: creator.id }, orderBy: { createdAt: "desc" } })).body, "Status note cleared; the automatic status (Product shipped) shows again.");
+
+  // Another brand's link does not exist for this person, and nothing about it changes.
+  const elsewhere = await db.campaign.create({ data: { name: "status-note-elsewhere", brandId: "elsewhere", brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const theirs = await db.campaignCreator.create({ data: { campaignId: elsewhere.id, influencerId: creator.influencerId, status: "agreed" } });
+  assert.deepEqual(await saveStatusNote(theirs.id, "forged", who), { ok: false, error: "That creator is not one you can change." });
+  assert.equal((await db.campaignCreator.findUniqueOrThrow({ where: { id: theirs.id } })).statusNote, null);
+  // The row never shows the other brand's link, even when it is the most recent.
+  await db.campaignCreator.update({ where: { id: theirs.id }, data: { statusNote: "their note" } });
+  assert.equal((await loadCreatorsList(scope, creatorsParams({ q: "note_maya" }))).statuses.get(creator.influencerId)?.id, creator.id);
+
+  // The action checks the person and the account's brand; the page has the column; the cell keeps the journey status in view.
+  const action = readFileSync("src/actions/campaign-creators.ts", "utf8");
+  assert.match(action, /export async function saveStatusNoteAction[\s\S]*?await requireUser\(\)[\s\S]*?scope: allowed\(user\)/, "the action is signed in and limited to the account's brand");
+  const lib = readFileSync("src/lib/status-note.ts", "utf8");
+  assert.ok(!/\bstatus:\s*(?!true)/.test(lib.slice(lib.indexOf("tx.campaignCreator.update"), lib.indexOf("logActivity(tx"))), "saving a note writes only the note's own columns");
+  const page = readFileSync("src/app/(app)/influencers/page.tsx", "utf8");
+  assert.ok(page.includes("<TableHead>Status</TableHead>") && page.includes("<StatusNoteCell"), "the Creators list has a Status column");
+  const cell = readFileSync("src/components/status-note-cell.tsx", "utf8");
+  assert.ok(cell.includes("Journey: {auto}") && cell.includes("edited") && cell.includes("<CreatorStatusPill"), "a note is marked edited and the journey status stays visible");
+  const migrations = readdirSync("prisma/migrations").filter((name) => name.endsWith("_status_note"));
+  assert.equal(migrations.length, 1);
+  assert.doesNotMatch(readFileSync(`prisma/migrations/${migrations[0]}/migration.sql`, "utf8"), /DROP|UPDATE|NOT NULL/i, "the migration only adds empty columns");
+});
+
+test("The Status column sticks to the campaign link the team wrote a note on, even when another campaign is newer (9 Dec 2026)", async () => {
+  const { saveStatusNote } = await import("@/lib/status-note");
+  const { loadCreatorsList, creatorsParams } = await import("@/lib/creators-list");
+  const { allowed } = await import("@/lib/brand-scope");
+  const { user, campaign } = await makeUserAndCampaign("status-note-stick", ["runner"]);
+  const scope = allowed({ id: user.id, brandId: "test", viewBrand: null });
+  const creator = await makeCreator(campaign.id, "note_priya", { status: "replied" });
+  assert.equal((await saveStatusNote(creator.id, "Interested, paid", { userId: user.id, userName: "Yahika", scope })).ok, true);
+
+  // She joins a second campaign of the same brand, and that link moves on after the note was written.
+  const other = await db.campaign.create({ data: { name: "status-note-stick-b", brandId: "test", brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const later = await db.campaignCreator.create({ data: { campaignId: other.id, influencerId: creator.influencerId, status: "contacted" } });
+  await db.campaignCreator.update({ where: { id: later.id }, data: { status: "product_shipped" } });
+  let shown = (await loadCreatorsList(scope, creatorsParams({ q: "note_priya" }))).statuses.get(creator.influencerId);
+  assert.equal(shown?.id, creator.id, "the noted link stays in the list");
+  assert.equal(shown?.statusNote, "Interested, paid");
+
+  // Clearing the note lets the most recently active campaign show again.
+  await saveStatusNote(creator.id, "", { userId: user.id, userName: "Yahika", scope });
+  await db.campaignCreator.update({ where: { id: later.id }, data: { status: "content_expected" } });
+  shown = (await loadCreatorsList(scope, creatorsParams({ q: "note_priya" }))).statuses.get(creator.influencerId);
+  assert.equal(shown?.id, later.id);
+
+  const lib = readFileSync("src/lib/creators-list.ts", "utf8");
+  assert.ok(lib.includes('orderBy: [{ statusNoteAt: { sort: "desc", nulls: "last" } }, { updatedAt: "desc" }, { id: "asc" }]'), "links with a note come first");
+});
+
+test("Start fresh: a brand's old reminders leave Home and the bell, new ones still show, other brands and every status stay as they were (9 Dec 2026)", async () => {
+  const { runAutomations } = await import("@/lib/automation");
+  const { allowed } = await import("@/lib/brand-scope");
+  const { DUE_STATUSES, dueWhere, freshWhere } = await import("@/lib/due");
+  const A = "fresh-a";
+  const B = "fresh-b";
+  const now = new Date();
+  const ago = (days: number) => new Date(now.getTime() - days * DAY_MS);
+  const cutoff = ago(2);
+  const user = await db.user.create({ data: { name: "fresh", email: "fresh@example.com", passwordHash: "x" } });
+  const campaign = (brandId: string) => db.campaign.create({ data: { name: `fresh ${brandId}`, brandId, brief: "Gift linens.", nicheKeywords: [], negativeKeywords: [] } });
+  const [campaignA, campaignB] = await Promise.all([campaign(A), campaign(B)]);
+  const oldReply = { status: "replied", nextAction: "Answer the creator", nextActionDueAt: ago(30), waitingOn: "team" } as const;
+
+  // Brand A: an old reply, an old reply that got a new message after the cutoff, and a follow-up that falls due after it.
+  const oldA = await makeCreator(campaignA.id, "fresh_old_a", oldReply);
+  const newReplyA = await makeCreator(campaignA.id, "fresh_new_reply_a", oldReply);
+  const followUpA = await makeCreator(campaignA.id, "fresh_follow_up_a", { status: "contacted", lastContactedAt: ago(5) });
+  await db.message.createMany({
+    data: [
+      { campaignCreatorId: oldA.id, userId: user.id, channel: "dm", direction: "inbound", body: "old", sentAt: ago(30) },
+      { campaignCreatorId: newReplyA.id, userId: user.id, channel: "dm", direction: "inbound", body: "new", sentAt: ago(1) },
+    ],
+  });
+  // Brand B (like MWC) has no cutoff: its old reply stays.
+  const oldB = await makeCreator(campaignB.id, "fresh_old_b", oldReply);
+  const fresh = { [A]: cutoff };
+
+  // The daily run must not bring the old item back, and must not change it.
+  await runAutomations("manual", now);
+  const after = await db.campaignCreator.findMany({ where: { id: { in: [oldA.id, newReplyA.id, oldB.id] } }, select: { status: true, nextActionDueAt: true } });
+  for (const row of after) assert.deepEqual([row.status, row.nextActionDueAt?.getTime()], ["replied", ago(30).getTime()], "the old due time and the status are kept");
+  assert.equal((await readCreator(followUpA.id)).status, "follow_up_due");
+
+  const dueIds = async (brandId: string | null, cutoffs: Record<string, Date>, extra: Record<string, unknown> = {}) =>
+    (await db.campaignCreator.findMany({ where: { ...dueWhere(allowed({ id: user.id, brandId, viewBrand: null }), DUE_STATUSES, now, cutoffs), ...extra }, select: { id: true } }))
+      .map((row) => row.id)
+      .filter((id) => [oldA.id, newReplyA.id, followUpA.id, oldB.id].includes(id))
+      .sort();
+  const sorted = (...ids: string[]) => [...ids].sort();
+
+  // Without a cutoff everything due shows, as before.
+  assert.deepEqual(await dueIds(null, {}), sorted(oldA.id, newReplyA.id, followUpA.id, oldB.id));
+  // Brand A's view: the old reply is gone, the new reply and the new follow-up show.
+  assert.deepEqual(await dueIds(A, fresh), sorted(newReplyA.id, followUpA.id));
+  // Brand B's view and the all-brands view: B is untouched, A uses its own cutoff.
+  assert.deepEqual(await dueIds(B, fresh), [oldB.id]);
+  assert.deepEqual(await dueIds(null, fresh), sorted(newReplyA.id, followUpA.id, oldB.id));
+  // A page's own AND (Creator Connections on Home) adds to the rule instead of replacing it.
+  assert.deepEqual(await dueIds(null, fresh, { AND: [{ influencer: { archived: false } }] }), sorted(newReplyA.id, followUpA.id, oldB.id));
+  // Another brand's cutoff never narrows a view it is not in; no cutoff in view means no extra rule at all.
+  assert.deepEqual(await dueIds(B, { [A]: now }), [oldB.id]);
+  assert.equal(freshWhere(allowed({ id: user.id, brandId: B, viewBrand: null }), fresh), null);
+  assert.equal(freshWhere(allowed({ id: user.id, brandId: null, viewBrand: null }), {}), null);
+  // Statuses were never touched by any of this.
+  assert.equal((await readCreator(oldA.id)).status, "replied");
+
+  // The bell (shell) and Home both pass each brand's cutoff; the script touches only Ridhi and CPC, and only remindersFrom.
+  for (const file of ["src/app/(app)/layout.tsx", "src/app/(app)/today/page.tsx"]) {
+    const source = readFileSync(file, "utf8");
+    assert.ok(source.includes("remindersFromIn(view)") && !/dueWhere\([^)]*now\)/.test(source), `${file} applies the start-fresh time`);
+  }
+  const script = readFileSync("scripts/start-fresh-reminders.ts", "utf8");
+  assert.ok(script.includes('START_FRESH_BRANDS = ["ridhi", "cotton-print-club"]') && !script.includes('"mwc"'), "MWC keeps every reminder");
+  assert.ok(!/campaignCreator\.(update|delete|create)|\$executeRaw/.test(script), "the script never changes a creator");
+  const migrations = readdirSync("prisma/migrations").filter((name) => name.endsWith("_reminders_from"));
+  assert.equal(migrations.length, 1);
+  assert.doesNotMatch(readFileSync(`prisma/migrations/${migrations[0]}/migration.sql`, "utf8"), /DROP|UPDATE|NOT NULL/i, "the migration only adds an empty column");
+});
+
+test("Ridhi's Creator ranking has no Amazon filters; CPC, MWC and the all-brands view keep them", async () => {
+  const { amazonFiltersShown, clearedParams, filterPanel, rankingParams, rankingQuery, withoutAmazonFilters } = await import("@/lib/ranking");
+  assert.equal(amazonFiltersShown({ brandId: "ridhi" }), false);
+  assert.equal(amazonFiltersShown({ brandId: "cotton-print-club" }), true);
+  assert.equal(amazonFiltersShown({ brandId: "mwc" }), true);
+  assert.equal(amazonFiltersShown({ brandId: null }), true, "an admin looking at all brands keeps them");
+
+  // Amazon choices in the address are dropped; the other filters stay.
+  const asked = rankingParams({ tier: "gold,none", gmv: "yes", links: "sold", posted: "yes", q: "anya" });
+  const cleaned = withoutAmazonFilters(asked);
+  assert.deepEqual(cleaned, { ...asked, tier: [], gmv: "any", links: "any" });
+  const query = rankingQuery(cleaned);
+  assert.equal(query.tier ?? query.gmv ?? query.links, undefined);
+  assert.equal(query.posted, "yes");
+
+  const context = { owners: [], campaigns: [], tiers: ["gold"], platforms: [], linksAvailable: true };
+  const titles = (amazon?: boolean) => filterPanel(clearedParams(asked), context, amazon === undefined ? {} : { amazon }).map((group) => group.title);
+  assert.ok(titles().includes("Amazon and sales"), "the default keeps the Amazon group (Creators list, CPC, MWC)");
+  assert.ok(!titles(false).includes("Amazon and sales"));
+  assert.equal(titles(false).length, titles().length - 1, "only the Amazon group goes");
+
+  // The page and its CSV both apply the rule from the view.
+  for (const file of ["src/app/(app)/influencers/ranking/page.tsx", "src/app/(app)/influencers/ranking/export/route.ts"]) {
+    const source = readFileSync(file, "utf8");
+    assert.match(source, /amazonFiltersShown\(view\)/, `${file} decides from the view`);
+    assert.match(source, /withoutAmazonFilters\(asked\)/, `${file} ignores Amazon choices in the address`);
+  }
+  assert.match(readFileSync("src/app/(app)/influencers/ranking/page.tsx", "utf8"), /\{ amazon \}\)/, "the panel leaves the Amazon group out");
+});
+
+test("Ridhi's Creator ranking has no Amazon sorts or Amazon columns either (9 Dec 2026)", async () => {
+  const { sortGroupsFor, withoutAmazonFilters, rankingParams, SORT_GROUPS } = await import("@/lib/ranking");
+  assert.deepEqual(sortGroupsFor(true), SORT_GROUPS);
+  const ridhi = sortGroupsFor(false).flatMap((group) => group.keys);
+  for (const key of ["links", "perDollar", "gmv", "tier"]) assert.ok(!ridhi.includes(key as never), `${key} is not in Ridhi's Sort menu`);
+  assert.ok(ridhi.includes("giftValue"), "gift value stays");
+  assert.equal(withoutAmazonFilters(rankingParams({ sort: "tier" })).sort, rankingParams({}).sort);
+  assert.equal(withoutAmazonFilters(rankingParams({ sort: "followers" })).sort, "followers");
+  const page = readFileSync("src/app/(app)/influencers/ranking/page.tsx", "utf8");
+  assert.ok(page.includes("sortGroupsFor(amazon)") && page.includes("{amazon ? (") && page.includes("amazon && row.tier"));
+});
+
+test("Creators list: the Campaign drop-down shows one campaign's creators, only the brand's own campaigns (9 Dec 2026)", async () => {
+  const { campaignChoiceGroups } = await import("@/lib/creators-list");
+  const groups = campaignChoiceGroups([
+    { id: "c1", name: "Christmas", brandId: "ridhi", status: "active" },
+    { id: "c2", name: "Diwali", brandId: "ridhi", status: "completed" },
+    { id: "c3", name: "Old test", brandId: "ridhi", status: "archived" },
+    { id: "c4", name: "Draft one", brandId: "ridhi", status: "draft" },
+  ]);
+  assert.deepEqual(groups.map((group) => group.label), ["Running", "Finished", "In the Bin"]);
+  assert.deepEqual(groups[0].options.map((option) => option.label), ["Christmas", "Draft one"]);
+  const all = campaignChoiceGroups([{ id: "c1", name: "Christmas", brandId: "ridhi", status: "active" }], (brandId) => `${brandId} · `);
+  assert.equal(all[0].options[0].label, "ridhi · Christmas");
+  assert.deepEqual(campaignChoiceGroups([]), []);
+
+  const page = readFileSync("src/app/(app)/influencers/page.tsx", "utf8");
+  assert.ok(page.includes('id="creators-campaign"') && page.includes('name="campaign"') && page.includes('hidden(["campaign"])'), "the drop-down sends the same campaign filter and keeps the other choices");
+  assert.ok(page.includes("All campaigns"));
+  const list = readFileSync("src/lib/creators-list.ts", "utf8");
+  // The choices come from the brand scope, and the filter itself is checked inside it (a forged id finds nothing).
+  assert.ok(list.includes("db.campaign.findMany({ where: view.campaigns, select: { id: true, name: true, brandId: true, status: true }"));
+  assert.ok(list.includes("if (f.campaign) link.push({ campaignId: f.campaign });") && list.includes("campaigns: { some: { AND: [view.creators, link] } }"));
+  // With one campaign chosen, the Status column shows that campaign's status.
+  assert.ok(list.includes("statusLinksFor(pageIds, view, params.filters.campaign)") && list.includes("campaignId ? { campaignId } : {}"));
+});
+
+test("Pasted Instagram link: followers come from Business Discovery whatever CREATOR_SOURCE says, and any failure falls back without blocking", async () => {
+  const { enrichProfile, profileFields } = await import("@/lib/add-creator");
+  const { enrichInstagramProfile, ENRICH_NOTES } = await import("@/lib/fetching/adapters/meta-free");
+  const before = process.env.CREATOR_SOURCE;
+  process.env.CREATOR_SOURCE = "manual";
+  try {
+    const found = await enrichProfile("instagram", "bd_maya");
+    assert.deepEqual([found.followers, found.name, found.bio, found.source, found.engagementRate], [5000, "Name of bd_maya", "Home and textiles.", "meta_free", 2.2]);
+    assert.ok(found.fetchedAt && found.lastPostUrl === "https://www.instagram.com/p/x/" && found.fetchNote === null);
+    assert.equal(profileFields(found).source, "meta_free", "a fetched row is credited to Meta");
+
+    // A personal account: Business Discovery has nothing, so the profile is bare, "manual", with a plain note.
+    const personal = await enrichProfile("instagram", "personal_ria");
+    assert.deepEqual([personal.followers, personal.fetchedAt, personal.fetchNote, profileFields(personal).source], [null, null, ENRICH_NOTES.not_professional, "manual"]);
+    const limited = await enrichProfile("instagram", "limited_ria");
+    assert.deepEqual([limited.followers, limited.fetchNote], [null, ENRICH_NOTES.rate_limited]);
+
+    // A Meta that answers too late: given up at the deadline, never waiting for Meta.
+    const started = Date.now();
+    const slow = await enrichInstagramProfile("slow_ria", 300);
+    assert.equal(slow.outcome, "timeout");
+    assert.ok(Date.now() - started < 800, "the deadline is kept");
+    assert.equal(slow.profile.fetchNote, ENRICH_NOTES.timeout);
+    // The add path's own deadline stays well inside Netlify's 10 seconds.
+    const meta = readFileSync("src/lib/fetching/adapters/meta-free.ts", "utf8");
+    assert.ok(meta.includes("export const ENRICH_BUDGET_MS = 6_000;") && meta.includes("makeCaller(token, Date.now() + budgetMs)"));
+
+    // No Meta key: no call at all, and the note says so.
+    const token = process.env.META_ACCESS_TOKEN;
+    delete process.env.META_ACCESS_TOKEN;
+    const calls = graphCalls.length;
+    try {
+      const bare = await enrichProfile("instagram", "bd_nokey");
+      assert.deepEqual([bare.followers, bare.fetchNote, graphCalls.length], [null, ENRICH_NOTES.not_configured, calls]);
+    } finally {
+      process.env.META_ACCESS_TOKEN = token;
+    }
+    // TikTok and YouTube links still go to the configured source, unchanged.
+    const tiktok = await enrichProfile("tiktok", "bd_tok");
+    assert.deepEqual([tiktok.followers, tiktok.source, tiktok.fetchNote], [null, "manual", null]);
+
+    // CREATOR_SOURCE=meta_free: a failed look is not repeated through the adapter (one Meta call, one 6 s budget).
+    process.env.CREATOR_SOURCE = "meta_free";
+    const callsBefore = graphCalls.length;
+    const once = await enrichProfile("instagram", "personal_ria");
+    assert.deepEqual([once.followers, once.fetchNote], [null, ENRICH_NOTES.not_professional]);
+    const personalCalls = graphCalls.length - callsBefore;
+    process.env.CREATOR_SOURCE = "manual";
+    const callsManual = graphCalls.length;
+    await enrichProfile("instagram", "personal_ria");
+    assert.equal(personalCalls, graphCalls.length - callsManual, "meta_free asks Meta no more often than manual");
+  } finally {
+    if (before === undefined) delete process.env.CREATOR_SOURCE;
+    else process.env.CREATOR_SOURCE = before;
+  }
+});
+
+test("Add creator from a link: followers saved, typed followers only when nothing was fetched, missing figures filled without overwriting", async () => {
+  const { addCreator, parseTypedFollowers, TYPED_FOLLOWERS_NOTE } = await import("@/lib/add-creator");
+  const { ENRICH_NOTES } = await import("@/lib/fetching/adapters/meta-free");
+  const { allowed } = await import("@/lib/brand-scope");
+  const user = await db.user.create({ data: { name: "link add", email: "link-add@example.com", passwordHash: "x" } });
+  const campaign = await db.campaign.create({ data: { name: "Link add CPC", brandId: "cotton-print-club", brief: "Gift linens.", nicheKeywords: [], negativeKeywords: [] } });
+  const who = { userId: user.id, scope: allowed({ id: user.id, brandId: "cotton-print-club", viewBrand: "cotton-print-club" }) };
+  const base = { amazonHandle: "", name: null, email: null, location: null, campaignId: campaign.id };
+  const profileOf = (handle: string) => db.socialProfile.findUniqueOrThrow({ where: { platform_handle: { platform: "instagram", handle } } });
+
+  assert.deepEqual(parseTypedFollowers("12,400"), { ok: true, value: 12_400 });
+  assert.deepEqual(parseTypedFollowers(" 12.4K "), { ok: true, value: 12_400 });
+  assert.deepEqual(parseTypedFollowers("1.2m"), { ok: true, value: 1_200_000 });
+  assert.deepEqual(parseTypedFollowers(""), { ok: true, value: null });
+  for (const junk of ["lots", "-5", "12k followers", "99999999999"]) assert.equal(parseTypedFollowers(junk).ok, false, junk);
+  assert.equal((await addCreator({ ...base, url: "https://www.instagram.com/link_junk/", followers: "lots" }, who)).ok, false, "a bad figure is refused before anything is written");
+  assert.equal(await db.socialProfile.count({ where: { handle: "link_junk" } }), 0);
+
+  // A professional account: Instagram's figures are saved, the typed box is ignored, the public posts are kept.
+  const pro = await addCreator({ ...base, url: "https://www.instagram.com/link_pro/", followers: "99" }, who);
+  assert.ok(pro.ok && !pro.existed);
+  const proProfile = await profileOf("link_pro");
+  assert.deepEqual([proProfile.followers, proProfile.source, proProfile.fetchNote, proProfile.engagementRate], [5000, "meta_free", null, 2.2]);
+  assert.equal((await db.influencer.findUniqueOrThrow({ where: { id: pro.influencerId } })).name, "Name of link_pro", "the name comes from Instagram when none was typed");
+  assert.equal(await db.profilePost.count({ where: { socialProfileId: proProfile.id } }), 1);
+
+  // A personal account with a typed figure: kept, marked manual, with a note saying it was typed.
+  const personal = await addCreator({ ...base, url: "https://www.instagram.com/personal_link/", followers: "12.4K", name: "Ria" }, who);
+  assert.ok(personal.ok);
+  const personalProfile = await profileOf("personal_link");
+  assert.deepEqual([personalProfile.followers, personalProfile.source, personalProfile.lastFetchedAt, personalProfile.fetchNote], [12_400, "manual", null, TYPED_FOLLOWERS_NOTE]);
+  // Without a typed figure the note says why Instagram shared nothing; adding still worked.
+  assert.ok((await addCreator({ ...base, url: "https://www.instagram.com/personal_bare/" }, who)).ok);
+  const bare = await profileOf("personal_bare");
+  assert.deepEqual([bare.followers, bare.fetchNote], [null, ENRICH_NOTES.not_professional]);
+  // Meta's rate limit never blocks adding either.
+  assert.ok((await addCreator({ ...base, url: "https://www.instagram.com/limited_link/" }, who)).ok);
+
+  // Already in Setu without followers (an old manual row): pasting the link again fills the missing figures only.
+  const old = await db.influencer.create({ data: { name: "Old Row", profiles: { create: { platform: "instagram", handle: "link_old", bio: "Typed bio" } } } });
+  const again = await addCreator({ ...base, url: "https://www.instagram.com/link_old/" }, who);
+  assert.ok(again.ok && again.existed && again.influencerId === old.id);
+  const filled = await profileOf("link_old");
+  assert.deepEqual([filled.followers, filled.source, filled.bio, filled.engagementRate], [5000, "meta_free", "Typed bio", 2.2], "followers filled, the typed bio kept");
+  assert.equal((await db.influencer.findUniqueOrThrow({ where: { id: old.id } })).name, "Old Row", "an existing name is never replaced");
+
+  // Followers someone typed by hand are never overwritten, and Instagram is not even asked.
+  await db.influencer.create({ data: { name: "Typed Row", profiles: { create: { platform: "instagram", handle: "link_typed", followers: 777 } } } });
+  assert.ok((await addCreator({ ...base, url: "https://www.instagram.com/link_typed/", followers: "5" }, who)).ok);
+  assert.equal((await profileOf("link_typed")).followers, 777);
+  assert.equal(graphCalls.filter((call) => call.includes("link_typed")).length, 0);
+
+  // A known personal account without followers: the typed figure fills it.
+  await db.influencer.create({ data: { name: "Personal Old", profiles: { create: { platform: "instagram", handle: "personal_old" } } } });
+  assert.ok((await addCreator({ ...base, url: "https://www.instagram.com/personal_old/", followers: "3,100" }, who)).ok);
+  const personalOld = await profileOf("personal_old");
+  assert.deepEqual([personalOld.followers, personalOld.source, personalOld.fetchNote], [3_100, "manual", TYPED_FOLLOWERS_NOTE]);
+
+  // The form sends the typed box through the same add.
+  const actions = readFileSync("src/actions/influencers.ts", "utf8");
+  assert.ok(actions.includes('followers: optionalField(formData, "followers")'));
+});
+
+test("Add creator form: a pasted link is read for name and followers, signed in, rate-limited and inside the person's brand", async () => {
+  const { previewCreatorLinkFor, PERSONAL_ACCOUNT_NOTE } = await import("@/lib/creator-preview");
+  const { addCreator } = await import("@/lib/add-creator");
+  const { followersAfterPreview, nameAfterPreview } = await import("@/lib/name-fill");
+  const { allowed } = await import("@/lib/brand-scope");
+  const person = (name: string) => db.user.create({ data: { name, email: `${name}@link-preview.example`, passwordHash: "x" } });
+  const [cpcUser, ridhiUser] = await Promise.all([person("cpc-preview"), person("ridhi-preview")]);
+  const cpc = allowed({ id: cpcUser.id, brandId: "cotton-print-club", viewBrand: "cotton-print-club" });
+  const ridhi = allowed({ id: ridhiUser.id, brandId: "ridhi", viewBrand: "ridhi" });
+  const cpcCampaign = await db.campaign.create({ data: { name: "Preview CPC", brandId: "cotton-print-club", brief: "x", nicheKeywords: [], negativeKeywords: [] } });
+  const added = await addCreator({ url: "https://www.instagram.com/preview_cpc/", amazonHandle: "", name: "CPC Secret Name", email: null, location: null, campaignId: cpcCampaign.id }, { userId: cpcUser.id, scope: cpc });
+  assert.ok(added.ok);
+
+  // A new professional account: name, followers and a bio snippet from Instagram; nothing written.
+  const before = await db.influencer.count();
+  const fresh = await previewCreatorLinkFor("https://www.instagram.com/preview_new/?hl=en", ridhi);
+  assert.ok(fresh.ok);
+  assert.deepEqual([fresh.handle, fresh.name, fresh.followers, fresh.professional, fresh.known, fresh.note], ["preview_new", "Name of preview_new", 5000, true, null, null]);
+  assert.equal(await db.influencer.count(), before, "a preview writes nothing");
+
+  // Another brand's creator: never named, their record never linked; only Instagram's own public figures are shown.
+  const theirs = await previewCreatorLinkFor("https://www.instagram.com/preview_cpc/", ridhi);
+  assert.ok(theirs.ok);
+  assert.equal(theirs.known, null);
+  assert.ok(!JSON.stringify(theirs).includes("CPC Secret Name") && !JSON.stringify(theirs).includes(added.influencerId));
+  // The own brand sees the link to their creator, and the saved figure without asking Instagram again.
+  const calls = graphCalls.length;
+  const mine = await previewCreatorLinkFor("https://www.instagram.com/preview_cpc/", cpc);
+  assert.ok(mine.ok);
+  assert.deepEqual([mine.known, mine.followers, graphCalls.length], [{ kind: "mine", id: added.influencerId, name: "CPC Secret Name" }, 5000, calls]);
+
+  // Personal account, other platforms, bad links: a plain note or error, never a crash.
+  const personal = await previewCreatorLinkFor("https://www.instagram.com/personal_preview/", ridhi);
+  assert.ok(personal.ok);
+  assert.deepEqual([personal.followers, personal.professional, personal.note], [null, false, PERSONAL_ACCOUNT_NOTE]);
+  const tiktok = await previewCreatorLinkFor("https://www.tiktok.com/@preview_tok", ridhi);
+  assert.ok(tiktok.ok && tiktok.followers === null && tiktok.note !== null);
+  assert.equal((await previewCreatorLinkFor("not a link", ridhi)).ok, false);
+
+  // The Name box: filled when empty or still holding the last filled name, never over what the person typed.
+  assert.equal(nameAfterPreview("", null, "Maya"), "Maya");
+  assert.equal(nameAfterPreview("  ", null, "Maya"), "Maya");
+  assert.equal(nameAfterPreview("Maya", "Maya", "Noah"), "Noah", "a name filled in by Setu is replaced by the next link's");
+  assert.equal(nameAfterPreview("Maya K", "Maya", "Noah"), "Maya K", "a name the person typed is kept");
+  assert.equal(nameAfterPreview("Typed", null, "Maya"), "Typed");
+  assert.equal(nameAfterPreview("", null, null), "");
+  assert.equal(nameAfterPreview("Brand A", "Brand A", null), "", "the last link's name is cleared when the new link gives none");
+  assert.equal(nameAfterPreview("Typed", "Brand A", null), "Typed", "a typed name stays when the new link gives none");
+  // The Followers box gets Instagram's figure the same way, so it is sent with the add even if Meta fails then.
+  assert.equal(followersAfterPreview("", null, 12400), "12400");
+  assert.equal(followersAfterPreview("12400", "12400", 800), "800");
+  assert.equal(followersAfterPreview("12.4K", "12400", 800), "12.4K", "a typed figure is kept");
+  assert.equal(followersAfterPreview("12400", "12400", null), "", "the last link's figure is cleared when the new link gives none");
+
+  // The action: signed in first, then the per-person limit, then the person's own brand scope.
+  const actions = readFileSync("src/actions/influencers.ts", "utf8");
+  const action = actions.slice(actions.indexOf("export async function previewCreatorLink"), actions.indexOf("export async function addProfileToInfluencer"));
+  const order = ["await requireUser()", "hitRateLimit(RATE_LIMITS.linkPreview, user.id)", "previewCreatorLinkFor(url, allowed(user))"].map((part) => action.indexOf(part));
+  assert.ok(order.every((at, index) => at > 0 && (index === 0 || at > order[index - 1])), "signed in, limited, then brand-scoped");
+  // The form reads on paste, on leaving the box and when opened with a link, and has the optional Followers box.
+  const form = readFileSync("src/components/add-influencer-form.tsx", "utf8");
+  assert.ok(form.includes("previewCreatorLink(url)") && form.includes("onPaste=") && form.includes("onBlur=") && form.includes("if (defaultUrl) void read(defaultUrl);"));
+  assert.ok(form.includes('name="followers"') && form.includes("nameAfterPreview(nameBox.value, lastFilledName.current, result?.ok ? result.name : null)"));
+  assert.ok(form.includes("ref={followersRef}") && form.includes("followersAfterPreview(followersBox.value, lastFilledFollowers.current, result?.ok ? result.followers : null)"));
 });

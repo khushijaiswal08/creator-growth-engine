@@ -788,7 +788,7 @@ async function DiscoveryView({ campaign }: { campaign: { id: string; nicheKeywor
                 <TableHead>Result</TableHead>
                 <TableHead className="text-right">Found</TableHead>
                 <TableHead className="text-right">New</TableHead>
-                <TableHead className="text-right">Known</TableHead>
+                <TableHead className="text-right">Already yours</TableHead>
                 <TableHead className="text-right">Skipped</TableHead>
                 <TableHead className="text-right">Quota</TableHead>
                 <TableHead>Note</TableHead>

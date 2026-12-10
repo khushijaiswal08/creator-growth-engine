@@ -9,6 +9,7 @@ import { DUE_STATUSES, QUEUES, dueWhere } from "@/lib/due";
 import { DAY_MS, startOfDayInZone, startOfWeekInZone } from "@/lib/format";
 import { giftsToApprove, sharedBrandTargets } from "@/lib/outreach-stats";
 import { RACHNA_INTRO_COOKIE, type RachnaCounts } from "@/lib/rachna";
+import { remindersFromIn } from "@/lib/reminders-from";
 import { requireUser } from "@/lib/session";
 import { SIDEBAR_COOKIE } from "@/lib/sidebar";
 
@@ -25,7 +26,8 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   // The figures the frame shows everywhere: what is due today, queue by queue (the bell), this person's week (the sidebar),
   // and the counts behind Rachna's quests and mood.
-  const dueNow = dueWhere(view, DUE_STATUSES, now);
+  // Each brand's "start fresh" time keeps reminders from before it off the bell, the same as on Home.
+  const dueNow = dueWhere(view, DUE_STATUSES, now, await remindersFromIn(view));
   const todayStart = startOfDayInZone(now);
   const [dueByStatus, weekMessages, targets, approvals] = await Promise.all([
     // Split by warmth too, so the hot count comes from the same rows, and with each group's earliest due date for the longest wait.

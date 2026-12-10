@@ -23,6 +23,7 @@ import { GIFT_VALUE_LABEL } from "@/lib/gift-value";
 import { withQuery } from "@/lib/query-string";
 import {
   activeFilterCount,
+  amazonFiltersShown,
   type BrandMoney,
   clearedParams,
   filterChips,
@@ -32,9 +33,10 @@ import {
   type RawRankingParams,
   rankingParams,
   rankingQuery,
-  SORT_GROUPS,
+  sortGroupsFor,
   SORTS,
   sortOrderWords,
+  withoutAmazonFilters,
 } from "@/lib/ranking";
 import { hasAttribution, reportStatusFor } from "@/lib/report-status";
 import { requireUser } from "@/lib/session";
@@ -59,7 +61,10 @@ const pageHref = (choice: RankingParams) => withQuery(PATH, { ...rankingQuery(ch
  */
 export default async function RankingPage({ searchParams }: { searchParams: Promise<RawRankingParams> }) {
   const view = viewed(await requireUser());
-  const choice = rankingParams(await searchParams);
+  // Ridhi's team does not use the Amazon filters: no Amazon group in the panel, and Amazon choices in the address are ignored.
+  const amazon = amazonFiltersShown(view);
+  const asked = rankingParams(await searchParams);
+  const choice = amazon ? asked : withoutAmazonFilters(asked);
   const [result, statuses] = await Promise.all([loadRanking(view, choice), reportStatusFor(view)]);
   const { rows, total, tiers, platforms, owners, campaigns, period } = result;
   const { sort, reversed, q, page } = choice;
@@ -79,7 +84,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
   const periodWords = period.range ? `${period.label.toLowerCase()} (${formatShortDay(period.range.from)} to ${formatDay(new Date(period.range.to.getTime() - 1))})` : "all time";
   const words = sortOrderWords(sort);
   const names = { owners, campaigns };
-  const groups = filterPanel(choice, { ...names, tiers, platforms, linksAvailable: statuses.some(hasAttribution) });
+  const groups = filterPanel(choice, { ...names, tiers, platforms, linksAvailable: statuses.some(hasAttribution) }, { amazon });
   const chips = filterChips(choice, names);
   const clearAll = pageHref(clearedParams(choice));
 
@@ -106,7 +111,8 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
         </Button>
       </PageHeader>
       <ReportTabs current="ranking" />
-      <ReportStatus statuses={statuses} />
+      {/* Ridhi's ranking has no Amazon parts at all: no Amazon report status line and no "upload the Amazon file" note. */}
+      {amazon ? <ReportStatus statuses={statuses} /> : null}
 
       {/* The Filter panel opens under this whole row (relative), so it never runs off the right edge. On a phone the
           search and the Filter button share the first row, and Sort by and Order each get the full width so their
@@ -122,15 +128,15 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
             Search
           </button>
         </form>
-        <RankingFilter key={JSON.stringify(query)} groups={groups} active={activeFilterCount(choice)} keep={{ sort: query.sort, dir: query.dir, q: query.q }} path={PATH} clearLabel="Clear filters" />
+        <RankingFilter key={`filter-${JSON.stringify(query)}`} groups={groups} active={activeFilterCount(choice)} keep={{ sort: query.sort, dir: query.dir, q: query.q }} path={PATH} clearLabel="Clear filters" />
         <SortSelects
-          key={JSON.stringify(query)}
+          key={`sort-${JSON.stringify(query)}`}
           path={PATH}
           keep={Object.fromEntries(Object.entries(query).filter(([name]) => name !== "sort" && name !== "dir"))}
           sort={sort}
           defaultSort="posts"
           reversed={reversed}
-          groups={SORT_GROUPS.map((group) => ({ label: group.label, options: group.keys.map((key) => ({ value: key, label: SORTS[key] + (key === "engagement" ? " (few have it)" : "") })) }))}
+          groups={sortGroupsFor(amazon).map((group) => ({ label: group.label, options: group.keys.map((key) => ({ value: key, label: SORTS[key] + (key === "engagement" ? " (few have it)" : "") })) }))}
           orderWords={words}
           idPrefix="ranking"
         />
@@ -153,7 +159,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
         <div className="mb-4" />
       )}
 
-      {noFile.length > 0 ? (
+      {amazon && noFile.length > 0 ? (
         <div className="mb-4 grid gap-2">
           {noFile.map((status) => (
             <NoAttributionNote key={status.brandId} brandName={named ? brandName(status.brandId) : undefined} />
@@ -173,22 +179,26 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
             </TableHead>
             <TableHead className="text-right">Content</TableHead>
             <TableHead className="text-right">Content rate</TableHead>
-            <TableHead className="text-right" title="Orders Amazon counted for this creator's tracking links">
-              Orders from our links
-            </TableHead>
-            <TableHead className="text-right" title="Sales Amazon counted for this creator's tracking links">
-              Sales from our links
-            </TableHead>
-            <TableHead className="text-right" title={`Sales from our links for every $1 of gifts (${GIFT_VALUE_LABEL})`}>
-              Sales per $ gifted
-            </TableHead>
+            {amazon ? (
+              <>
+                <TableHead className="text-right" title="Orders Amazon counted for this creator's tracking links">
+                  Orders from our links
+                </TableHead>
+                <TableHead className="text-right" title="Sales Amazon counted for this creator's tracking links">
+                  Sales from our links
+                </TableHead>
+                <TableHead className="text-right" title={`Sales from our links for every $1 of gifts (${GIFT_VALUE_LABEL})`}>
+                  Sales per $ gifted
+                </TableHead>
+              </>
+            ) : null}
             <TableHead>Last worked with</TableHead>
             <TableHead>Rachna says</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {shown.length === 0 ? (
-            <EmptyRow colSpan={12}>
+            <EmptyRow colSpan={amazon ? 12 : 9}>
               No creators match these filters.{" "}
               <Link href={clearAll} className="font-semibold text-accent-text hover:underline">
                 Clear all
@@ -205,7 +215,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
                       <CreatorName id={row.id} name={row.name} className="font-bold text-foreground hover:text-primary-text" />
                       <ProfileLinks profiles={row.profiles} inline />
                       {row.location ? <div className="text-xs font-medium text-muted-foreground">{row.location}</div> : null}
-                      {row.tier ? (
+                      {amazon && row.tier ? (
                         <div className="text-xs font-semibold text-foreground" title={row.gmvAsOf ? `Checked as of ${formatPlainDay(row.gmvAsOf)}` : "No “as of” date on file: from the old sheet, or typed in without one"}>
                           Amazon <span className="capitalize">{row.tier}</span>
                           {row.gmv !== null ? <span className="font-medium text-muted-foreground"> · own sales ${row.gmv.toLocaleString("en-US", { maximumFractionDigits: 0 })}/mo{row.gmvAsOf ? ` (as of ${formatPlainDay(row.gmvAsOf)})` : ""}</span> : null}
@@ -226,15 +236,19 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
                   {row.content || ""}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{row.rate === null ? "" : `${row.rate}%`}</TableCell>
-                <TableCell className="text-right tabular-nums">
-                  <MoneyLines money={row.money} show={(entry) => (entry.tracked ? String(entry.orders) : null)} />
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  <MoneyLines money={row.money} show={(entry) => (entry.tracked ? formatDollars(entry.salesUsd) : null)} />
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  <MoneyLines money={row.money} show={(entry) => (entry.perDollar === null ? null : `$${entry.perDollar.toFixed(1)}`)} />
-                </TableCell>
+                {amazon ? (
+                  <>
+                    <TableCell className="text-right tabular-nums">
+                      <MoneyLines money={row.money} show={(entry) => (entry.tracked ? String(entry.orders) : null)} />
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <MoneyLines money={row.money} show={(entry) => (entry.tracked ? formatDollars(entry.salesUsd) : null)} />
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <MoneyLines money={row.money} show={(entry) => (entry.perDollar === null ? null : `$${entry.perDollar.toFixed(1)}`)} />
+                    </TableCell>
+                  </>
+                ) : null}
                 <TableCell className="text-muted-foreground">
                   <div>{formatDay(row.lastCollaboration) || "Not yet"}</div>
                   <div className="text-xs">Added {formatDay(row.added)}</div>
@@ -253,7 +267,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
         </TableBody>
       </Table>
       <p className="mt-2 text-xs text-muted-foreground">
-        Gift value is the {GIFT_VALUE_LABEL.charAt(0).toLowerCase() + GIFT_VALUE_LABEL.slice(1)}; * means an older gift valued at today&apos;s price. Orders and sales come from the Amazon Attribution files; an empty cell means the creator has no tracking link with figures yet. Sales per $ gifted is also empty when no gift was sent in the period chosen. A creator who worked with more than one brand gets one line per brand. Creators with no figure for this sort are listed last.
+        Gift value is the {GIFT_VALUE_LABEL.charAt(0).toLowerCase() + GIFT_VALUE_LABEL.slice(1)}; * means an older gift valued at today&apos;s price.{amazon ? " Orders and sales come from the Amazon Attribution files; an empty cell means the creator has no tracking link with figures yet. Sales per $ gifted is also empty when no gift was sent in the period chosen." : ""} A creator who worked with more than one brand gets one line per brand. Creators with no figure for this sort are listed last.
       </p>
 
       {lastPage > 1 ? (

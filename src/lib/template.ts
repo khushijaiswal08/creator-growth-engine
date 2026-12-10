@@ -28,7 +28,7 @@ export const TEMPLATE_VAR_HELP: Record<TemplateVar, string> = {
   handle: "Their handle on the channel you send on.",
   platform: "Instagram, TikTok, YouTube or email.",
   sender: "Your name.",
-  product: "The product chosen in the Message window, or the one the creator picked.",
+  product: "The product the creator picked; before they pick, general words such as \"a piece from our collection\".",
   brand: "The campaign's brand.",
   selection_link: "The creator's own link to choose a gift.",
   upload_link: "Their link to send content files (once a gift is on its way).",
@@ -49,13 +49,26 @@ export function fillTemplate(body: string, vars: TemplateVars): string {
   return body.replace(PLACEHOLDER_RE, (match, key: TemplateVar) => (vars[key] ?? "").trim() || match);
 }
 
+/**
+ * For a message with no product to name (the Message window has no Product dropdown since 9 Dec 2026, and the
+ * creator has not picked one yet): {product} becomes general words, so the sentence still reads naturally.
+ * "our {product}" -> "our pieces", "your {product}" -> "your piece", any other -> "a piece from our collection".
+ * The stored template is not changed.
+ */
+export function withoutProduct(body: string): string {
+  return body
+    .replace(/\b(our|Our) \{product\}/g, "$1 pieces")
+    .replace(/\b(your|Your|the|The) \{product\}/g, "$1 piece")
+    .replace(/\{product\}/g, "a piece from our collection");
+}
+
 /** Placeholders still present in a message, i.e. not yet filled in. */
 export function remainingPlaceholders(text: string): TemplateVar[] {
   return [...new Set([...text.matchAll(PLACEHOLDER_RE)].map((match) => match[1] as TemplateVar))];
 }
 
 /**
- * What an exact product from the dropdown puts into {product}: its colour and type, e.g.
+ * What the creator's chosen product puts into {product}: its colour and type, e.g.
  * "our Aquamarine Blue Pillow Cover", so "gifting you {product}" and "{product} would sit well in your home"
  * name the real piece and still read naturally. (The Amazon listing name is up to 200 characters of search
  * keywords, which would read badly in a DM.)
@@ -66,7 +79,7 @@ export function productPhrase(product: { title: string; color: string | null }):
 }
 
 /**
- * The name shown in the Product dropdown: the Amazon listing name without the brand word at the start and
+ * The name shown in a product dropdown (gift entry): the Amazon listing name without the brand word at the start and
  * without the keyword tail after the first comma, so two pillow covers of the same colour (ruffle or plain)
  * can still be told apart. Falls back to colour, type and size when there is no listing name.
  */

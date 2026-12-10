@@ -2,6 +2,7 @@ import { Plus, Search, Trash2, Trophy, Upload, UserPlus, X } from "lucide-react"
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { AutoSubmitSelect } from "@/components/auto-submit-select";
 import { Avatar } from "@/components/avatar";
 import { BinButton } from "@/components/bin-button";
 import { CreatorName } from "@/components/creator-card";
@@ -9,10 +10,13 @@ import { EmptyRow, PageHeader, Panel } from "@/components/panel";
 import { ProfileLinks } from "@/components/profile-links";
 import { RankingFilter } from "@/components/ranking-filter";
 import { SortSelects } from "@/components/sort-selects";
+import { StatusNoteCell } from "@/components/status-note-cell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { withBase } from "@/lib/base-path";
 import { viewed } from "@/lib/brand-scope";
+import { brandShortName } from "@/lib/brands";
 import {
   CREATOR_SORT_GROUPS,
   CREATOR_SORTS,
@@ -26,13 +30,15 @@ import {
   creatorsPanel,
   creatorsParams,
   creatorsQuery,
+  campaignChoiceGroups,
   loadCreatorsList,
 } from "@/lib/creators-list";
-import { formatCents } from "@/lib/format";
+import { formatCents, formatDay } from "@/lib/format";
 import { withQuery } from "@/lib/query-string";
 import { type RawRankingParams, sortOrderWords } from "@/lib/ranking";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/session";
+import { STATUS_NOTE_MAX } from "@/lib/status-note";
 
 export const metadata: Metadata = { title: "Creators" };
 
@@ -50,7 +56,7 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
   const view = viewed(await requireUser());
   const choice = creatorsParams(await searchParams);
   const { q, archived: showArchived, page, sort, reversed } = choice;
-  const [{ rows: influencers, figures, matched, total, context }, binCount] = await Promise.all([
+  const [{ rows: influencers, figures, statuses, matched, total, context }, binCount] = await Promise.all([
     loadCreatorsList(view, choice),
     // How many creators are in the Bin (archived), for the Bin button.
     db.influencer.count({ where: { AND: [view.influencers, { archived: true }] } }),
@@ -71,6 +77,9 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
       .filter((entry): entry is [string, string] => Boolean(entry[1]) && !except.includes(entry[0]))
       .map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />);
   const words = sortOrderWords(sort);
+  // The Campaign drop-down: only campaigns in view (the brand's own); all brands at once puts the brand in front of each name.
+  const campaignGroups = campaignChoiceGroups(context.campaigns, view.brandId ? undefined : (brandId) => `${brandShortName(brandId)} · `);
+  const chosenCampaign = choice.filters.campaign;
   const narrowed = creatorsNarrowed(choice);
   const chips = creatorsChips(choice, context);
   const clearAll = firstPageHref(creatorsCleared(choice));
@@ -139,6 +148,30 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
             Search
           </button>
         </form>
+        <form id="creators-campaign" method="get" action={withBase(PATH)} className="col-span-2 min-w-0">
+          {hidden(["campaign"])}
+          <label className="grid gap-1 text-xs text-muted-foreground">
+            Campaign
+            <AutoSubmitSelect key={`campaign:${chosenCampaign}`} name="campaign" defaultValue={chosenCampaign} className="md:w-60">
+              <option value="">All campaigns</option>
+              {chosenCampaign && !context.campaigns.some((campaign) => campaign.id === chosenCampaign) ? <option value={chosenCampaign}>Not in this view</option> : null}
+              {campaignGroups.map((group) => (
+                <optgroup key={group.label} label={group.label}>
+                  {group.options.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </AutoSubmitSelect>
+          </label>
+          <noscript>
+            <button type="submit" className="sr-only">
+              Show
+            </button>
+          </noscript>
+        </form>
         <RankingFilter
           key={`filter:${JSON.stringify(query)}`}
           groups={creatorsPanel(choice, context)}
@@ -185,6 +218,8 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
               {/* The name stays in view while the wide table scrolls sideways. */}
               <TableHead className="sticky left-0 z-[1]">Name</TableHead>
               <TableHead>Profiles</TableHead>
+              {/* The journey status, or the team's own note in its place (src/lib/status-note.ts). */}
+              <TableHead>Status</TableHead>
               <TableHead className="text-right">Campaigns</TableHead>
               <TableHead className="text-right">Gifts</TableHead>
               <TableHead className="text-right">Gift value</TableHead>
@@ -202,7 +237,7 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
           </TableHeader>
           <TableBody>
             {influencers.length === 0 ? (
-              <EmptyRow colSpan={12}>
+              <EmptyRow colSpan={13}>
                 {empty === "filters" ? (
                   <>
                     No creators match these filters.{" "}
@@ -224,6 +259,7 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
             ) : (
               influencers.map((influencer) => {
                 const figure = figures.get(influencer.id);
+                const link = statuses.get(influencer.id);
                 return (
                   <TableRow key={influencer.id} className="group/row">
                     <TableCell className="sticky left-0 z-[1] bg-surface group-hover/row:bg-[#fbfbfc] dark:group-hover/row:bg-surface-2">
@@ -236,6 +272,22 @@ export default async function InfluencersPage({ searchParams }: { searchParams: 
                       <div className="w-44 2xl:w-auto">
                         <ProfileLinks profiles={influencer.profiles} />
                       </div>
+                    </TableCell>
+                    <TableCell>
+                      {link ? (
+                        <StatusNoteCell
+                          key={`${link.id}:${link.statusNote ?? ""}`}
+                          campaignCreatorId={link.id}
+                          creatorName={influencer.name}
+                          campaignName={link.campaign.name}
+                          status={link.status}
+                          note={link.statusNote}
+                          noteWho={link.statusNoteAt ? `by ${link.statusNoteBy ?? "someone"} on ${formatDay(link.statusNoteAt)}` : null}
+                          max={STATUS_NOTE_MAX}
+                        />
+                      ) : (
+                        none
+                      )}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{influencer._count.campaigns}</TableCell>
                     <TableCell className="text-right tabular-nums">{whole(figure?.gifts ?? 0)}</TableCell>

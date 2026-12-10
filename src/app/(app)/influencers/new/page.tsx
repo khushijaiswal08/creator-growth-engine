@@ -14,6 +14,7 @@ import { openCampaignIn } from "@/lib/due";
 import { formatDay } from "@/lib/format";
 import { parseProfileUrl, profileLabel } from "@/lib/profile-url";
 import { requireUser } from "@/lib/session";
+import { CREATOR_STATUS_LABELS, SEND_BLOCKED_STATUSES } from "@/lib/status";
 import { loadSuppressions } from "@/lib/suppression";
 import { describeTrackRecord, trackRecordFor } from "@/lib/track-record";
 
@@ -22,7 +23,7 @@ export const metadata: Metadata = { title: "Add or check a creator" };
 /**
  * The first stop before contacting anyone. Paste a profile link (or arrive
  * here from the bookmark on the creator's page) and the portal says whether
- * the person is already known, by whom, with what outcome, before a single
+ * the person is already in this brand's campaigns, with what outcome, before a single
  * message is sent. The add form below is filled in either way.
  */
 export default async function NewInfluencerPage({
@@ -84,11 +85,34 @@ export default async function NewInfluencerPage({
           </p>
         );
       } else if (!influencer) {
+        // In Setu, but in none of this person's campaigns (9 Dec 2026: the brands share creators). That is no reason to
+        // wait or warn, so it reads like any creator new to this team, and nothing outside their brand is shown. Adding them below
+        // puts the same person into the chosen campaign. The do-not-contact list is the same for every brand.
+        // Marked Unsubscribed or Blacklisted in any campaign of any brand means do-not-contact here too (same rule as
+        // discovery and invite-back), shown with the neutral pill and nothing about where it was set.
+        const [suppressedList, blockedLink] = await Promise.all([
+          loadSuppressions([{ email: null, profiles: [parsed.profile] }]),
+          db.campaignCreator.findFirst({ where: { influencerId: profile.influencerId, status: { in: [...SEND_BLOCKED_STATUSES] } }, select: { id: true } }),
+        ]);
+        const suppressed =
+          suppressedList.reasonFor({ email: null, profiles: [parsed.profile] }) ?? (blockedLink ? "asked not to be contacted." : null);
         lookup = (
-          <p className="rounded-md bg-warning-soft px-3 py-2 text-warning-text">
-            {label} is already in the portal through another brand&apos;s campaigns. Adding them to one of your campaigns below makes
-            them visible to you; check with the other team before messaging, so they are not approached twice.
-          </p>
+          <div className="grid gap-2">
+            {suppressed ? (
+              <p className="rounded-md bg-surface-muted px-3 py-2">
+                {label} is not in any of your campaigns yet, but they must not be contacted.
+              </p>
+            ) : (
+              <p className="rounded-md bg-success-soft px-3 py-2 text-success-text">
+                {label} is not in any of your campaigns yet, so nobody on your side has contacted them. Add them below.
+              </p>
+            )}
+            {suppressed ? (
+              <div>
+                <Pill tone="danger">Do not contact: {suppressed}</Pill>
+              </div>
+            ) : null}
+          </div>
         );
       } else {
         joined = new Set(influencer.campaigns.map((link) => link.campaignId));
@@ -109,6 +133,17 @@ export default async function NewInfluencerPage({
             {influencer.campaigns.length === 0 ? (
               <p className="text-muted-foreground">Not in any of your campaigns yet, so nobody on your side has contacted them.</p>
             ) : (
+              <>
+                {/* Only this brand's campaigns (view.creators above). They can still be added to a new campaign below. */}
+                <ul className="grid gap-1 rounded-md bg-warning-soft px-3 py-2 text-warning-text">
+                  {influencer.campaigns.map((link) => (
+                    <li key={link.campaignId}>
+                      Already in your campaign <span className="font-medium">{link.campaign.name}</span> as{" "}
+                      <span className="font-medium">{CREATOR_STATUS_LABELS[link.status]}</span>.
+                    </li>
+                  ))}
+                  <li className="text-xs">You can still add them to another campaign below.</li>
+                </ul>
               <Table className="max-md:block max-md:[&_tbody]:block max-md:[&_tr]:block max-md:[&_tr]:py-2 max-md:[&_td]:block max-md:[&_td]:px-0 max-md:[&_td]:py-0.5">
                 <TableHeader className="max-md:sr-only">
                   <TableRow>
@@ -135,6 +170,7 @@ export default async function NewInfluencerPage({
                   ))}
                 </TableBody>
               </Table>
+              </>
             )}
             <div>
               <Button asChild variant="action">

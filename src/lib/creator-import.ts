@@ -132,7 +132,7 @@ export async function importCreators(text: string, options: ImportOptions): Prom
       ? db.influencer.findMany({ where: { amazonHandle: { in: amazonHandles } }, select: influencerSelect, orderBy: { createdAt: "asc" } })
       : [],
     // Only campaigns inside the scope can be named in the file or chosen on the form.
-    db.campaign.findMany({ where: scope.campaigns, select: { id: true, name: true } }),
+    db.campaign.findMany({ where: scope.campaigns, select: { id: true, name: true, brandId: true } }),
     db.user.findMany({ select: { id: true, email: true } }),
   ]);
 
@@ -186,7 +186,8 @@ export async function importCreators(text: string, options: ImportOptions): Prom
       }),
     ),
   ];
-  const [existingLinks, earlierNotes] = await Promise.all([
+  const referencedBrandIds = [...new Set(campaigns.filter((c) => referencedCampaignIds.includes(c.id)).map((c) => c.brandId))];
+  const [existingLinks, earlierNotes, brandLinks] = await Promise.all([
     db.campaignCreator.findMany({
       where: { campaignId: { in: referencedCampaignIds } },
       select: { id: true, campaignId: true, influencerId: true, ownerId: true, status: true },
@@ -196,6 +197,15 @@ export async function importCreators(text: string, options: ImportOptions): Prom
       where: { kind: "note", body: { startsWith: IMPORTED_NOTE }, influencerId: { in: [...influencerById.keys()] } },
       select: { influencerId: true, campaignCreatorId: true, body: true },
     }),
+    // Where the people already in Setu are in the same brand's campaigns, so a row can say so. Another brand
+    // working with them is no reason to stop or warn (9 Dec 2026) and is never named.
+    influencerById.size > 0 && referencedBrandIds.length > 0
+      ? db.campaignCreator.findMany({
+          where: { influencerId: { in: [...influencerById.keys()] }, campaign: { brandId: { in: referencedBrandIds } } },
+          orderBy: { createdAt: "asc" },
+          select: { campaignId: true, influencerId: true, status: true, campaign: { select: { name: true, brandId: true } } },
+        })
+      : Promise.resolve([]),
   ]);
   const linkMap = new Map<string, KnownLink>(
     existingLinks.map((l) => [linkKey(l.campaignId, l.influencerId), { ...l, isNew: false }]),
@@ -363,6 +373,12 @@ export async function importCreators(text: string, options: ImportOptions): Prom
     const unplacedNote = row.notes && influencer.notes && influencer.notes !== row.notes ? `${IMPORTED_NOTE}${row.notes}` : null;
 
     if (campaign) {
+      // The row is still added: an earlier campaign of the same brand is only told.
+      for (const earlier of brandLinks) {
+        if (earlier.influencerId === influencer.id && earlier.campaign.brandId === campaign.brandId && earlier.campaignId !== campaign.id) {
+          notes.push(`Already in your campaign "${earlier.campaign.name}" as ${CREATOR_STATUS_LABELS[earlier.status]}.`);
+        }
+      }
       const lKey = linkKey(campaign.id, influencer.id);
       const link = linkMap.get(lKey);
       // The id the link has, or will have once it is written below.

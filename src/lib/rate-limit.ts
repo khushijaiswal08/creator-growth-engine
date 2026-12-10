@@ -28,6 +28,8 @@ export const RATE_LIMITS = {
   uploadStartLink: { name: "upload-start-link", max: 20, windowMs: 60 * 60 * 1000 },
   /** Asking for a file's upload address, and reporting it sent, per caller address (once per file each). */
   uploadFile: { name: "upload-file", max: 300, windowMs: 60 * 60 * 1000 },
+  /** Reading a pasted profile link on the Add creator form (one Instagram call each), per signed-in person. */
+  linkPreview: { name: "link-preview", max: 40, windowMs: 10 * 60 * 1000 },
 } satisfies Record<string, RateLimitRule>;
 
 const PURGE_AFTER_MS = 24 * 60 * 60 * 1000;

@@ -411,6 +411,11 @@ model CampaignCreator {
   postsCheckedAt     DateTime?
   // Set when a person invited a proven creator back from the Invite back list: the first message is a welcome back.
   invitedBackAt      DateTime?
+  // The team's own short status for this creator in this campaign (Creators list, Status column), like "Interested, paid".
+  // Shown instead of the automatic status until it is cleared; never changes status itself. Per campaign, so it stays inside the brand.
+  statusNote         String?
+  statusNoteAt       DateTime?
+  statusNoteBy       String? // the name of whoever wrote it
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 
@@ -722,6 +727,9 @@ model BrandSettings {
   mcfAutoSend           Boolean  @default(false)
   mcfAutoHoldMinutes    Int      @default(30)
   mcfAutoDailyCap       Int      @default(10)
+  // "Start fresh" for Home and the bell (src/lib/due.ts): reminders that fell due before this time are not shown.
+  // Null means no cutoff. Statuses and creator data are never changed by it.
+  remindersFrom         DateTime?
   updatedById           String?
   updatedAt             DateTime @updatedAt
 

@@ -6,10 +6,12 @@ import { logActivity } from "@/lib/activity";
 import { addCreator, attachToCampaign, checkAmazonHandleEdit, enrichProfile, profileFields } from "@/lib/add-creator";
 import { allowed } from "@/lib/brand-scope";
 import { setCreatorBinned } from "@/lib/bin";
+import { previewCreatorLinkFor, type LinkPreview } from "@/lib/creator-preview";
 import { isEmail } from "@/lib/csv";
 import { db, isUniqueViolation } from "@/lib/db";
 import { field, optionalField, type FormState } from "@/lib/form";
 import { parseProfileUrl, profileLabel } from "@/lib/profile-url";
+import { hitRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { requireUser } from "@/lib/session";
 
 export async function addInfluencerByUrl(_prev: FormState, formData: FormData): Promise<FormState> {
@@ -24,6 +26,7 @@ export async function addInfluencerByUrl(_prev: FormState, formData: FormData): 
       email: optionalField(formData, "email"),
       location: optionalField(formData, "location"),
       campaignId: optionalField(formData, "campaignId"),
+      followers: optionalField(formData, "followers"),
     },
     { userId: user.id, scope: allowed(user) },
   );
@@ -32,6 +35,18 @@ export async function addInfluencerByUrl(_prev: FormState, formData: FormData): 
   revalidatePath("/influencers");
   if (result.campaignId) revalidatePath(`/campaigns/${result.campaignId}`);
   redirect(`/influencers/${result.influencerId}${result.existed ? "?notice=exists" : ""}`);
+}
+
+/**
+ * Reads a pasted profile link for the Add creator form (9 Dec 2026): name and followers from Instagram, and whether
+ * Setu already has the creator, inside the person's own brand only. Signed in, and a few dozen looks per person
+ * every ten minutes so Meta's hourly limit is never used up by one form.
+ */
+export async function previewCreatorLink(url: string): Promise<LinkPreview> {
+  const user = await requireUser();
+  if (typeof url !== "string" || !url.trim()) return { ok: false, error: "Paste a profile URL." };
+  if (await hitRateLimit(RATE_LIMITS.linkPreview, user.id)) return { ok: false, error: "Too many links read in a short time. Wait a few minutes, or just add the creator." };
+  return previewCreatorLinkFor(url, allowed(user));
 }
 
 export async function addProfileToInfluencer(_prev: FormState, formData: FormData): Promise<FormState> {

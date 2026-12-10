@@ -37,7 +37,7 @@ import {
 
 const STATUS_TEXT: Record<RowStatus, string> = {
   new: "New",
-  in_portal: "Already in the portal",
+  in_portal: "Already in your campaigns",
   in_campaign: "Already in this campaign",
   do_not_contact: "Do not contact",
 };
@@ -253,13 +253,13 @@ export function MarketplaceSearch({ campaignId, account, options }: { campaignId
     );
     setSelected(new Set());
     const parts = [`${result.added} added to the Review queue as Discovered`];
-    if (result.alreadyKnown > 0) parts.push(`${result.alreadyKnown} already in the portal`);
+    if (result.alreadyKnown > 0) parts.push(`${result.alreadyKnown} already in your campaigns`);
     if (result.skipped > 0) parts.push(`${result.skipped} on the do-not-contact list, not added`);
     if (result.detailsMissing > 0) parts.push(`${result.detailsMissing} added without Meta's details`);
     setAdded(`${parts.join(", ")}.`);
   }
 
-  // Only creators new to the portal can be sent: one already in the portal would not be added to this campaign.
+  // Only creators not yet in your campaigns can be sent (one another brand works with counts as new): one already in your campaigns would not be added again.
   const selectable = (row: SearchRow) => row.status === "new";
 
   const full = selected.size >= MAX_PICK;

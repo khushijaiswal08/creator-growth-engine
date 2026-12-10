@@ -522,6 +522,29 @@ export function clearedParams(params: RankingParams): RankingParams {
   return { ...rankingParams({}), sort: params.sort, reversed: params.reversed };
 }
 
+/** Brands whose team does not use the Amazon filters (Yahika's Ridhi): the panel leaves them out and the address bar's Amazon choices are ignored. */
+export const NO_AMAZON_FILTER_BRANDS: readonly string[] = ["ridhi"];
+
+/** Whether the Amazon filters show in this view. All brands at once (an admin) keeps them. */
+export function amazonFiltersShown(view: { brandId: string | null }): boolean {
+  return view.brandId === null || !NO_AMAZON_FILTER_BRANDS.includes(view.brandId);
+}
+
+/** The Amazon sorts (tracking-link sales and the creator's own Amazon figures): left out of Ridhi's Sort menu. */
+export const AMAZON_SORTS: readonly SortKey[] = ["links", "perDollar", "gmv", "tier"];
+
+/** The Sort menu's sections for a view: without the Amazon sorts where the Amazon filters are off (gift value moves to "Our track record"). */
+export function sortGroupsFor(amazon: boolean): { label: string; keys: SortKey[] }[] {
+  if (amazon) return SORT_GROUPS;
+  return SORT_GROUPS.filter((group) => group.label !== "Amazon and sales").map((group) => (group.label === "Our track record" ? { ...group, keys: [...group.keys, "giftValue"] } : group));
+}
+
+/** The choices with the Amazon filters (tier, own sales, our links) back at their defaults, and an Amazon sort back to the default sort. */
+export function withoutAmazonFilters(params: RankingParams): RankingParams {
+  const sort = AMAZON_SORTS.includes(params.sort) ? rankingParams({}).sort : params.sort;
+  return { ...params, tier: [], gmv: "any", links: "any", sort };
+}
+
 /** The band the From and To boxes make, "custom" for any other pair, or "" for any size. */
 export function followerBand(min: number, max: number | null): FollowerBand | "custom" | "" {
   if (!min && max === null) return "";
@@ -687,12 +710,14 @@ export type PanelContext = RankingNames & { tiers: string[]; platforms: Platform
 const options = <T extends Record<string, string>>(record: T, defaultLabel?: string): PanelOption[] =>
   keysOf(record).map((key) => ({ value: key === "any" ? "" : key, label: key === "any" ? `${defaultLabel ?? record[key]} (default)` : record[key] }));
 const selected = (value: string) => (value === "any" ? "" : value);
+/** The Filter panel group with the Amazon filters. */
+const AMAZON_GROUP = "Amazon and sales";
 
 /**
  * The Filter panel's groups and controls, with the current choices filled in. The client component only draws
  * this and turns the choices back into the address; every value it can send is one rankingParams reads.
  */
-export function filterPanel(params: RankingParams, context: PanelContext, { period = true }: { period?: boolean } = {}): PanelGroup[] {
+export function filterPanel(params: RankingParams, context: PanelContext, { period = true, amazon = true }: { period?: boolean; amazon?: boolean } = {}): PanelGroup[] {
   const p = params;
   const tierNames = orderTiers([...context.tiers, ...p.tier.filter((tier) => tier !== "any" && tier !== "none")]);
   const platforms = PLATFORM_KEYS.filter((platform) => context.platforms.includes(platform) || p.platform.includes(platform));
@@ -742,7 +767,7 @@ export function filterPanel(params: RankingParams, context: PanelContext, { peri
       ],
     },
     {
-      title: "Amazon and sales",
+      title: AMAZON_GROUP,
       controls: [
         {
           kind: "checks",
@@ -799,8 +824,8 @@ export function filterPanel(params: RankingParams, context: PanelContext, { peri
       ],
     },
   ];
-  // The Creators list shows all-time figures only, so it has no Period choice.
-  return period ? groups : groups.filter((group) => group.title !== "Period");
+  // The Creators list shows all-time figures only, so it has no Period choice. Ridhi's ranking has no Amazon group.
+  return groups.filter((group) => (period || group.title !== "Period") && (amazon || group.title !== AMAZON_GROUP));
 }
 
 /* ---------- Loading ---------- */

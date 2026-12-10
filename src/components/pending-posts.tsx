@@ -43,7 +43,7 @@ export function PendingPosts({ posts }: { posts: PendingPostCard[] }) {
       if (result.outcome === "added") {
         const stats = result.statsFound === false ? " (not a professional account, so no stats)" : result.statsFound === null ? " (Meta not configured, so no stats)" : "";
         text = `Added ${shown} as Discovered${stats}.`;
-      } else if (result.outcome === "known") text = `${shown} is already in the portal.`;
+      } else if (result.outcome === "known") text = `${shown} is already in your campaigns.`;
       else text = `${shown} is on the do-not-contact list and was not added.`;
       setNotes((all) => ({ ...all, [post.permalink]: text }));
       setTimeout(() => setGone((all) => new Set(all).add(post.permalink)), 2500);

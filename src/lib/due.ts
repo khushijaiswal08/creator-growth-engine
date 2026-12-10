@@ -32,12 +32,46 @@ export function openCampaignIn(view: BrandScope): Prisma.CampaignWhereInput {
   return { status: { not: "archived" }, ...view.campaigns };
 }
 
-/** "Due" means a person owes the next step now: it is waiting on the team, or the wait for the creator has run out. */
-export function dueWhere(view: BrandScope, statuses: CreatorStatus[], now: Date): Prisma.CampaignCreatorWhereInput {
+/**
+ * "Start fresh" (9 Dec 2026): per brand, the time its reminders start from (BrandSettings.remindersFrom, read by
+ * src/lib/reminders-from.ts). A brand that is not listed has no cutoff.
+ */
+export type RemindersFrom = Record<string, Date>;
+
+/**
+ * What counts as new after a brand's cutoff: a next step that fell due after it, or a reply the creator sent after it.
+ * The old due time is what is compared, and the daily run keeps it (src/lib/automation.ts keepDueTime), so the old
+ * items do not come back by themselves. A new step (a new status, a new reply, a gift) brings the creator back.
+ */
+function newSince(from: Date): Prisma.CampaignCreatorWhereInput[] {
+  return [{ nextActionDueAt: { gte: from } }, { messages: { some: { direction: "inbound", sentAt: { gte: from } } } }];
+}
+
+/** The cutoff rule for the brands in the view, each brand with its own time; null when none of them has one. */
+export function freshWhere(view: BrandScope, fresh: RemindersFrom): Prisma.CampaignCreatorWhereInput | null {
+  const cutoffs = Object.entries(fresh).filter(([brandId]) => view.includes(brandId));
+  if (cutoffs.length === 0) return null;
+  // One brand on screen: only its own rule.
+  if (view.brandId !== null) return { OR: newSince(cutoffs[0][1]) };
+  // Every brand: brands without a cutoff as before, each other brand by its own time.
+  return {
+    OR: [
+      { campaign: { brandId: { notIn: cutoffs.map(([brandId]) => brandId) } } },
+      ...cutoffs.map(([brandId, from]) => ({ campaign: { brandId }, OR: newSince(from) })),
+    ],
+  };
+}
+
+/**
+ * "Due" means a person owes the next step now: it is waiting on the team, or the wait for the creator has run out.
+ * The cutoff rule sits under OR, so pages can still add their own AND (Creator Connections) without replacing it.
+ */
+export function dueWhere(view: BrandScope, statuses: CreatorStatus[], now: Date, fresh: RemindersFrom): Prisma.CampaignCreatorWhereInput {
   return {
     status: { in: statuses },
     campaign: openCampaignIn(view),
     influencer: { archived: false },
     nextActionDueAt: { lte: now },
+    ...freshWhere(view, fresh),
   };
 }
