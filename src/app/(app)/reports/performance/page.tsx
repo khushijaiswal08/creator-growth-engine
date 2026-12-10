@@ -14,7 +14,7 @@ import { attributionByInfluencer, attributionTotals, conversionRate, monthsTouch
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
-import { brandsLabel } from "@/lib/brands";
+import { amazonShown, brandsLabel } from "@/lib/brands";
 import { contentRate } from "@/lib/creator-card";
 import { CONNECTIONS_EXPLAINED, CONNECTIONS_LABEL, type ConnectionsTotals, formatPlainMonth } from "@/lib/creator-connections";
 import { connectionsFor } from "@/lib/creator-connections-data";
@@ -147,7 +147,8 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     // Whether any Attribution file reaches the previous period, so a missing file never reads as a change.
     Promise.all(amazonBrands.map((brand) => attributionCoverage(brand.id, earlier))),
   ]);
-  const statuses = allStatuses.filter((status) => amazonBrands.some((brand) => brand.id === status.brandId));
+  // A brand with no Amazon tools (Ridhi, 10 Dec 2026) keeps its gift value and fees, never its Amazon figures.
+  const statuses = allStatuses.filter((status) => amazonBrands.some((brand) => brand.id === status.brandId) && amazonShown(status.brandId));
   const amazon = amazonBrands.map((brand, index) => {
     const status = statuses.find((entry) => entry.brandId === brand.id);
     const uploaded = hasAttribution(status);
@@ -168,11 +169,16 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
       products: productsByBrand[index],
       connections: connectionsByBrand[index],
       byCreator: amazonByCreator[index],
+      tools: amazonShown(brand.id),
     };
   });
+  /** The brands whose Amazon figures are shown (every brand except those with no Amazon tools). */
+  const amazonRows = amazon.filter((row) => row.tools);
+  /** The Amazon columns of Top creators: off in a view of a brand with no Amazon tools. */
+  const amazonColumns = amazonShown(view.brandId);
   /** A creator's Amazon orders in this period, brand by brand (never one added figure). */
   const ordersOf = (influencerId: string) =>
-    amazon.flatMap((row) => {
+    amazonRows.flatMap((row) => {
       const found = row.known ? row.byCreator.get(influencerId) : undefined;
       return found ? [{ brand: row.brand.short, orders: found.purchases }] : [];
     });
@@ -194,10 +200,10 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
     `Agreed: ${figures.agreed}`,
     `${FIGURE_LABELS.giftsOrdered}: ${figures.giftsOrdered}, shipped: ${figures.giftsShipped}, delivered: ${figures.giftsDelivered}`,
     `Creators who posted: ${figures.posted}, no content: ${figures.noContent}${figures.contentRate !== null ? `, content rate ${figures.contentRate}%` : ""}`,
-    ...amazon.map((row) =>
+    ...amazonRows.map((row) =>
       row.known
-        ? `Amazon from creator links${amazon.length > 1 ? ` (${row.brand.name})` : ""}: ${row.now.purchases} orders, ${formatDollars(row.now.productSales)} in sales, ${row.now.clicks} clicks${row.partial ? ` (${row.partial.toLowerCase()})` : ""}`
-        : `Amazon from creator links${amazon.length > 1 ? ` (${row.brand.name})` : ""}: ${(row.gap ?? "").toLowerCase()}`,
+        ? `Amazon from creator links${amazonRows.length > 1 ? ` (${row.brand.name})` : ""}: ${row.now.purchases} orders, ${formatDollars(row.now.productSales)} in sales, ${row.now.clicks} clicks${row.partial ? ` (${row.partial.toLowerCase()})` : ""}`
+        : `Amazon from creator links${amazonRows.length > 1 ? ` (${row.brand.name})` : ""}: ${(row.gap ?? "").toLowerCase()}`,
     ),
     "",
     `Full report: ${withPrefix(process.env.APP_URL?.trim() ?? "")}${href({})}`,
@@ -242,7 +248,7 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
           </a>
         </Button>
       </PageHeader>
-      <ReportTabs current="performance" />
+      <ReportTabs current="performance" amazon={amazonShown(view.brandId)} />
       <ReportStatus statuses={statuses} />
       {linkNarrowed ? (
         <p className="mb-3 text-xs text-muted-foreground">
@@ -312,22 +318,22 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
         </div>
       </section>
 
-      {amazon.map((row) =>
+      {amazonRows.map((row) =>
         row.known ? (
-          <AmazonTiles key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} now={row.now} before={row.beforeKnown ? row.before : null} partial={row.partial} />
+          <AmazonTiles key={row.brand.id} brandName={amazonRows.length > 1 ? row.brand.name : undefined} now={row.now} before={row.beforeKnown ? row.before : null} partial={row.partial} />
         ) : row.uploaded ? (
-          <NotCoveredNote key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} latest={row.latest} className="card mb-5 p-4 text-sm text-muted-foreground" />
+          <NotCoveredNote key={row.brand.id} brandName={amazonRows.length > 1 ? row.brand.name : undefined} latest={row.latest} className="card mb-5 p-4 text-sm text-muted-foreground" />
         ) : (
-          <NoAttributionNote key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} className="card mb-5 p-4 text-sm text-muted-foreground" />
+          <NoAttributionNote key={row.brand.id} brandName={amazonRows.length > 1 ? row.brand.name : undefined} className="card mb-5 p-4 text-sm text-muted-foreground" />
         ),
       )}
 
       {amazon.map((row) => (
-        <MoneyRow key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} money={row.money} gap={row.gap} partial={row.partial} amazon={row.now} />
+        <MoneyRow key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} money={row.money} gap={row.gap} partial={row.partial} amazon={row.now} tools={row.tools} />
       ))}
 
-      {amazon.map((row) => (
-        <ConnectionsBlock key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} totals={row.connections} months={connectionMonths} giftUsd={row.money.giftValue.usd} campaignChosen={chosen !== null} />
+      {amazonRows.map((row) => (
+        <ConnectionsBlock key={row.brand.id} brandName={amazonRows.length > 1 ? row.brand.name : undefined} totals={row.connections} months={connectionMonths} giftUsd={row.money.giftValue.usd} campaignChosen={chosen !== null} />
       ))}
 
       <section aria-label="Rachna's reading of replies" className="mb-5 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-3">
@@ -403,14 +409,14 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
         </section>
       </div>
 
-      {amazon.map((row) => (
-        <ProductTable key={row.brand.id} brandName={amazon.length > 1 ? row.brand.name : undefined} stats={row.products} gap={row.gap} />
+      {amazonRows.map((row) => (
+        <ProductTable key={row.brand.id} brandName={amazonRows.length > 1 ? row.brand.name : undefined} stats={row.products} gap={row.gap} />
       ))}
 
       <section className="card mb-5 overflow-hidden" aria-labelledby="top-title">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-3">
           <h2 id="top-title">Top creators in this period</h2>
-          <span className="text-xs text-muted-foreground">by content delivered, then Amazon sales</span>
+          <span className="text-xs text-muted-foreground">{amazonColumns ? "by content delivered, then Amazon sales" : "by content delivered"}</span>
           <Link href="/influencers/ranking" className="link ml-auto text-xs">
             Full ranking
           </Link>
@@ -427,11 +433,15 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
                 <TableHead>Content rate</TableHead>
                 <TableHead className="text-right">Followers</TableHead>
                 <TableHead className="text-right">Engagement</TableHead>
-                <TableHead>Amazon tier</TableHead>
-                <TableHead className="text-right" title="The creator&apos;s own monthly Amazon sales, as typed on the creator page">
-                  Own Amazon sales / mo
-                </TableHead>
-                <TableHead className="text-right">Amazon orders</TableHead>
+                {amazonColumns ? <TableHead>Amazon tier</TableHead> : null}
+                {amazonColumns ? (
+                  <>
+                    <TableHead className="text-right" title="The creator&apos;s own monthly Amazon sales, as typed on the creator page">
+                      Own Amazon sales / mo
+                    </TableHead>
+                    <TableHead className="text-right">Amazon orders</TableHead>
+                  </>
+                ) : null}
                 <TableHead>Last contacted</TableHead>
               </TableRow>
             </TableHeader>
@@ -460,11 +470,15 @@ export default async function PerformancePage({ searchParams }: { searchParams: 
                     </TableCell>
                     <TableCell className="text-right tabular-nums">{typeof profile?.followers === "number" ? formatCount(profile.followers) : "–"}</TableCell>
                     <TableCell className="text-right tabular-nums">{typeof profile?.engagementRate === "number" ? `${profile.engagementRate}%` : "–"}</TableCell>
-                    <TableCell>{row.link.influencer.amazonTier ?? <span className="text-muted-foreground">–</span>}</TableCell>
-                    <TableCell className="text-right tabular-nums">{gmv === null ? "–" : formatDollars(gmv)}</TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      <CreatorOrders orders={ordersOf(row.link.influencer.id)} named={amazon.length > 1} />
-                    </TableCell>
+                    {amazonColumns ? (
+                      <>
+                        <TableCell>{row.link.influencer.amazonTier ?? <span className="text-muted-foreground">–</span>}</TableCell>
+                        <TableCell className="text-right tabular-nums">{gmv === null ? "–" : formatDollars(gmv)}</TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          <CreatorOrders orders={ordersOf(row.link.influencer.id)} named={amazonRows.length > 1} />
+                        </TableCell>
+                      </>
+                    ) : null}
                     <TableCell className="text-muted-foreground">{formatDay(row.link.lastContactedAt) || "–"}</TableCell>
                   </TableRow>
                 );
@@ -593,7 +607,7 @@ function MoneyTile({ label, value, note }: { label: string; value: string; note:
  * what creator links sold, the Brand Referral Bonus, sales per dollar gifted (creators with a tag only),
  * and, for whole calendar months in the period, the brand's own Amazon sales from the Business Report.
  */
-function MoneyRow({ brandName, money, gap, partial, amazon }: { brandName?: string; money: MoneyFigures; gap: string | null; partial: string | null; amazon: AmazonFigures }) {
+function MoneyRow({ brandName, money, gap, partial, amazon, tools = true }: { brandName?: string; money: MoneyFigures; gap: string | null; partial: string | null; amazon: AmazonFigures; tools?: boolean }) {
   // gap: why link sales cannot be shown for this period (no file at all, or none reaching it); null when they can.
   const known = gap === null;
   const fromFile = (text: string) => (partial ? `${text} · ${partial.toLowerCase()}` : text);
@@ -621,6 +635,8 @@ function MoneyRow({ brandName, money, gap, partial, amazon }: { brandName?: stri
           value={money.paidFeesUsd === null ? "–" : formatDollars(money.paidFeesUsd)}
           note={money.paidFeesUsd === null ? (money.creatorsGifted === 0 ? "No gifts shipped in this period" : "No agreed fee on file for the creators gifted") : "Agreed fees of the creators gifted in this period"}
         />
+        {tools ? (
+        <>
         <MoneyTile label="Sales from creator links" value={known ? formatDollars(amazon.productSales) : "–"} note={gap ?? fromFile(`${plural(amazon.purchases, "Amazon order", "Amazon orders")}, from the Attribution report`)} />
         <MoneyTile
           label="Brand Referral Bonus"
@@ -668,6 +684,8 @@ function MoneyRow({ brandName, money, gap, partial, amazon }: { brandName?: stri
             )
           }
         />
+        </>
+        ) : null}
       </div>
     </section>
   );

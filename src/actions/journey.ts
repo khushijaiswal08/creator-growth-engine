@@ -255,5 +255,6 @@ export async function addPost(_prev: FormState, formData: FormData): Promise<For
   revalidatePath(`/influencers/${creator.influencerId}`);
   revalidatePath(`/campaigns/${creator.campaignId}`);
   revalidatePath("/today");
+  revalidatePath("/content");
   return { message: "Post recorded." };
 }

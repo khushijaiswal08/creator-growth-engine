@@ -18,7 +18,7 @@ export const HEALTH_SERVICES: Record<HealthService, { name: string; impact: stri
   },
   dropbox_pages: {
     name: "Dropbox upload pages",
-    impact: "A creator pressed \"Upload your clips\" and could not get their upload page. They were asked to reply with a link instead.",
+    impact: "A creator pressed \"Upload raw content\" and could not get their upload page. They were asked to reply with a link instead.",
     fix: "Check in the company Dropbox that the Creator Setu app still has its permissions (file_requests.write and files.content.write). If it keeps happening, tell Claude what the error says.",
   },
   post_finder: {

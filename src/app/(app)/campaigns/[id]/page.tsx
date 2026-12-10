@@ -27,7 +27,7 @@ import { StatusSelect } from "@/components/status-select";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { allowed } from "@/lib/brand-scope";
-import { brandName } from "@/lib/brands";
+import { amazonShown, brandName } from "@/lib/brands";
 import { isAmazonCreator, REACHABLE_INFLUENCER_SELECT } from "@/lib/channels";
 import { creatorSearchWhere } from "@/lib/creator-search";
 import { db } from "@/lib/db";
@@ -595,12 +595,15 @@ async function MessagesView({
         </p>
       ) : null}
       {/* Here, not in the admin-only Settings tab (7 Dec 2026): the person running the campaign (Aditi) switches it herself. */}
-      <section className="card overflow-hidden">
-        <div className="border-b px-4 py-3">
-          <h2>Amazon Creator Connections</h2>
-        </div>
-        <CreatorConnectionsCampaignForm campaignId={campaign.id} on={campaign.creatorConnections} />
-      </section>
+      {/* Not for a brand with no Amazon tools (Ridhi, 10 Dec 2026). */}
+      {amazonShown(campaign.brandId) ? (
+        <section className="card overflow-hidden">
+          <div className="border-b px-4 py-3">
+            <h2>Amazon Creator Connections</h2>
+          </div>
+          <CreatorConnectionsCampaignForm campaignId={campaign.id} on={campaign.creatorConnections} />
+        </section>
+      ) : null}
       <section className="card overflow-hidden">
         <div className="border-b px-4 py-3">
           <h2>Products for this campaign</h2>

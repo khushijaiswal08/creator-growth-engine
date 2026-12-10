@@ -2,6 +2,7 @@
 
 import { useActionState, useState } from "react";
 import { activateScoringPrompt, saveAutoSend, saveBrandTargets, saveScoringPrompt } from "@/actions/settings";
+import { amazonShown } from "@/lib/brands";
 import { FormError } from "@/components/form-error";
 import { SubmitButton } from "@/components/submit-button";
 import { Button } from "@/components/ui/button";
@@ -39,11 +40,12 @@ export function TargetsForm({ brandId, daily, weekly, weeklyGifts, creatorConnec
           <Input id={`gifts-${brandId}`} name="weeklyGifts" type="number" min={0} max={1000} step={1} defaultValue={weeklyGifts} className="w-28" />
         </div>
       </div>
-      <div className="grid gap-1.5">
+      {/* Not for a brand with no Amazon tools (Ridhi, 10 Dec 2026): the saved value is kept as it is. */}
+      {!amazonShown(brandId) ? <input type="hidden" name="creatorConnectionsUrl" value={creatorConnectionsUrl ?? ""} /> : <div className="grid gap-1.5">
         <Label htmlFor={`cc-${brandId}`}>Creator Connections page in the Amazon Ads console</Label>
         <Input id={`cc-${brandId}`} name="creatorConnectionsUrl" type="url" placeholder="https://advertising.amazon.com/..." defaultValue={creatorConnectionsUrl ?? ""} className="max-w-xl" />
         <p className="text-xs text-muted-foreground">Where Message goes for Creator Connections creators. Copy it from this brand&apos;s Ads console; empty opens the console home.</p>
-      </div>
+      </div>}
       <div className="grid gap-1.5">
         <Label htmlFor={`store-${brandId}`}>Amazon store page</Label>
         <Input id={`store-${brandId}`} name="amazonStoreUrl" type="url" placeholder="https://www.amazon.com/stores/..." defaultValue={amazonStoreUrl ?? ""} className="max-w-xl" />

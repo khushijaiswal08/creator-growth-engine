@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { viewed } from "@/lib/brand-scope";
-import { brandName, brandShortName } from "@/lib/brands";
+import { amazonShown, brandName, brandShortName } from "@/lib/brands";
 import { GRADES } from "@/lib/creator-card";
 import { formatPlainDay } from "@/lib/creator-connections";
 import { formatCount, formatDay, formatDollars, formatShortDay } from "@/lib/format";
@@ -110,7 +110,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
           </Link>
         </Button>
       </PageHeader>
-      <ReportTabs current="ranking" />
+      <ReportTabs current="ranking" amazon={amazonShown(view.brandId)} />
       {/* Ridhi's ranking has no Amazon parts at all: no Amazon report status line and no "upload the Amazon file" note. */}
       {amazon ? <ReportStatus statuses={statuses} /> : null}
 

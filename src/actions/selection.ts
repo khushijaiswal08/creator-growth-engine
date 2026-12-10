@@ -20,7 +20,8 @@ export async function submitSelection(_prev: FormState, formData: FormData): Pro
     return { error: "Too many attempts from this connection. Please try again in an hour." };
   }
 
-  const result = await recordSelection(field(formData, "token"), field(formData, "productId"), {
+  const productIds = formData.getAll("productId").map((value) => String(value)).slice(0, 10);
+  const result = await recordSelection(field(formData, "token"), productIds, {
     shipName: field(formData, "shipName"),
     address1: field(formData, "address1"),
     address2: field(formData, "address2"),

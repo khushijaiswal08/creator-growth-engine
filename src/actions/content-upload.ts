@@ -5,7 +5,10 @@ import { ensureDropboxRequest, finishUpload, loadUploadTarget, recordUploadOpene
 import { recordHealth } from "@/lib/connection-health";
 import { callerIp, hitRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 
-const TOO_MANY_UPLOADS = "Too many uploads in a short time. Please try again in an hour.";
+/** Most post links one press of "Send links" takes. */
+const MAX_POST_LINKS = 10;
+
+const TOO_MANY_UPLOADS ="Too many uploads in a short time. Please try again in an hour.";
 
 /**
  * PUBLIC: called from the creator's content-upload page, with no sign-in.
@@ -48,8 +51,18 @@ export async function submitContentPostLink(_prev: { error?: string; message?: s
   if ((await hitRateLimit(RATE_LIMITS.uploadStart, callerIp(await headers()))) || (await hitRateLimit(RATE_LIMITS.uploadStartLink, link))) {
     return { error: TOO_MANY_UPLOADS };
   }
-  const result = await submitPostLink(link, String(formData.get("postUrl") ?? ""));
-  return result.ok ? { message: "Thank you! We have your post." } : { error: result.error };
+  // Several links at once (10 Dec 2026): a reel, a story, a Facebook post... each is checked on its own.
+  const urls = [...new Set(formData.getAll("postUrl").map((value) => String(value ?? "").trim()).filter(Boolean))].slice(0, MAX_POST_LINKS);
+  if (urls.length === 0) return { error: "Paste the link to your post or reel." };
+  const problems: string[] = [];
+  let saved = 0;
+  for (const url of urls) {
+    const result = await submitPostLink(link, url);
+    if (result.ok) saved += 1;
+    else problems.push(urls.length > 1 ? `${url.slice(0, 60)}: ${result.error}` : result.error);
+  }
+  if (problems.length === 0) return { message: saved === 1 ? "Thank you! We have your post." : `Thank you! We have your ${saved} links.` };
+  return { error: `${saved > 0 ? `We have ${saved} of your links. ` : ""}${problems.join(" ")}` };
 }
 
 /**
@@ -62,7 +75,7 @@ export async function markUploadOpened(token: string): Promise<void> {
   if (creator) await recordUploadOpened(creator.id);
 }
 
-/** PUBLIC: "Upload your clips" was pressed: the creator's Dropbox upload link, made on this first press and reused after. */
+/** PUBLIC: "Upload raw content" was pressed: the creator's Dropbox upload link, made on this first press and reused after. */
 export async function openDropboxUpload(token: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
   const link = String(token ?? "");
   if ((await hitRateLimit(RATE_LIMITS.uploadStart, callerIp(await headers()))) || (await hitRateLimit(RATE_LIMITS.uploadStartLink, link))) {

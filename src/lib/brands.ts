@@ -81,3 +81,15 @@ export function guestBrandOf(account: BrandId, listing: { brandName: string; nam
 export function brandForListing(fileBrand: BrandId, listing: { brandName: string; name: string }): BrandId {
   return guestBrandOf(sellerAccountOf(fileBrand), listing) ?? fileBrand;
 }
+
+/**
+ * Brands whose team uses no Amazon creator tools (10 Dec 2026, Yahika: Ridhi runs no Creator Connections and does not
+ * track Amazon sales here): no Amazon sales report, no Creator Connections, no Amazon handle, tier or sales on creators,
+ * no Amazon filters or columns. Gift shipping through Amazon (MCF) and Amazon product links stay for every brand.
+ */
+export const NO_AMAZON_TOOLS_BRANDS: readonly string[] = ["ridhi"];
+
+/** Whether the Amazon creator tools show for this brand, or this view (null: every brand at once, as admins see it). */
+export function amazonShown(brandId: string | null | undefined): boolean {
+  return brandId === null || brandId === undefined || !NO_AMAZON_TOOLS_BRANDS.includes(brandId);
+}

@@ -123,12 +123,18 @@ export function AddInfluencerForm({
   defaultCampaignId,
   campaignRequired,
   defaultUrl = "",
+  instagramOnly = false,
 }: {
   campaigns: { id: string; name: string }[];
   defaultCampaignId: string;
   campaignRequired: boolean;
   /** Filled in when the page was opened from a profile (the bookmark, or the check box above). */
   defaultUrl?: string;
+  /**
+   * Ridhi's view (10 Dec 2026, Khushi): only the Instagram link, name and followers, plus the campaign. No Amazon
+   * handle, email or location; the link is then required, since there is no Amazon handle to add by instead.
+   */
+  instagramOnly?: boolean;
 }) {
   const { state, onSubmit, pending } = usePreservedForm(addInfluencerByUrl);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -145,10 +151,11 @@ export function AddInfluencerForm({
     <form onSubmit={onSubmit} className="grid gap-4 p-4">
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="grid gap-1.5">
-          <Label htmlFor="url">Profile URL</Label>
+          <Label htmlFor="url">{instagramOnly ? "Instagram URL" : "Profile URL"}</Label>
           <Input
             id="url"
             name="url"
+            required={instagramOnly}
             autoFocus={!defaultUrl}
             defaultValue={defaultUrl}
             inputMode="url"
@@ -162,20 +169,23 @@ export function AddInfluencerForm({
           />
           <LinkPreviewLine preview={preview} loading={loading} />
           <p className="text-xs text-muted-foreground">
-            Instagram, TikTok or YouTube. The platform and handle are read from the URL. If the profile is
-            already in the system you are taken to the existing influencer.
+            {instagramOnly
+              ? "Paste the creator's Instagram link: the name and followers fill in by themselves. If they are already in Setu you are taken to them."
+              : "Instagram, TikTok or YouTube. The platform and handle are read from the URL. If the profile is already in the system you are taken to the existing influencer."}
           </p>
         </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="amazonHandle">Amazon handle</Label>
-          <Input id="amazonHandle" name="amazonHandle" maxLength={200} placeholder="@handle or amazon.com/shop/handle" />
-          <p className="text-xs text-muted-foreground">
-            For Amazon Creator Connections creators. Fill in the profile URL, the Amazon handle, or both.
-          </p>
-        </div>
+        {instagramOnly ? null : (
+          <div className="grid gap-1.5">
+            <Label htmlFor="amazonHandle">Amazon handle</Label>
+            <Input id="amazonHandle" name="amazonHandle" maxLength={200} placeholder="@handle or amazon.com/shop/handle" />
+            <p className="text-xs text-muted-foreground">
+              For Amazon Creator Connections creators. Fill in the profile URL, the Amazon handle, or both.
+            </p>
+          </div>
+        )}
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className={instagramOnly ? "grid gap-4 sm:grid-cols-2" : "grid gap-4 sm:grid-cols-2 lg:grid-cols-4"}>
         <div className="grid gap-1.5">
           <Label htmlFor="name">Name (optional)</Label>
           <Input id="name" name="name" maxLength={120} ref={nameRef} />
@@ -194,14 +204,18 @@ export function AddInfluencerForm({
             {fetchedFollowers !== null ? "Filled from Instagram. Change it if it is wrong." : "Only needed when Instagram cannot share it."}
           </p>
         </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="email">Email (optional)</Label>
-          <Input id="email" name="email" type="email" />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="location">Location (optional)</Label>
-          <Input id="location" name="location" placeholder="City, ST" />
-        </div>
+        {instagramOnly ? null : (
+          <>
+            <div className="grid gap-1.5">
+              <Label htmlFor="email">Email (optional)</Label>
+              <Input id="email" name="email" type="email" />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="location">Location (optional)</Label>
+              <Input id="location" name="location" placeholder="City, ST" />
+            </div>
+          </>
+        )}
       </div>
 
       <div className="grid gap-1.5 sm:max-w-sm">

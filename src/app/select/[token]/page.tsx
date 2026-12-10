@@ -8,7 +8,7 @@ import { kindLabel } from "@/lib/product-kind";
 import { productStyle } from "@/lib/product-style";
 import { TERMINAL_STATUSES } from "@/lib/next-action";
 import { callerIp, hitRateLimit, isRateLimited, RATE_LIMITS, recordHit } from "@/lib/rate-limit";
-import { selectionLinkExpired } from "@/lib/selection";
+import { offeredProductIds, selectionLinkExpired } from "@/lib/selection";
 import { websiteCollectionsFor } from "@/lib/website-collections";
 import { menuCategories, menuKeysFor, WEBSITE_MENU_BRAND } from "@/lib/website-menu";
 import { SelectionForm, type SelectableProduct, type SelectionCategory } from "./selection-form";
@@ -52,6 +52,8 @@ export default async function SelectPage({ params }: { params: Promise<{ token: 
             status: true,
             selectionExpiresAt: true,
             selectionUsedAt: true,
+            selectionLimit: true,
+            selectionProductIds: true,
             campaign: { select: { brandId: true, giftArticles: true, featuredProductIds: true, status: true } },
             influencer: { select: { name: true, archived: true } },
             giftOrders: { where: { status: { not: "cancelled" } }, take: 1, select: { id: true } },
@@ -89,16 +91,18 @@ export default async function SelectPage({ params }: { params: Promise<{ token: 
     );
   }
 
-  // A campaign with featured products offers only those (giftableProductsWhere); recordSelection checks the same list.
+  // The creator's own list (10 Dec 2026), or the campaign's featured products, or the campaign's kinds
+  // (giftableProductsWhere); recordSelection checks the same list.
+  const offeredIds = offeredProductIds(creator);
   const found = await db.product.findMany({
-    where: giftableProductsWhere(creator.campaign),
+    where: giftableProductsWhere({ ...creator.campaign, featuredProductIds: offeredIds }),
     // Best-stocked first, so what we have most of is what creators see first.
     orderBy: [{ stock: { sort: "desc", nulls: "last" } }, { title: "asc" }, { color: "asc" }, { size: "asc" }],
     select: { id: true, sku: true, title: true, listingName: true, color: true, size: true, amazonUrl: true, websiteUrl: true, imageUrl: true, imageUrls: true, stock: true },
   });
 
   // Featured products keep the order the team set; otherwise best-stocked first.
-  const offered = creator.campaign.featuredProductIds.length > 0 ? inSavedOrder(creator.campaign.featuredProductIds, found) : found;
+  const offered = offeredIds.length > 0 ? inSavedOrder(offeredIds, found) : found;
   // Kinds as the website names them: an old stored title ("Picture Frame") joins the new one ("Photo Frame").
   const named = offered.map((product) => ({ ...product, title: kindLabel(product.title) }));
   // Every SKU stays its own choice: two sizes of one print are two products, so each size is offered.
@@ -147,12 +151,12 @@ export default async function SelectPage({ params }: { params: Promise<{ token: 
     <Shell brand={brand}>
       <h1 className="text-[28px] leading-tight">Choose your gift</h1>
       <p className="mt-2 mb-6 text-muted-foreground">
-        Pick the piece you would like from {brand} and tell us where to send it. It takes about a minute.
+        {creator.selectionLimit > 1 ? `Pick up to ${creator.selectionLimit} pieces` : "Pick the piece"} you would like from {brand} and tell us where to send it. It takes about a minute.
       </p>
       {products.length === 0 ? (
         <p>We are updating our list right now. Please reply to our message and we will help you choose.</p>
       ) : (
-        <SelectionForm token={token} categories={categories} products={products} />
+        <SelectionForm token={token} categories={categories} products={products} limit={Math.max(1, creator.selectionLimit)} />
       )}
     </Shell>
   );

@@ -13,6 +13,7 @@ import { EditDetailsButton, LogReplyButton } from "@/components/creator-actions"
 import { AmazonCreatorForm } from "@/components/creator-connections-form";
 import { AddProfileForm, AddToCampaignForm, EditInfluencerForm } from "@/components/influencer-forms";
 import { EnterGiftButton } from "@/components/gift-entry";
+import { SelectionLinkEditor } from "@/components/selection-link-editor";
 import { AddPostForm, CopyButton, LogReplyForm } from "@/components/journey-forms";
 import { PostNumbersForm } from "@/components/post-numbers-form";
 import { MessageButton, MessageComposer } from "@/components/message-button";
@@ -22,6 +23,7 @@ import { StatusSelect } from "@/components/status-select";
 import { Tabs } from "@/components/tabs";
 import { openAddress } from "@/lib/address-crypto";
 import { amazonStorefrontUrl } from "@/lib/amazon-handle";
+import { amazonShown } from "@/lib/brands";
 import { isAmazonCreator } from "@/lib/channels";
 import { suggestedAdGroupName } from "@/lib/amazon-reports";
 import { conversionRate } from "@/lib/amazon-stats";
@@ -110,6 +112,8 @@ export default async function InfluencerPage({
   // brand's work with the same creator never appears on a one-brand screen.
   const scope = allowed(user);
   const view = viewed(user);
+  // A Ridhi view shows no Amazon handle, tier, sales or tracking links (10 Dec 2026, Yahika).
+  const amazon = amazonShown(view.brandId);
   // Everything that needs only the id and the brand in view is read alongside the creator. The
   // access decision below still comes first: for a creator this person may not open, these
   // results are dropped and nothing of them is shown.
@@ -125,6 +129,7 @@ export default async function InfluencerPage({
             campaign: {
               select: {
                 id: true,
+                brandId: true,
                 name: true,
                 creatorConnections: true,
                 ...CAMPAIGN_TIMINGS_SELECT,
@@ -238,7 +243,7 @@ export default async function InfluencerPage({
   const engagement = influencer.profiles.find((profile) => profile.engagementRate !== null)?.engagementRate ?? null;
   const lastPost = influencer.profiles.reduce<Date | null>((best, profile) => (profile.lastPostAt && (!best || profile.lastPostAt > best) ? profile.lastPostAt : best), null);
   const gmv = influencer.amazonMonthlyGmvUsd === null ? null : Number(influencer.amazonMonthlyGmvUsd);
-  const details = { id: influencer.id, name: influencer.name, email: influencer.email, location: influencer.location, usSignal: influencer.usSignal, notes: influencer.notes, affiliateQuote: influencer.affiliateQuote, amazonHandle: influencer.amazonHandle };
+  const details = { id: influencer.id, name: influencer.name, email: influencer.email, location: influencer.location, usSignal: influencer.usSignal, notes: influencer.notes, affiliateQuote: influencer.affiliateQuote, amazonHandle: influencer.amazonHandle, amazon };
 
   const targetFor = (link: (typeof links)[number]) => ({
     campaignCreatorId: link.id,
@@ -277,7 +282,7 @@ export default async function InfluencerPage({
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="mr-1">{influencer.name}</h1>
             {influencer.usSignal !== null && influencer.usSignal >= 80 ? <Pill tone="success">US confirmed</Pill> : influencer.usSignal !== null && influencer.usSignal >= 50 ? <Pill tone="neutral">US likely</Pill> : null}
-            {influencer.amazonTier ? <Pill tone="neutral">Amazon: {influencer.amazonTier} tier</Pill> : null}
+            {amazon && influencer.amazonTier ? <Pill tone="neutral">Amazon: {influencer.amazonTier} tier</Pill> : null}
             {record ? <Pill tone={record.tone}>{record.text}</Pill> : null}
             {influencer.archived ? <Pill tone="neutral">Archived</Pill> : null}
             {suppressed ? <Pill tone="danger">Do not contact: {suppressed}</Pill> : null}
@@ -289,19 +294,19 @@ export default async function InfluencerPage({
                 {displayHandle(profile.handle)}
               </a>
             ))}
-            {influencer.amazonHandle ? (
+            {amazon && influencer.amazonHandle ? (
               <a href={amazonStorefrontUrl(influencer.amazonHandle)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 font-semibold text-primary-text hover:underline" title="Amazon storefront">
                 <span className="chip px-1.5 py-0 text-[11px]">Amazon</span>@{influencer.amazonHandle}
               </a>
             ) : null}
             {influencer.email ? <span className="text-muted-foreground">{influencer.email}</span> : null}
-            {influencer.profiles.length === 0 && !influencer.email && !influencer.amazonHandle ? <span className="text-muted-foreground">No contact details yet</span> : null}
+            {influencer.profiles.length === 0 && !influencer.email && !(amazon && influencer.amazonHandle) ? <span className="text-muted-foreground">No contact details yet</span> : null}
           </div>
           <dl className="mt-1 flex flex-wrap gap-x-7 gap-y-2">
             <Stat label="Followers" value={followers === null ? "–" : formatCount(followers)} />
             <Stat label="Engagement" value={engagement === null ? "–" : `${engagement}%`} />
             <Stat label="Location" value={influencer.location ?? "–"} />
-            <Stat label="Amazon sales, monthly avg" value={gmv === null ? "–" : `${formatDollars(gmv)}${influencer.amazonGmvAsOf ? ` (as of ${formatPlainDay(influencer.amazonGmvAsOf)})` : ""}`} />
+            {amazon ? <Stat label="Amazon sales, monthly avg" value={gmv === null ? "–" : `${formatDollars(gmv)}${influencer.amazonGmvAsOf ? ` (as of ${formatPlainDay(influencer.amazonGmvAsOf)})` : ""}`} /> : null}
             <Stat label="Last post" value={lastPost ? timeAgo(lastPost, now) : "–"} />
             <Stat label="Content delivered" value={trackRecord && trackRecord.gifts > 0 ? `${trackRecord.delivered} of ${plural(trackRecord.gifts, "gift")}` : "–"} />
           </dl>
@@ -452,12 +457,20 @@ export default async function InfluencerPage({
                             })}
                           </ol>
                         ) : null}
-                        {!gift && link.selectionToken ? (
+                        {!gift && position !== "closed" ? (
                           <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-[#f1c7d4] pt-3 dark:border-[color:var(--rachna-line)] text-sm">
                             <p className="text-muted-foreground">
-                              {link.selectionSentAt ? `Selection link sent ${formatDay(link.selectionSentAt)}. Waiting for the creator to choose.` : "The creator has not been sent their selection link yet. The Message button fills it in for you."}
+                              {link.selectionToken
+                                ? link.selectionSentAt
+                                  ? `Selection link sent ${formatDay(link.selectionSentAt)}. Waiting for the creator to choose.`
+                                  : "The creator has not been sent their selection link yet. The Message button fills it in for you."
+                                : "Selection link:"}{" "}
+                              <span className="font-semibold text-foreground">
+                                {link.selectionLimit > 1 ? `Up to ${link.selectionLimit} pieces` : "1 piece"}, {link.selectionProductIds.length > 0 ? `${link.selectionProductIds.length} chosen ${link.selectionProductIds.length === 1 ? "product" : "products"}` : "the campaign's products"}.
+                              </span>
                             </p>
-                            <CopyButton text={`${baseUrl}/select/${link.selectionToken}`} label="Copy selection link" />
+                            {link.selectionToken ? <CopyButton text={`${baseUrl}/select/${link.selectionToken}`} label="Copy selection link" /> : null}
+                            <SelectionLinkEditor campaignCreatorId={link.id} creatorName={influencer.name} />
                           </div>
                         ) : null}
                         {link.uploadSentAt || link.uploadOpenedAt || link.dropboxFolder ? (
@@ -511,6 +524,14 @@ export default async function InfluencerPage({
                       <Pill tone={GIFT_STATUS_TONES[active.giftOrders[0].status]}>{GIFT_STATUS_LABELS[active.giftOrders[0].status]}</Pill>
                     </div>
                     <GiftLine gift={active.giftOrders[0]} />
+                    {active.giftOrders.length > 1 ? (
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        {active.giftOrders.length - 1} earlier {active.giftOrders.length === 2 ? "gift" : "gifts"} in this campaign: see Gifts below.
+                      </p>
+                    ) : null}
+                    <div className="mt-3">
+                      <EnterGiftButton campaignCreatorId={active.id} campaignName={active.campaign.name} another />
+                    </div>
                   </section>
                 ) : active ? (
                   <section className="card p-5">
@@ -537,8 +558,8 @@ export default async function InfluencerPage({
                     <dd className="break-words">{influencer.email ?? "Not known"}</dd>
                     <dt className="text-muted-foreground">Location</dt>
                     <dd>{influencer.location ?? "Not known"}</dd>
-                    <dt className="text-muted-foreground">Amazon handle</dt>
-                    <dd>
+                    {amazon ? <dt className="text-muted-foreground">Amazon handle</dt> : null}
+                    {amazon ? <dd>
                       {influencer.amazonHandle ? (
                         <a href={amazonStorefrontUrl(influencer.amazonHandle)} target="_blank" rel="noopener noreferrer" className="link">
                           @{influencer.amazonHandle}
@@ -546,10 +567,10 @@ export default async function InfluencerPage({
                       ) : (
                         <span className="text-muted-foreground">None</span>
                       )}
-                    </dd>
+                    </dd> : null}
                     <dt className="text-muted-foreground">US signal</dt>
                     <dd>{influencer.usSignal ?? "Not assessed"}</dd>
-                    {influencer.amazonTier || gmv !== null ? (
+                    {amazon && (influencer.amazonTier || gmv !== null) ? (
                       <>
                         <dt className="text-muted-foreground">Amazon</dt>
                         <dd>
@@ -564,10 +585,10 @@ export default async function InfluencerPage({
                     <dt className="text-muted-foreground">Notes</dt>
                     <dd className="whitespace-pre-line">{influencer.notes ?? <span className="text-muted-foreground">None</span>}</dd>
                   </dl>
-                  <details className="disclosure mt-4">
+                  {amazon ? <details className="disclosure mt-4">
                     <summary>{influencer.amazonTier || gmv !== null ? "Update Amazon tier and sales" : "Add Amazon tier and sales"}</summary>
                     <AmazonCreatorForm influencerId={influencer.id} tier={influencer.amazonTier} gmvUsd={gmv} asOf={influencer.amazonGmvAsOf ? isoDay(influencer.amazonGmvAsOf) : null} tierOptions={TIER_ORDER} />
-                  </details>
+                  </details> : null}
                   <details className="disclosure mt-2">
                     <summary>Add another profile</summary>
                     <AddProfileForm influencerId={influencer.id} />
@@ -605,7 +626,7 @@ export default async function InfluencerPage({
 
               {/* Under the timeline on a laptop (its boxes need room), after the gift and About on a phone (30 Nov 2026). */}
               <div className="xl:col-start-1 xl:row-start-2">
-                {active ? (
+                {active && amazon && amazonShown(active.campaign.brandId) ? (
                   <AttributionLinkCard
                     campaignCreatorId={active.id}
                     campaignName={active.campaign.name}
@@ -724,7 +745,7 @@ export default async function InfluencerPage({
                       {post.productShown ? <Pill tone="success">Product shown</Pill> : null}
                       {post.hasDisclosure ? <Pill tone="success">Disclosure</Pill> : null}
                       <div className="basis-full">
-                        <PostNumbersForm postId={post.id} latest={post.metrics[0] ? { ...post.metrics[0], salesUsd: post.metrics[0].salesUsd === null ? null : Number(post.metrics[0].salesUsd) } : null} />
+                        <PostNumbersForm amazon={amazon} postId={post.id} latest={post.metrics[0] ? { ...post.metrics[0], salesUsd: post.metrics[0].salesUsd === null ? null : Number(post.metrics[0].salesUsd) } : null} />
                       </div>
                     </li>
                   ))}

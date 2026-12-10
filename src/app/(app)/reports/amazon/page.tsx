@@ -17,7 +17,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { type AmazonBrandReport, amazonBrandReport, type AsinUnitsTable, type AttributionTotals, attributionTotals, conversionRate, isAllZero, productLabel, unitsByAsin } from "@/lib/amazon-stats";
 import { type BrandNames, brandNames, type OtherCampaigns, otherCampaigns, productFileOptions } from "@/lib/attribution-names";
 import { allowed, brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
-import { BRANDS, brandName, brandsLabel } from "@/lib/brands";
+import { amazonShown, BRANDS, brandName, brandsLabel } from "@/lib/brands";
+import { redirect } from "next/navigation";
 import { CONNECTIONS_EXPLAINED, CONNECTIONS_LABEL, formatPlainMonth } from "@/lib/creator-connections";
 import { type ConnectionsCampaignRow, type ConnectionsRow, type ContentLinkRow, connectionsCampaigns, markedNotOurs, namesToLink, recentConnectionsRows, recentContentLinks } from "@/lib/creator-connections-data";
 import { CONTENT_KIND_LABEL } from "@/lib/creator-connections-file";
@@ -72,7 +73,9 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
   const period = resolvePeriod(params.period ?? "this-month", params.from, params.to, now);
   const earlier = previousPeriod(period);
   const buckets = bucketRanges(period);
-  const brands = brandsIn(view);
+  // Brands with no Amazon tools (Ridhi, 10 Dec 2026) have no Amazon sales page; a Ridhi-only view goes to Performance.
+  const brands = brandsIn(view).filter((brand) => amazonShown(brand.id));
+  if (brands.length === 0) redirect("/reports/performance");
   const brandIds = brands.map((brand) => brand.id);
   // Someone with one brand imports for it; someone with more than one picks.
   const uploadBrands = (user.brandId ? BRANDS.filter((brand) => brand.id === user.brandId) : BRANDS).map((brand) => ({ id: brand.id, name: brand.name }));
@@ -133,7 +136,7 @@ export default async function AmazonReportPage({ searchParams }: { searchParams:
           </Button>
         ))}
       </PageHeader>
-      <ReportTabs current="amazon" />
+      <ReportTabs current="amazon" amazon />
       <ReportStatus statuses={statuses} />
 
       <div className="mb-6 grid gap-5 lg:grid-cols-2">

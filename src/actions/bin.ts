@@ -7,7 +7,7 @@ import { requireUser } from "@/lib/session";
 
 /**
  * The bin at the end of each row on the Creators and Campaigns lists. Every check (signed in, inside the
- * person's brand, admin for campaigns) is made here on the server; the rules are in src/lib/bin.ts.
+ * person's brand; anyone on the team, 11 Dec 2026) is made here on the server; the rules are in src/lib/bin.ts.
  * Moving a campaign to the Bin and back uses setCampaignArchived in src/actions/campaigns.ts.
  */
 

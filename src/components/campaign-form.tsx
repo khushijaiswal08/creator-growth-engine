@@ -10,10 +10,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { usePreservedForm } from "@/components/use-preserved-form";
+import { useState } from "react";
+import { amazonShown } from "@/lib/brands";
 import { CAMPAIGN_STATUS_LABELS, CAMPAIGN_STATUSES } from "@/lib/status";
 
 export function CampaignForm({ brands, defaultBrand }: { brands: { id: string; name: string }[]; defaultBrand: string }) {
   const { state, onSubmit, pending } = usePreservedForm(createCampaign);
+  // The Creator Connections tick is hidden for a brand with no Amazon tools (Ridhi, 10 Dec 2026).
+  const [brandId, setBrandId] = useState(defaultBrand);
 
   return (
     <form onSubmit={onSubmit} className="grid gap-4 p-4">
@@ -24,7 +28,7 @@ export function CampaignForm({ brands, defaultBrand }: { brands: { id: string; n
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="brandId">Brand</Label>
-          <NativeSelect id="brandId" name="brandId" defaultValue={defaultBrand}>
+          <NativeSelect id="brandId" name="brandId" defaultValue={defaultBrand} onChange={(event) => setBrandId(event.target.value)}>
             {brands.map((brand) => (
               <option key={brand.id} value={brand.id}>
                 {brand.name}
@@ -91,13 +95,13 @@ export function CampaignForm({ brands, defaultBrand }: { brands: { id: string; n
         </p>
       </div>
 
-      <label className="flex items-start gap-2 text-sm">
+      {amazonShown(brandId) ? <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" name="creatorConnections" value="on" className="mt-1" />
         <span>
           Amazon Creator Connections campaign (Send message opens Amazon)
           <span className="block text-xs text-muted-foreground">Tick this when you work the campaign inside Amazon Creator Connections.</span>
         </span>
-      </label>
+      </label> : null}
 
       <FormError state={state} />
 

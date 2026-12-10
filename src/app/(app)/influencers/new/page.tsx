@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { appBaseUrl } from "@/lib/app-url";
 import { allowed, viewed } from "@/lib/brand-scope";
+import { amazonFiltersShown } from "@/lib/ranking";
 import { db } from "@/lib/db";
 import { openCampaignIn } from "@/lib/due";
 import { formatDay } from "@/lib/format";
@@ -207,6 +208,7 @@ export default async function NewInfluencerPage({
           defaultCampaignId={joined.has(defaultCampaignId) ? "" : defaultCampaignId}
           campaignRequired={user.brandId !== null}
           defaultUrl={url}
+          instagramOnly={!amazonFiltersShown(view)}
         />
       </Panel>
 

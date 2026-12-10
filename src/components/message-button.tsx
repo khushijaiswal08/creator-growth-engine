@@ -3,6 +3,7 @@
 import type { CreatorStatus, TemplatePurpose } from "@prisma/client";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { checkMessageAllowed, logOutboundMessage, type MessageAllowed } from "@/actions/messages";
+import { deleteSavedMessage, saveMessage } from "@/actions/saved-messages";
 import { NativeSelect } from "@/components/native-select";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,13 +14,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { mergeTemplates } from "@/lib/campaign-messages";
 import { defaultDestination, destinationsFor, mailtoFor, pickTemplate, type Destination, type MessageTarget } from "@/lib/channels";
 import { messageUrl } from "@/lib/profile-url";
+import { SAVED_BODY_MAX, SAVED_NAME_MAX, SAVED_PREFIX, savedFor, toPlaceholders, type SavedMessageView } from "@/lib/saved-messages";
 import { PRE_CONTACT_STATUSES } from "@/lib/status";
-import { fillTemplate, firstName, remainingPlaceholders, withoutProduct } from "@/lib/template";
+import { fillTemplate, firstName, PURPOSE_LABELS, remainingPlaceholders, withoutProduct } from "@/lib/template";
 
 /** campaignId is set on a campaign's own message (it comes with the server check); pages pass general templates only. */
 type MessageTemplate = { id: string; name: string; purpose: TemplatePurpose; body: string; campaignId?: string | null; replacesId?: string | null };
@@ -159,15 +162,18 @@ function ComposerDialog({
   }, [target.campaignCreatorId]);
 
   // The ways to reach them: what the caller knew, widened by what the server knows (email, Creator Connections).
-  const destinations = destinationsFor({
+  const allDestinations = destinationsFor({
     profiles: target.profiles,
     email: target.email ?? (allowed?.ok ? allowed.email : null),
     amazonCreator: target.amazonCreator || (allowed?.ok ? allowed.amazonCreator : false),
     amazonHandle: target.amazonHandle || (allowed?.ok ? allowed.amazonHandle : null),
     creatorConnections: target.creatorConnections || (allowed?.ok ? allowed.creatorConnections : false),
   });
+  // A brand with no Amazon tools (Ridhi, 10 Dec 2026) never offers the Amazon Creator Connections channel.
+  const amazonTools = !allowed?.ok || allowed.amazonTools;
+  const destinations = amazonTools ? allDestinations : allDestinations.filter((item) => item.channel !== "amazon");
   // An Amazon Creator Connections campaign starts on Amazon, whatever the status (7 Dec 2026).
-  const creatorConnections = Boolean(target.creatorConnections || (allowed?.ok && allowed.creatorConnections));
+  const creatorConnections = amazonTools && Boolean(target.creatorConnections || (allowed?.ok && allowed.creatorConnections));
   const [destinationKey, setDestinationKey] = useState<string | null>(null);
   const destination = destinations.find((item) => item.key === destinationKey) ?? defaultDestination(destinations, target.status, creatorConnections);
   // The brand's Creator Connections page. Without it the Amazon option only copies: an admin adds the page in Settings.
@@ -185,42 +191,107 @@ function ComposerDialog({
     () => (allowed?.ok ? mergeTemplates(templates, allowed.campaignTemplates, allowed.campaign.id) : mergeTemplates(templates, [], null)),
     [allowed, templates],
   );
-  // What the person picked by hand; until then (and after a channel change) the best fit is picked, so the campaign
-  // version takes over once it has loaded.
+  // The person's own saved messages (10 Dec 2026): from the check, then as they save, update or delete one here.
+  const [savedHere, setSavedHere] = useState<SavedMessageView[] | null>(null);
+  const saved = savedHere ?? (allowed?.ok ? allowed.savedMessages : []);
+  const savedChoices: MessageTemplate[] = saved.map((message) => ({ id: `${SAVED_PREFIX}${message.id}`, name: message.name, purpose: message.purpose, body: message.body, campaignId: null }));
+  const channel = destination?.channel ?? "dm";
+  // What the person picked by hand; until then (and after a channel change) the best fit is picked: their own saved
+  // message for this kind of message on this channel first, then the campaign's version once it has loaded.
   const [pickedId, setPickedId] = useState<string | null>(null);
-  const templateId = pickedId && choices.some((t) => t.id === pickedId) ? pickedId : (pickTemplate(choices, preferred, destination?.channel ?? "dm")?.id ?? "");
+  // Theirs for this kind of message, or theirs written from the very template that would open anyway.
+  const standardPick = pickTemplate(choices, preferred, channel);
+  const ownFit = savedFor(saved, preferred, channel) ?? saved.find((message) => message.channel === channel && message.basedOnId !== null && message.basedOnId === standardPick?.id);
+  const templateId =
+    pickedId && (choices.some((t) => t.id === pickedId) || savedChoices.some((t) => t.id === pickedId))
+      ? pickedId
+      : ownFit
+        ? `${SAVED_PREFIX}${ownFit.id}`
+        : (standardPick?.id ?? "");
   const campaignChoices = choices.filter((t) => t.campaignId);
   const generalChoices = choices.filter((t) => !t.campaignId);
   // No Product dropdown (9 Dec 2026): {product} names the piece the creator chose, or general words before that.
   const giftProduct = allowed?.ok ? allowed.giftProduct : null;
-  const needsProduct = Boolean(choices.find((t) => t.id === templateId)?.body.includes("{product}"));
   const product = giftProduct ?? "";
   // Manual edits to the message; cleared when a choice above changes.
   const [edited, setEdited] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [pending, startTransition] = useTransition();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // The "Save as my message" box, while it is open.
+  const [draft, setDraft] = useState<{ id: string | null; name: string; purpose: TemplatePurpose; body: string } | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [savingDraft, startSaving] = useTransition();
 
-  const template = choices.find((t) => t.id === templateId);
+  const template = savedChoices.find((t) => t.id === templateId) ?? choices.find((t) => t.id === templateId);
+  const savedMessage = templateId.startsWith(SAVED_PREFIX) ? saved.find((message) => `${SAVED_PREFIX}${message.id}` === templateId) : undefined;
+  const needsProduct = Boolean(template?.body.includes("{product}"));
 
-  const body =
-    edited ??
-    (template && destination
-      ? fillTemplate(giftProduct ? template.body : withoutProduct(template.body), {
-          name: firstName(target.influencerName),
-          handle: destination.handle ?? "",
-          platform: destination.platformWord,
-          sender: senderName,
-          product,
-          brand: allowed?.ok ? allowed.brand : "",
-          selection_link: allowed?.ok ? allowed.selectionUrl : "",
-          upload_link: allowed?.ok ? (allowed.uploadUrl ?? "") : "",
-          amazon_link: allowed?.ok ? (allowed.amazonUrl ?? "") : "",
-          campaign_products: allowed?.ok ? allowed.campaignProducts : "",
-          store_link: allowed?.ok ? allowed.storeUrl : "",
-        })
-      : "");
+  // What the placeholders fill in with for this creator; also used the other way round when a message is saved.
+  const fill = {
+    name: firstName(target.influencerName),
+    handle: destination?.handle ?? "",
+    platform: destination?.platformWord ?? "",
+    sender: senderName,
+    product,
+    brand: allowed?.ok ? allowed.brand : "",
+    selection_link: allowed?.ok ? allowed.selectionUrl : "",
+    upload_link: allowed?.ok ? (allowed.uploadUrl ?? "") : "",
+    amazon_link: allowed?.ok ? (allowed.amazonUrl ?? "") : "",
+    campaign_products: allowed?.ok ? allowed.campaignProducts : "",
+    store_link: allowed?.ok ? allowed.storeUrl : "",
+  };
+
+  const body = edited ?? (template && destination ? fillTemplate(giftProduct ? template.body : withoutProduct(template.body), fill) : "");
+
+  /** Opens the save box with the message as it is now, the creator's own details turned back into placeholders. */
+  function startSave(update: boolean) {
+    setDraftError(null);
+    setConfirmDelete(false);
+    const purpose = savedMessage?.purpose ?? template?.purpose ?? preferred;
+    setDraft({
+      id: update && savedMessage ? savedMessage.id : null,
+      name: update && savedMessage ? savedMessage.name : `My ${template && !savedMessage ? template.name : PURPOSE_LABELS[purpose].toLowerCase()}`.slice(0, SAVED_NAME_MAX),
+      purpose,
+      body: toPlaceholders(body, fill),
+    });
+  }
+
+  function submitDraft() {
+    if (!draft) return;
+    startSaving(async () => {
+      const result = await saveMessage({ ...draft, channel, basedOnId: savedMessage ? savedMessage.basedOnId : (template?.id ?? null) });
+      if (!result.ok) {
+        setDraftError(result.error);
+        return;
+      }
+      setSavedHere(result.saved);
+      setPickedId(result.savedId ? `${SAVED_PREFIX}${result.savedId}` : null);
+      setEdited(null);
+      setDraft(null);
+    });
+  }
+
+  function removeSaved() {
+    if (!savedMessage) return;
+    startSaving(async () => {
+      const result = await deleteSavedMessage(savedMessage.id);
+      if (!result.ok) {
+        setDraftError(result.error);
+        return;
+      }
+      setSavedHere(result.saved);
+      setPickedId(null);
+      setEdited(null);
+      setConfirmDelete(false);
+    });
+  }
   const unfilled = remainingPlaceholders(body);
+  // With the selection link in the message: how many pieces this creator may choose (10 Dec 2026). Saved when logged.
+  const sharesSelectionLink = Boolean(allowed?.ok && allowed.selectionUrl && body.includes(allowed.selectionUrl));
+  const [pickedLimit, setPickedLimit] = useState<number | null>(null);
+  const selectionLimit = pickedLimit ?? (allowed?.ok ? allowed.selectionLimit : 1);
   const where = placeName(destination);
   // Who to look for in Amazon: their storefront handle when known, else their first name.
   const amazonName = destination?.channel === "amazon" && destination.handle ? `@${destination.handle}` : firstName(target.influencerName);
@@ -294,8 +365,10 @@ function ComposerDialog({
           campaignCreatorId: target.campaignCreatorId,
           channel: destination.channel,
           socialProfileId: destination.socialProfileId,
-          templateId: template?.id ?? null,
+          // A saved message is logged as the template it was written from, so the reports count it the same way.
+          templateId: savedMessage ? savedMessage.basedOnId : (template?.id ?? null),
           body: text,
+          selectionLimit: sharesSelectionLink ? selectionLimit : null,
         }),
       ]);
       setOutcome({ url, channel: destination.channel, copied: copiedLate, opened, logged });
@@ -402,7 +475,16 @@ function ComposerDialog({
               setEdited(null);
             }}
           >
-            {choices.length === 0 ? <option value="">No templates</option> : null}
+            {choices.length === 0 && savedChoices.length === 0 ? <option value="">No templates</option> : null}
+            {savedChoices.length > 0 ? (
+              <optgroup label="My saved messages">
+                {savedChoices.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null}
             {campaignChoices.length > 0 && allowed?.ok ? (
               <>
                 <optgroup label={`${allowed.campaign.name} messages`}>
@@ -422,6 +504,14 @@ function ComposerDialog({
                   </optgroup>
                 ) : null}
               </>
+            ) : savedChoices.length > 0 ? (
+              <optgroup label="Standard messages">
+                {generalChoices.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </optgroup>
             ) : (
               generalChoices.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -433,13 +523,74 @@ function ComposerDialog({
         </div>
       </div>
 
+      {sharesSelectionLink ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <Label htmlFor="msg-limit">Pieces they can choose on the link</Label>
+          <NativeSelect id="msg-limit" value={String(selectionLimit)} onChange={(event) => setPickedLimit(Number(event.target.value))} className="w-auto">
+            {[1, 2, 3, 4, 5].map((value) => (
+              <option key={value} value={value}>
+                {value === 1 ? "1 piece" : `Up to ${value} pieces`}
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
+      ) : null}
+
       {needsProduct && giftProduct ? (
         <p className="text-sm text-muted-foreground">
           Product: <span className="font-semibold text-foreground">{giftProduct.replace(/^our /, "")}</span>, the one the creator chose.
         </p>
       ) : null}
 
-      <div className="grid gap-1.5">
+      {draft ? (
+        <div className="grid gap-3 rounded-xl border bg-surface-2/50 p-4">
+          <div>
+            <p className="font-bold">{draft.id ? "Update your saved message" : "Save as my message"}</p>
+            <p className="text-xs text-muted-foreground">
+              Only you see your saved messages. Next time you write this kind of message, yours is picked for you. The standard one stays in the list.
+            </p>
+          </div>
+          <div className="grid items-start gap-3 sm:grid-cols-2">
+            <div className="grid gap-1.5">
+              <Label htmlFor="saved-name">Name</Label>
+              <Input id="saved-name" value={draft.name} maxLength={SAVED_NAME_MAX} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="saved-purpose">Use it for</Label>
+              <NativeSelect id="saved-purpose" value={draft.purpose} onChange={(event) => setDraft({ ...draft, purpose: event.target.value as TemplatePurpose })}>
+                {(Object.keys(PURPOSE_LABELS) as TemplatePurpose[]).map((purpose) => (
+                  <option key={purpose} value={purpose}>
+                    {PURPOSE_LABELS[purpose]}
+                  </option>
+                ))}
+              </NativeSelect>
+            </div>
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="saved-body">Message</Label>
+            <Textarea id="saved-body" value={draft.body} rows={9} maxLength={SAVED_BODY_MAX} className="text-sm" onChange={(event) => setDraft({ ...draft, body: event.target.value })} />
+            <p className="text-xs text-muted-foreground">
+              Words in curly brackets fill in for each creator: {"{name}"} is their first name, {"{selection_link}"} their own gift link. This creator&apos;s name and links were
+              turned into these already; check before saving.
+            </p>
+          </div>
+          {draftError ? (
+            <p role="alert" className="text-sm text-destructive">
+              {draftError}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setDraft(null)} disabled={savingDraft}>
+              Cancel
+            </Button>
+            <Button type="button" variant="action" size="sm" onClick={submitDraft} disabled={savingDraft || !draft.name.trim() || !draft.body.trim()}>
+              {savingDraft ? "Saving..." : draft.id ? "Update" : "Save"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className={draft ? "hidden" : "grid gap-1.5"}>
         <Label htmlFor="msg-body">Message</Label>
         <Textarea
           id="msg-body"
@@ -468,6 +619,38 @@ function ComposerDialog({
             "You can edit the text before copying."
           )}
         </p>
+        {allowed?.ok && body.trim() ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] font-bold">
+            {confirmDelete && savedMessage ? (
+              <span className="flex flex-wrap items-center gap-2 font-semibold">
+                Delete &ldquo;{savedMessage.name}&rdquo;? Messages already sent are kept.
+                <Button type="button" size="xs" variant="outline" onClick={removeSaved} disabled={savingDraft}>
+                  {savingDraft ? "Deleting..." : "Delete"}
+                </Button>
+                <Button type="button" size="xs" variant="ghost" onClick={() => setConfirmDelete(false)} disabled={savingDraft}>
+                  Keep it
+                </Button>
+              </span>
+            ) : (
+              <>
+                <button type="button" className="text-primary hover:underline" onClick={() => startSave(false)}>
+                  Save as my message
+                </button>
+                {savedMessage ? (
+                  <>
+                    <button type="button" className="text-primary hover:underline" onClick={() => startSave(true)}>
+                      Update &ldquo;{savedMessage.name}&rdquo;
+                    </button>
+                    <button type="button" className="text-destructive hover:underline" onClick={() => setConfirmDelete(true)}>
+                      Delete it
+                    </button>
+                  </>
+                ) : null}
+              </>
+            )}
+            {draftError && !draft ? <span className="font-semibold text-destructive">{draftError}</span> : null}
+          </div>
+        ) : null}
       </div>
 
       {allowed && !allowed.ok ? (
@@ -476,7 +659,7 @@ function ComposerDialog({
         </p>
       ) : null}
 
-      <DialogFooter>
+      <DialogFooter className={draft ? "hidden" : undefined}>
         <Button type="button" variant="outline" onClick={onClose}>
           Cancel
         </Button>

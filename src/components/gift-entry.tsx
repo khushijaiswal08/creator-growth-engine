@@ -305,17 +305,19 @@ function Problem({ text }: { text: string }) {
  * "Enter gift by hand" on the creator's Gift card: for a creator who sent their
  * products and address in a DM or email instead of using their link.
  */
-export function EnterGiftButton({ campaignCreatorId, campaignName }: { campaignCreatorId: string; campaignName: string }) {
+export function EnterGiftButton({ campaignCreatorId, campaignName, another = false }: { campaignCreatorId: string; campaignName: string; another?: boolean }) {
+  // `another`: the creator already has a gift and gets one more (11 Dec 2026, Khushi: as many gifts as the team wants).
+  const label = another ? "Add another gift" : "Enter gift by hand";
   const [open, setOpen] = useState(false);
   return (
     <>
       <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
-        Enter gift by hand
+        {label}
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle>Enter gift by hand</DialogTitle>
+            <DialogTitle>{label}</DialogTitle>
             <DialogDescription>For a creator who sent their choice and address by message instead of using their link ({campaignName}). After saving, the gift waits in Gifts for a person to approve its items; the address is stored encrypted.</DialogDescription>
           </DialogHeader>
           {open ? <EnterGiftForm campaignCreatorId={campaignCreatorId} /> : null}

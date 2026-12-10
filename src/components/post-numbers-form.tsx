@@ -22,7 +22,9 @@ const FIELDS = [
  * Amazon Attribution: views, likes, comments, shares, clicks and sales. Each
  * save is a fresh reading; the creator card and Reports use the latest.
  */
-export function PostNumbersForm({ postId, latest }: { postId: string; latest: LatestNumbers }) {
+export function PostNumbersForm({ postId, latest, amazon = true }: { postId: string; latest: LatestNumbers; amazon?: boolean }) {
+  // A brand with no Amazon tools (Ridhi, 10 Dec 2026) logs no Amazon clicks or sales.
+  const fields = amazon ? FIELDS : FIELDS.filter(([name]) => name !== "clicks");
   const [state, action] = useActionState(logPostNumbers, null);
   const summary = latest
     ? [
@@ -30,8 +32,8 @@ export function PostNumbersForm({ postId, latest }: { postId: string; latest: La
         latest.likes !== null ? `${formatCount(latest.likes)} likes` : null,
         latest.comments !== null ? `${formatCount(latest.comments)} comments` : null,
         latest.shares !== null ? `${formatCount(latest.shares)} shares` : null,
-        latest.clicks !== null ? `${formatCount(latest.clicks)} clicks` : null,
-        latest.salesUsd !== null ? `$${latest.salesUsd.toLocaleString("en-US", { minimumFractionDigits: latest.salesUsd % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 })} sales` : null,
+        amazon && latest.clicks !== null ? `${formatCount(latest.clicks)} clicks` : null,
+        amazon && latest.salesUsd !== null ? `$${latest.salesUsd.toLocaleString("en-US", { minimumFractionDigits: latest.salesUsd % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 })} sales` : null,
       ].filter(Boolean)
     : [];
 
@@ -41,16 +43,18 @@ export function PostNumbersForm({ postId, latest }: { postId: string; latest: La
       <form action={action} className="mt-2 grid gap-2">
         <input type="hidden" name="postId" value={postId} />
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
-          {FIELDS.map(([name, label]) => (
+          {fields.map(([name, label]) => (
             <label key={name} className="grid gap-1 text-xs font-medium text-muted-foreground">
               {label}
               <Input name={name} inputMode="numeric" placeholder={latest && latest[name] !== null ? String(latest[name]) : "0"} className="h-8 text-sm text-foreground" />
             </label>
           ))}
-          <label className="grid gap-1 text-xs font-medium text-muted-foreground">
-            Sales (US$)
-            <Input name="salesUsd" inputMode="decimal" placeholder={latest && latest.salesUsd !== null ? String(latest.salesUsd) : "0"} className="h-8 text-sm text-foreground" />
-          </label>
+          {amazon ? (
+            <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+              Sales (US$)
+              <Input name="salesUsd" inputMode="decimal" placeholder={latest && latest.salesUsd !== null ? String(latest.salesUsd) : "0"} className="h-8 text-sm text-foreground" />
+            </label>
+          ) : null}
         </div>
         <FormError state={state} />
         <div className="flex items-center gap-3">

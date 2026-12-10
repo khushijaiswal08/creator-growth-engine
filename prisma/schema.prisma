@@ -15,6 +15,7 @@ enum Platform {
   instagram
   tiktok
   youtube
+  facebook // 10 Dec 2026: creators also post on Facebook; used for their post links
 }
 
 enum Role {
@@ -190,6 +191,7 @@ model User {
   creatorInsights       CreatorInsight[]          @relation("CreatorInsightsAdded")
   connectionsMonths     CreatorConnectionsMonth[] @relation("ConnectionsMonthsEntered")
   connectionsNames      CreatorConnectionsName[]  @relation("ConnectionsNamesDecided")
+  savedMessages         SavedMessage[]
 }
 
 model Influencer {
@@ -364,60 +366,65 @@ model Campaign {
 }
 
 model CampaignCreator {
-  id                 String             @id @default(cuid())
-  campaignId         String
-  influencerId       String
-  status             CreatorStatus      @default(discovered)
-  ownerId            String?
-  fitScore           Int?
-  fitReason          String?            @db.Text
-  lastContactedAt    DateTime?
-  repliedAt          DateTime?
+  id                  String             @id @default(cuid())
+  campaignId          String
+  influencerId        String
+  status              CreatorStatus      @default(discovered)
+  ownerId             String?
+  fitScore            Int?
+  fitReason           String?            @db.Text
+  lastContactedAt     DateTime?
+  repliedAt           DateTime?
   // Set by the scoring job for scores of 75 and above. Never an approval.
-  priorityReview     Boolean            @default(false)
+  priorityReview      Boolean            @default(false)
   // The discovery run that found this creator, for source attribution.
-  discoveryRunId     String?
-  collaborationType  CollaborationType?
-  requestedFee       Int? // whole US dollars
-  approvedFee        Int?
+  discoveryRunId      String?
+  collaborationType   CollaborationType?
+  requestedFee        Int? // whole US dollars
+  approvedFee         Int?
   // What happens next, and when. Set by the automation for every open creator.
-  nextAction         String?
-  nextActionDueAt    DateTime?
-  waitingOn          String? // "team" or "creator"
-  followUpsSent      Int                @default(0)
-  reengageAfter      DateTime?
+  nextAction          String?
+  nextActionDueAt     DateTime?
+  waitingOn           String? // "team" or "creator"
+  followUpsSent       Int                @default(0)
+  reengageAfter       DateTime?
   // The latest logged reply as Rachna read it: hot, warm or cold, and her one line. Drives the order on Home and the board.
-  replyWarmth        String?
-  replyRead          String?
+  replyWarmth         String?
+  replyRead           String?
   // The creator's private product-selection link.
-  selectionToken     String?            @unique
-  selectionSentAt    DateTime?
+  selectionToken      String?            @unique
+  selectionSentAt     DateTime?
   // The link stops working 14 days after it was made, and once a choice has been submitted.
-  selectionExpiresAt DateTime?
-  selectionUsedAt    DateTime?
-  contentDueAt       DateTime?
+  selectionExpiresAt  DateTime?
+  selectionUsedAt     DateTime?
+  // How many products this creator may pick on the link (10 Dec 2026, Yahika: a strong creator can get 2 or 3). Set by the team.
+  selectionLimit      Int                @default(1)
+  // The products this creator's link offers, set by the team when a creator liked nothing (10 Dec 2026). Empty means
+  // the campaign's products. Editing it changes the link the creator already has: no new link is sent.
+  selectionProductIds String[]           @default([])
+  contentDueAt        DateTime?
   // The creator's private content-upload link: reusable until it expires, so files can come in several goes.
-  uploadToken        String?            @unique
-  uploadSentAt       DateTime?
-  uploadExpiresAt    DateTime?
+  uploadToken         String?            @unique
+  uploadSentAt        DateTime?
+  uploadExpiresAt     DateTime?
   // When the creator first opened their upload link, so "opened, nothing sent" can be told apart from "never opened".
-  uploadOpenedAt     DateTime?
+  uploadOpenedAt      DateTime?
   // The creator's own Dropbox file request (src/lib/dropbox.ts): where their clips land, and when that folder was last checked.
-  dropboxRequestId   String?
-  dropboxRequestUrl  String?
-  dropboxFolder      String?
-  dropboxCheckedAt   DateTime?
+  dropboxRequestId    String?
+  dropboxRequestUrl   String?
+  dropboxFolder       String?
+  dropboxCheckedAt    DateTime?
   // When the post finder last read this creator's public posts (src/lib/post-finder.ts): once a day at most.
-  postsCheckedAt     DateTime?
+  postsCheckedAt      DateTime?
   // Set when a person invited a proven creator back from the Invite back list: the first message is a welcome back.
-  invitedBackAt      DateTime?
+  invitedBackAt       DateTime?
   // The team's own short status for this creator in this campaign (Creators list, Status column), like "Interested, paid".
   // Shown instead of the automatic status until it is cleared; never changes status itself. Per campaign, so it stays inside the brand.
-  statusNote         String?
-  statusNoteAt       DateTime?
-  statusNoteBy       String? // the name of whoever wrote it
-  createdAt          DateTime           @default(now())
-  updatedAt          DateTime           @updatedAt
+  statusNote          String?
+  statusNoteAt        DateTime?
+  statusNoteBy        String? // the name of whoever wrote it
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
 
   campaign          Campaign                  @relation(fields: [campaignId], references: [id], onDelete: Restrict)
   influencer        Influencer                @relation(fields: [influencerId], references: [id], onDelete: Restrict)
@@ -566,9 +573,34 @@ model Template {
   campaign     Campaign?  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   replaces     Template?  @relation("CampaignVersion", fields: [replacesId], references: [id], onDelete: SetNull)
   replacements Template[] @relation("CampaignVersion")
+  savedFrom    SavedMessage[]
 
   @@unique([campaignId, name])
   @@index([replacesId])
+}
+
+// A person's own wording of a message (10 Dec 2026, Kavya's request): saved from the Message window and picked for
+// them the next time that kind of message is written. Private to the person; the general templates stay as they are.
+model SavedMessage {
+  id        String          @id @default(cuid())
+  userId    String
+  name      String
+  purpose   TemplatePurpose
+  // Where it was saved from (dm, email or amazon): it is picked by itself only on that kind of channel.
+  channel   String
+  // With placeholders ({name}, {selection_link} ...), filled in for each creator like a template.
+  body      String          @db.Text
+  // The template it was written from. A message sent with it is logged against that template, so the
+  // reports still count it as a first message, a follow-up and so on.
+  basedOnId String?
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  user    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  basedOn Template? @relation(fields: [basedOnId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, name])
+  @@index([basedOnId])
 }
 
 model Activity {
@@ -712,26 +744,26 @@ model ScoringPrompt {
 
 // Per-brand settings that are numbers the team changes, not code.
 model BrandSettings {
-  id                    String   @id @default(cuid())
-  brandId               String   @unique
-  dailyMessageTarget    Int      @default(20)
-  weeklyMessageTarget   Int      @default(100)
+  id                    String    @id @default(cuid())
+  brandId               String    @unique
+  dailyMessageTarget    Int       @default(20)
+  weeklyMessageTarget   Int       @default(100)
   // Gift orders the whole brand team aims for each week (Home's "Gifts this week" card).
-  weeklyGiftTarget      Int      @default(100)
+  weeklyGiftTarget      Int       @default(100)
   // Where the Message button opens Amazon Creator Connections for this brand (each brand has its own Ads account).
   creatorConnectionsUrl String?
   // The brand's Amazon store page, for {store_link} in messages (tracking parameters removed on save).
   amazonStoreUrl        String?
   // Automatic Amazon orders (src/lib/mcf-auto.ts): off until an admin switches them on for the brand. Approved gifts
   // wait mcfAutoHoldMinutes after approval (time to catch a mistake), and at most mcfAutoDailyCap go in 24 hours.
-  mcfAutoSend           Boolean  @default(false)
-  mcfAutoHoldMinutes    Int      @default(30)
-  mcfAutoDailyCap       Int      @default(10)
+  mcfAutoSend           Boolean   @default(false)
+  mcfAutoHoldMinutes    Int       @default(30)
+  mcfAutoDailyCap       Int       @default(10)
   // "Start fresh" for Home and the bell (src/lib/due.ts): reminders that fell due before this time are not shown.
   // Null means no cutoff. Statuses and creator data are never changed by it.
   remindersFrom         DateTime?
   updatedById           String?
-  updatedAt             DateTime @updatedAt
+  updatedAt             DateTime  @updatedAt
 
   updatedBy User? @relation(fields: [updatedById], references: [id])
 }

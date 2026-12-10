@@ -228,17 +228,17 @@ function CardBody({ card }: { card: CreatorCard }) {
                 good={stats.salesUsd > 0}
               />
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className={cn("grid grid-cols-1 gap-3", card.amazon ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
               <MiniStat icon={<Eye className="size-[18px] text-info-text" strokeWidth={2.2} />} value={stats.reach > 0 ? formatCount(stats.reach) : "–"} label={figures.reachMultiple !== null ? `Reach · ${figures.reachMultiple}× followers` : "Reach"} />
               <MiniStat icon={<Heart className="size-[18px] text-primary" strokeWidth={2.2} />} value={figures.engagementRate !== null ? `${figures.engagementRate}%` : "–"} label="Engagement" />
-              <MiniStat icon={<MousePointerClick className="size-[18px] text-warning-text" strokeWidth={2.2} />} value={stats.clicks > 0 ? formatCount(stats.clicks) : "–"} label="Clicks to Amazon" />
+              {card.amazon ? <MiniStat icon={<MousePointerClick className="size-[18px] text-warning-text" strokeWidth={2.2} />} value={stats.clicks > 0 ? formatCount(stats.clicks) : "–"} label="Clicks to Amazon" /> : null}
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1.4fr_1fr_1fr]">
               <Term label="Affiliate quote" value={influencer.affiliateQuote} empty="Not on file" />
               <Term label="Fee asked" value={fee !== null ? formatDollars(fee) : null} empty="None, gifted" />
               <Term label="Collaboration" value={collab ? capitalize(collab) : null} empty="Not agreed yet" />
             </div>
-            {influencer.amazonTier ? (
+            {card.amazon && influencer.amazonTier ? (
               <div className="rounded-2xl border border-[#fde3b0] bg-warning-soft/60 dark:border-[#4a3a1c] px-4 py-3.5 text-sm">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-extrabold text-foreground">Amazon Creator Connections · <span className="capitalize">{influencer.amazonTier}</span></p>

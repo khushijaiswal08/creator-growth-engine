@@ -1,6 +1,7 @@
 import { attributionTotals } from "@/lib/amazon-stats";
 import { inBatches } from "@/lib/batches";
 import { brandsIn, viewed, withinBrand } from "@/lib/brand-scope";
+import { amazonShown } from "@/lib/brands";
 import { csvLine, csvResponse, fileSlug } from "@/lib/csv-out";
 import { db } from "@/lib/db";
 import { formatMonth, formatShortDay } from "@/lib/format";
@@ -62,7 +63,9 @@ export async function GET(request: Request) {
   const [buckets, total, statuses] = await Promise.all([bucketsFor(period, where), figuresFor(period, where), reportStatusFor(view)]);
   // Each brand on its own (its own campaigns, its own files), for every week or month and for the whole period.
   const ranges = [...buckets, period];
-  const pairs = ranges.flatMap((range) => brands.map((brand) => ({ range, brand })));
+  // Amazon columns only for brands with Amazon tools (not Ridhi, 10 Dec 2026).
+  const toolBrands = brands.filter((brand) => amazonShown(brand.id));
+  const pairs = ranges.flatMap((range) => toolBrands.map((brand) => ({ range, brand })));
   const amazon = await inBatches(pairs, 4, async ({ range, brand }) => {
     const [totals, coverage] = await Promise.all([attributionTotals({ campaign: { ...where, brandId: brand.id } }, range), attributionCoverage(brand.id, range)]);
     const uploaded = hasAttribution(statuses.find((status) => status.brandId === brand.id));
@@ -70,8 +73,8 @@ export async function GET(request: Request) {
   });
   const products = await inBatches(brands, 1, (brand) => productStatsFor(period, where, brand.id));
   const periodState = await inBatches(brands, 2, async (brand) => linkSalesState(hasAttribution(statuses.find((status) => status.brandId === brand.id)), await attributionCoverage(brand.id, period)));
-  const amazonCells = (index: number) => amazon.slice(index * brands.length, (index + 1) * brands.length).flat();
-  const lines = [csvLine(exportHeaders(brands))];
+  const amazonCells = (index: number) => amazon.slice(index * toolBrands.length, (index + 1) * toolBrands.length).flat();
+  const lines = [csvLine(exportHeaders(toolBrands))];
   buckets.forEach((bucket, index) => {
     const label = bucket.unit === "week" ? `Week of ${formatShortDay(bucket.from)}` : formatMonth(bucket.from);
     lines.push(csvLine([label, ...KEYS.map((key) => bucket.figures[key] ?? ""), ...amazonCells(index)]));
@@ -83,7 +86,7 @@ export async function GET(request: Request) {
     const stats = products[index];
     const state = periodState[index];
     if (stats.rows.length === 0) lines.push(csvLine([brand.name, "No gifts shipped in this period"]));
-    else if (stats.businessMissing.length > 0 || stats.businessNotOver.length > 0)
+    else if (amazonShown(brand.id) && (stats.businessMissing.length > 0 || stats.businessNotOver.length > 0))
       lines.push(
         csvLine([
           brand.name,
@@ -91,7 +94,8 @@ export async function GET(request: Request) {
         ]),
       );
     for (const row of stats.rows) {
-      const linkCells = row.linkSales === null ? ["no tagged links", ""] : !linkSalesKnown(state) ? [linkSalesGap(state) ?? "", ""] : [row.linkSales.salesUsd.toFixed(2), row.linkSales.orders];
+      const tools = amazonShown(brand.id);
+      const linkCells = !tools ? ["", ""] : row.linkSales === null ? ["no tagged links", ""] : !linkSalesKnown(state) ? [linkSalesGap(state) ?? "", ""] : [row.linkSales.salesUsd.toFixed(2), row.linkSales.orders];
       lines.push(
         csvLine([
           brand.name,
@@ -107,7 +111,7 @@ export async function GET(request: Request) {
           row.medianDaysToPost,
           row.giftValueUsd === null ? "no price" : row.giftValueUsd.toFixed(2),
           ...linkCells,
-          row.product.asin === null ? "no ASIN" : row.businessUnits === null ? (stats.businessMonths.length === 0 && stats.businessMissing.length === 0 ? "month not over yet" : "Business Report not uploaded") : row.businessUnits,
+          !tools ? "" : row.product.asin === null ? "no ASIN" : row.businessUnits === null ? (stats.businessMonths.length === 0 && stats.businessMissing.length === 0 ? "month not over yet" : "Business Report not uploaded") : row.businessUnits,
         ]),
       );
     }

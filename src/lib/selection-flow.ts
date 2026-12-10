@@ -7,7 +7,7 @@ import { giftableProductsWhere, normaliseCountry } from "@/lib/gifts";
 import { loadSuppressions } from "@/lib/suppression";
 import { TERMINAL_STATUSES } from "@/lib/next-action";
 import { describeProduct } from "@/lib/product-list";
-import { selectionLinkExpired } from "@/lib/selection";
+import { offeredProductIds, selectionLinkExpired } from "@/lib/selection";
 import { statusChangeText } from "@/lib/status";
 import { usStateCode } from "@/lib/us-states";
 
@@ -40,7 +40,9 @@ const LINK_INACTIVE ="This link is no longer active. If you have already chosen 
  * The gift then waits for a person to approve its items (no automatic rules since
  * 28 Nov 2026). The link is spent once this succeeds.
  */
-export async function recordSelection(token: string, productId: string, raw: SelectionValues, emailRaw: string, now = new Date()): Promise<SelectionResult> {
+export async function recordSelection(token: string, productIdsRaw: string | string[], raw: SelectionValues, emailRaw: string, now = new Date()): Promise<SelectionResult> {
+  // One piece, or up to the creator's own limit (10 Dec 2026).
+  const productIds = [...new Set((Array.isArray(productIdsRaw) ? productIdsRaw : [productIdsRaw]).map((id) => String(id ?? "").trim()).filter(Boolean))];
   const email = emailRaw.trim().toLowerCase();
   if (!email) return { ok: false, error: "Please give your email address, so we can tell you when your gift arrives." };
   if (email.length > 200 || !isEmail(email)) return { ok: false, error: "Please check your email address." };
@@ -71,7 +73,12 @@ export async function recordSelection(token: string, productId: string, raw: Sel
   if (suppressed.reasonFor(target) || (onRecord && suppressed.reasonFor(onRecord))) {
     return { ok: false, error: "We can't use this email address. Please give another one, or reply to our message." };
   }
-  const saved = await saveGiftChoice(creator, [{ productId, quantity: 1 }], raw, { actor: await automationUserId(), by: null }, now, email);
+  if (productIds.length === 0) return { ok: false, error: "Please choose a product." };
+  const limit = Math.max(1, creator.selectionLimit);
+  if (productIds.length > limit) return { ok: false, error: limit === 1 ? "Please choose one piece." : `Please choose up to ${limit} pieces.` };
+  // The creator's own product list, when the team set one, replaces the campaign's (offeredProductIds).
+  const choosing = { ...creator, campaign: { ...creator.campaign, featuredProductIds: offeredProductIds(creator) } };
+  const saved = await saveGiftChoice(choosing, productIds.map((productId) => ({ productId, quantity: 1 })), raw, { actor: await automationUserId(), by: null }, now, email);
   // Kept on the creator too when they had none, never overwriting one the team already has.
   if (saved.ok) await db.influencer.updateMany({ where: { id: creator.influencer.id, email: null }, data: { email } });
   return saved;
@@ -123,7 +130,7 @@ type ChoosingCreator = {
  * What a gift choice goes through, whoever records it: the creator on their link, or a
  * person typing in what the creator sent by message. The same address checks, the same
  * product check and the same encryption apply either way, and either way the creator's
- * selection link is spent, so a second gift cannot follow. Every gift then waits for a
+ * selection link is spent, so the link cannot make a second gift (the team can still enter more by hand). Every gift then waits for a
  * person, who approves it item by item on the Gifts page (28 Nov 2026: Palak asked for a
  * checklist of items instead of automatic rules). `by` is the person who typed it in
  * (null when the creator used their link).
@@ -194,7 +201,9 @@ export async function saveGiftChoice(
       where: { id: creator.id },
       data: { status: "address_collected", selectionSentAt: creator.selectionSentAt ?? now, selectionToken: null, selectionUsedAt: now },
     });
-    if ((await tx.giftOrder.count({ where: { campaignCreatorId: creator.id, status: { not: "cancelled" } } })) > 0) {
+    // On the creator's own link a second gift is refused (a double click or a second tab must not make two). A gift the
+    // team enters by hand may be another one: a creator can get as many gifts as the team wants (11 Dec 2026, Khushi).
+    if (who.by === null && (await tx.giftOrder.count({ where: { campaignCreatorId: creator.id, status: { not: "cancelled" } } })) > 0) {
       throw new GiftAlreadyChosen();
     }
     await tx.giftOrder.create({

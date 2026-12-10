@@ -21,6 +21,7 @@ async function main() {
   const tables = {
     user: await db.user.findMany(),
     template: await db.template.findMany(),
+    savedMessage: await db.savedMessage.findMany(),
     campaign: await db.campaign.findMany(),
     influencer: await db.influencer.findMany(),
     socialProfile: await db.socialProfile.findMany(),

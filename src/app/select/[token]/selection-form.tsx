@@ -80,12 +80,17 @@ export function SelectionForm({
   token,
   categories,
   products,
+  limit = 1,
 }: {
   token: string;
   categories: SelectionCategory[];
   products: SelectableProduct[];
+  /** How many pieces this creator may choose (10 Dec 2026: the team sets 2 or 3 for a strong creator). */
+  limit?: number;
 }) {
   const { state, onSubmit, pending } = usePreservedForm(submitSelection);
+  // With a limit above 1: the pieces already added. The piece being chosen now counts too, without pressing Add.
+  const [picks, setPicks] = useState<SelectableProduct[]>([]);
 
   const [category, setCategory] = useState(
     categories.length === 1 ? categories[0].key : "",
@@ -192,6 +197,21 @@ export function SelectionForm({
       ? matches[0]
       : (matches.find((product) => product.id === pickedId) ?? null);
 
+  const chosenIsNew = chosen !== null && !picks.some((pick) => pick.id === chosen.id);
+  const finalPicks = chosenIsNew && picks.length < limit ? [...picks, chosen] : picks;
+  const canAddMore = limit > 1 && chosenIsNew && picks.length + 1 < limit;
+  /** Keeps the piece being chosen and starts the next choice from the top. */
+  function addAndChooseAnother() {
+    if (!chosen || !chosenIsNew) return;
+    setPicks((list) => [...list, chosen]);
+    setCategory(categories.length === 1 ? categories[0].key : "");
+    setPickedStyle(null);
+    setPickedColor(null);
+    setPickedSize(null);
+    setPickedId(null);
+    setSearch("");
+  }
+
   const wanted = search.trim().toLowerCase();
   const shownColors = wanted
     ? colors.filter((option) => option.key.toLowerCase().includes(wanted))
@@ -211,7 +231,9 @@ export function SelectionForm({
   return (
     <form onSubmit={onSubmit} className="grid gap-5">
       <input type="hidden" name="token" value={token} />
-      <input type="hidden" name="productId" value={chosen?.id ?? ""} />
+      {finalPicks.map((pick) => (
+        <input key={pick.id} type="hidden" name="productId" value={pick.id} />
+      ))}
       {/* Left empty by people; filled in by bots. */}
       <div aria-hidden className="hidden">
         <label>
@@ -222,14 +244,38 @@ export function SelectionForm({
 
       <fieldset className="grid gap-4">
         <legend className="mb-1 font-heading text-lg font-medium">
-          1. Choose your product
+          {limit > 1 ? `1. Choose up to ${limit} pieces` : "1. Choose your product"}
         </legend>
+        {limit > 1 ? (
+          <p className="-mt-2 text-sm text-muted-foreground">
+            Choose a piece, then press &ldquo;Add and choose another&rdquo; for the next one. You can choose up to {limit}.
+          </p>
+        ) : null}
 
+        {picks.length > 0 ? (
+          <ul className="grid gap-2" aria-label="Pieces you have chosen">
+            {picks.map((pick, index) => (
+              <li key={pick.id} className="flex items-center gap-3 rounded-md bg-primary-soft p-2">
+                <ProductPhoto url={pick.imageUrl} size={56} className="size-14 shrink-0 rounded" />
+                <span className="min-w-0 flex-1 text-sm">
+                  <span className="text-muted-foreground">Piece {index + 1}: </span>
+                  <strong>{describeProduct(pick)}</strong>
+                </span>
+                <button type="button" className="link shrink-0 text-sm" onClick={() => setPicks((list) => list.filter((item) => item.id !== pick.id))}>
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+
+        {picks.length < limit ? (
+        <>
         <div className="grid gap-1.5 sm:max-w-xs">
-          <Label htmlFor="sel-title">Product</Label>
+          <Label htmlFor="sel-title">{picks.length > 0 ? `Piece ${picks.length + 1} (optional)` : "Product"}</Label>
           <NativeSelect
             id="sel-title"
-            required
+            required={picks.length === 0}
             value={category}
             onChange={(event) => {
               setCategory(event.target.value);
@@ -414,7 +460,7 @@ export function SelectionForm({
             <Label htmlFor="sel-size">Size</Label>
             <NativeSelect
               id="sel-size"
-              required
+              required={picks.length === 0}
               value={size === null ? "" : String(sizes.indexOf(size))}
               onChange={(event) => {
                 setPickedSize(
@@ -554,9 +600,20 @@ export function SelectionForm({
                   ) : null}
                 </p>
               ) : null}
+              {canAddMore ? (
+                <p>
+                  <button type="button" onClick={addAndChooseAnother} className="mt-1 inline-flex h-9 items-center rounded-md border-2 border-primary bg-surface px-3 text-sm font-bold text-primary hover:bg-primary-faint">
+                    Add and choose another ({picks.length + 1} of {limit})
+                  </button>
+                </p>
+              ) : null}
             </div>
           </div>
         ) : null}
+        </>
+        ) : (
+          <p className="text-sm text-muted-foreground">That is all {limit} pieces. Remove one to choose a different piece.</p>
+        )}
       </fieldset>
 
       <fieldset className="grid gap-3">
@@ -709,7 +766,7 @@ export function SelectionForm({
       </label>
 
       <FormError state={state} />
-      {!chosen ? (
+      {finalPicks.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           Choose your product above to continue.
         </p>
@@ -719,9 +776,9 @@ export function SelectionForm({
         size="lg"
         pending={pending}
         pendingLabel="Sending..."
-        disabled={!chosen}
+        disabled={finalPicks.length === 0}
       >
-        Confirm my choice
+        {finalPicks.length > 1 ? `Confirm my ${finalPicks.length} choices` : "Confirm my choice"}
       </SubmitButton>
       {viewing ? (
         <PhotoViewer photos={viewing.photos} title={viewing.title} chooseLabel={viewing.chooseLabel} onChoose={viewing.onChoose} onClose={() => setViewing(null)} />

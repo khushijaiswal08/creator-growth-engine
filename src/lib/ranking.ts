@@ -1,7 +1,7 @@
 import type { CollaborationType, CreatorStatus, GiftOrderStatus, Platform, Prisma } from "@prisma/client";
 import { type AttributionTotals, attributionByInfluencer } from "@/lib/amazon-stats";
 import { type BrandScope, brandsIn, withinBrand } from "@/lib/brand-scope";
-import { BRANDS } from "@/lib/brands";
+import { amazonShown, BRANDS, NO_AMAZON_TOOLS_BRANDS } from "@/lib/brands";
 import { contentCount, contentRate, type Grade, GRADES, gradeFromRecord } from "@/lib/creator-card";
 import { db } from "@/lib/db";
 import { DAY_MS, dayValueInZone, latestDate, parseDayInZone } from "@/lib/format";
@@ -330,8 +330,9 @@ export const RATE_BANDS = { any: "Any", full: "100%", half: "50% or more", low: 
 export const GIFT_COUNTS = { any: "Any", one: "1 or more", two: "2 or more", none: "None" } as const;
 export const LAST_WORKED = { any: "Any time", "30-days": "In the last 30 days", "90-days": "In the last 90 days", "6-months": "In the last 6 months", older: "More than 6 months ago", never: "Never" } as const;
 export const ADDED = { any: "Any time", "30-days": "In the last 30 days", "90-days": "In the last 90 days" } as const;
-export const PLATFORMS: Record<Platform, string> = { instagram: "Instagram", youtube: "YouTube", tiktok: "TikTok" };
-export const PLATFORM_KEYS = Object.keys(PLATFORMS) as Platform[];
+export const PLATFORMS: Record<Platform, string> = { instagram: "Instagram", youtube: "YouTube", tiktok: "TikTok", facebook: "Facebook" };
+// Facebook profiles exist only for post links (10 Dec 2026), so it is not one of the ranking filters.
+export const PLATFORM_KEYS: Platform[] = ["instagram", "youtube", "tiktok"];
 export const TIER_EXTRAS = { any: "Any tier on file", none: "No tier on file" } as const;
 export const GMV = { any: "Any", yes: "Figure on file", recent: "Checked in the last 90 days", none: "No figure" } as const;
 export const LINKS = { any: "Any", tracked: "Has a tracking link with figures", sold: "Made at least one sale", none: "No tracking figures" } as const;
@@ -523,11 +524,11 @@ export function clearedParams(params: RankingParams): RankingParams {
 }
 
 /** Brands whose team does not use the Amazon filters (Yahika's Ridhi): the panel leaves them out and the address bar's Amazon choices are ignored. */
-export const NO_AMAZON_FILTER_BRANDS: readonly string[] = ["ridhi"];
+export const NO_AMAZON_FILTER_BRANDS: readonly string[] = NO_AMAZON_TOOLS_BRANDS;
 
 /** Whether the Amazon filters show in this view. All brands at once (an admin) keeps them. */
 export function amazonFiltersShown(view: { brandId: string | null }): boolean {
-  return view.brandId === null || !NO_AMAZON_FILTER_BRANDS.includes(view.brandId);
+  return amazonShown(view.brandId);
 }
 
 /** The Amazon sorts (tracking-link sales and the creator's own Amazon figures): left out of Ridhi's Sort menu. */

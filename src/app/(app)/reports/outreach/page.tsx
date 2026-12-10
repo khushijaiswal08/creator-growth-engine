@@ -12,6 +12,7 @@ import { db } from "@/lib/db";
 import { openCampaignIn } from "@/lib/due";
 import { formatDay, plural } from "@/lib/format";
 import { OUTREACH_WEEKS, replyRate, type UploadLinkState, waitingForContent, weeklyStats } from "@/lib/outreach-stats";
+import { amazonShown } from "@/lib/brands";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Outreach report" };
@@ -46,7 +47,7 @@ export default async function OutreachReportPage({ searchParams }: { searchParam
         </Button>
       </PageHeader>
 
-      <ReportTabs current="outreach" />
+      <ReportTabs current="outreach" amazon={amazonShown(view.brandId)} />
 
       <nav aria-label="Campaign" className="mb-6 flex flex-wrap gap-1.5">
         <Link href="/reports/outreach" className="chip" aria-current={chosen === null ? "true" : undefined}>

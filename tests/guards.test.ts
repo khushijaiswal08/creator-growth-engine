@@ -3479,7 +3479,9 @@ test("an admin deletes only a campaign with no creators, archives one that has t
   if (!refused.ok) assert.match(refused.error, /has 1 creator in it, so it cannot be deleted\. Archive it instead/);
   assert.equal(await db.campaign.count({ where: { id: busy.id } }), 1);
 
-  assert.deepEqual(await setCampaignArchived(busy.id, true, { ...admin, role: "marketer" }), { ok: false, error: "Only an admin can archive a campaign." });
+  // Anyone on the team may archive (11 Dec 2026, Khushi); deleting stays admin only.
+  assert.equal((await setCampaignArchived(busy.id, true, { ...admin, role: "marketer" })).ok, true, "a marketer can archive too");
+  assert.equal((await setCampaignArchived(busy.id, false, { ...admin, role: "marketer" })).ok, true, "and restore");
   assert.equal((await setCampaignArchived(busy.id, true, admin)).ok, true);
   assert.equal((await db.campaign.findUniqueOrThrow({ where: { id: busy.id } })).status, "archived");
   assert.equal((await db.campaignCreator.findUniqueOrThrow({ where: { id: creator.id } })).status, "product_shipped", "the creator and their stage are kept");
@@ -4058,7 +4060,8 @@ test("Message window (9 Dec 2026): no Product dropdown, {product} reads naturall
   assert.ok(dialog.includes('"Copy & open Instagram"') && />\s*Open Instagram\s*</.test(dialog), "two buttons");
   const open = dialog.slice(dialog.indexOf("function openInstagram()"), dialog.indexOf("if (outcome) {"));
   assert.ok(open.includes("messageUrl(instagram.platform, instagram.handle)") && !open.includes("logOutboundMessage") && !open.includes("execCommand"), "Open Instagram only opens: nothing copied or logged");
-  const buttons = dialog.slice(dialog.indexOf("<DialogFooter>", dialog.indexOf("msg-body")));
+  // "<DialogFooter" without ">": since 10 Dec 2026 the footer has a class (it hides while a message is being saved).
+  const buttons = dialog.slice(dialog.indexOf("<DialogFooter", dialog.indexOf("msg-body")));
   assert.equal((buttons.match(/variant="action"/g) ?? []).length, 2, "both buttons are pink");
   const messages = readFileSync("src/actions/messages.ts", "utf8");
   assert.ok(!messages.includes("productsForMessage") && !messages.includes("productTypes"), "the server no longer lists products for the window");
@@ -4386,12 +4389,17 @@ test("A gift typed in by hand from a creator's message goes through the same che
   assert.equal(second.ok, false, "the second writer is refused");
   assert.equal(await db.giftOrder.count({ where: { campaignCreatorId: raced.id } }), 1, "exactly one gift");
   assert.equal(await db.activity.count({ where: { campaignCreatorId: raced.id, kind: "status_change" } }), 1, "and the refused write left nothing behind");
+  // A person can enter as many gifts as the team wants (11 Dec 2026, Khushi); only the link stops at one.
+  const another = await saveGiftChoice(await load(raced.id), [{ productId: inStock.id, quantity: 2 }], usAddress({ address1: "5 Second Gift Rd" }), by);
+  assert.equal(another.ok, true, "a second gift entered by hand is saved");
+  assert.equal(await db.giftOrder.count({ where: { campaignCreatorId: raced.id } }), 2, "the creator now has two gifts");
 
   // The action itself: signed in, brand-scoped, and checked before anything is written.
   const action = readFileSync("src/actions/gift-entry.ts", "utf8");
   const loader = action.slice(action.indexOf("async function loadGiftable"), action.indexOf("export async function productsForGift"));
   assert.ok(loader.indexOf("requireUser()") > 0 && loader.indexOf("allowed(user).creators") > loader.indexOf("requireUser()"), "only a creator in this person's brand");
-  for (const check of ["influencer.archived", 'campaign.status === "archived"', "TERMINAL_STATUSES.has", "giftOrders.length > 0", "loadSuppressions"]) assert.ok(loader.includes(check), `refuses when ${check}`);
+  for (const check of ["influencer.archived", 'campaign.status === "archived"', "TERMINAL_STATUSES.has", "loadSuppressions"]) assert.ok(loader.includes(check), `refuses when ${check}`);
+  assert.ok(!loader.includes("giftOrders.length > 0"), "a creator who already has a gift can get another (11 Dec 2026)");
   const enter = action.slice(action.indexOf("export async function enterGiftByHand"));
   assert.ok(enter.indexOf('field(formData, "confirm") !== "yes"') < enter.indexOf("loadGiftable("), "the person confirms the creator sent the details");
   assert.ok(enter.indexOf("loadGiftable(") < enter.indexOf("saveGiftChoice("), "every check runs before the gift is saved");
@@ -4813,7 +4821,7 @@ test("The upload page notes the visit, offers Dropbox for the clips and a box fo
   // and creates nothing; the creator's browser notes the visit, and the Dropbox page is made when they press the button.
   assert.ok(!page.includes("recordUploadOpened(") && !page.includes("ensureDropboxRequest("), "rendering the page records and creates nothing");
   assert.ok(page.includes("<OpenedBeacon token={token} />") && page.includes("<DropboxButton token={token} />"));
-  assert.ok(page.includes("1. Your raw clips") && page.includes("2. Your posted content") && page.includes("<PostLinkForm"));
+  assert.ok(page.includes("1. Your raw content") && page.includes("2. Your posted content") && page.includes("<PostLinkForm"));
   const actions = readFileSync("src/actions/content-upload.ts", "utf8");
   const opener = actions.slice(actions.indexOf("export async function openDropboxUpload"));
   assert.ok(opener.indexOf("hitRateLimit(") < opener.indexOf("loadUploadTarget(") && opener.indexOf("loadUploadTarget(") < opener.indexOf("ensureDropboxRequest("), "rate limited, then only for a valid link");
@@ -6586,7 +6594,7 @@ test("The bin on the Creators and Campaigns rows: asks first with what is linked
   // The question asked first counts what is linked, and says an open gift is not cancelled.
   assert.deepEqual(await previewCreatorBin(creator.influencerId, marketer), { ok: true, name: "Person bin_maya", binned: false, openGifts: 1, lines: ["In 1 campaign", "2 gift orders (1 still open)", "1 message", "0 posts, 0 uploaded files"] });
   assert.deepEqual(await previewCampaignBin(campaign.id, admin), { ok: true, name: "bin-campaign", binned: false, openGifts: 1, lines: ["1 creator", "2 gift orders (1 still open)", "1 message"] });
-  assert.deepEqual(await previewCampaignBin(campaign.id, marketer), { ok: false, error: "Only an admin can move a campaign to the Bin." }, "campaigns follow the admin-only archive rule");
+  assert.equal((await previewCampaignBin(campaign.id, marketer)).ok, true, "anyone on the team can bin a campaign (11 Dec 2026)");
 
   // Binning a creator hides them (archived) and keeps every gift, message and campaign link; it is logged.
   const before = await db.activity.count({ where: { influencerId: creator.influencerId } });
@@ -6625,12 +6633,11 @@ test("The bin on the Creators and Campaigns rows: asks first with what is linked
   assert.deepEqual(await previewCampaignBin(elsewhere.id, admin), { ok: false, error: "That campaign is not one you can change." });
   assert.equal((await db.influencer.findUniqueOrThrow({ where: { id: theirs.influencerId } })).archived, false);
 
-  // A creator who also works with another brand: binning hides them from everyone, so only someone who sees every brand may.
+  // A creator who also works with another brand: anyone on the team may bin them now (11 Dec 2026, Khushi).
   await db.campaignCreator.create({ data: { campaignId: elsewhere.id, influencerId: creator.influencerId } });
-  const shared = await setCreatorBinned(creator.influencerId, true, marketer);
-  assert.equal(shared.ok, false);
-  if (!shared.ok) assert.match(shared.error, /also works with another brand/);
-  assert.equal((await previewCreatorBin(creator.influencerId, marketer)).ok, false, "the question already says so");
+  assert.equal((await previewCreatorBin(creator.influencerId, marketer)).ok, true);
+  assert.equal((await setCreatorBinned(creator.influencerId, true, marketer)).ok, true, "a one-brand person can bin a shared creator");
+  assert.equal((await setCreatorBinned(creator.influencerId, false, marketer)).ok, true, "and restore them");
   const everyBrand = { ...admin, scope: allowed({ id: user.id, brandId: null, viewBrand: null }) };
   assert.equal((await setCreatorBinned(creator.influencerId, true, everyBrand)).ok, true);
   assert.equal((await setCreatorBinned(creator.influencerId, false, everyBrand)).ok, true);
@@ -7064,4 +7071,63 @@ test("Add creator form: a pasted link is read for name and followers, signed in,
   assert.ok(form.includes("previewCreatorLink(url)") && form.includes("onPaste=") && form.includes("onBlur=") && form.includes("if (defaultUrl) void read(defaultUrl);"));
   assert.ok(form.includes('name="followers"') && form.includes("nameAfterPreview(nameBox.value, lastFilledName.current, result?.ok ? result.name : null)"));
   assert.ok(form.includes("ref={followersRef}") && form.includes("followersAfterPreview(followersBox.value, lastFilledFollowers.current, result?.ok ? result.followers : null)"));
+});
+
+test("Yahika 10 Dec: a creator picks up to their limit, the team edits the link's products and limit, and the same link keeps working", async () => {
+  const { recordSelection } = await import("@/lib/selection-flow");
+  const { saveLinkSettings } = await import("@/lib/selection-edit");
+  const { allowed } = await import("@/lib/brand-scope");
+  const { user, campaign } = await makeUserAndCampaign("yh-limit", ["bedding"]);
+  const amazonUrl = "https://www.amazon.com/dp/B0YHTEST01";
+  const make = (sku: string, asin: string) => db.product.create({ data: { brandId: "test", sku, asin, title: "Quilt", color: sku, stock: 5, amazonUrl } });
+  const [a, b, c] = [await make("YH-A", "B0YHTEST01"), await make("YH-B", "B0YHTEST02"), await make("YH-C", "B0YHTEST03")];
+  await db.campaign.update({ where: { id: campaign.id }, data: { featuredProductIds: [a.id, b.id] } });
+  const token = "yh-token-aaaaaaaaaaaaaaaaaaaaaaa";
+  const creator = await makeCreatorWithLink(campaign.id, "yh_limit", token);
+  const who = { userId: user.id, userName: user.name, scope: allowed({ id: user.id, brandId: null, viewBrand: null }) };
+
+  // One piece by default: two are refused.
+  assert.equal((await recordSelection(token, [a.id, b.id], usAddress(), "yh@example.com")).ok, false, "over the default limit of 1");
+  // The limit is checked: 0 and 6 are refused, nothing changes.
+  assert.equal((await saveLinkSettings(creator.id, { limit: 6, productIds: null }, who)).ok, false);
+  assert.equal((await saveLinkSettings(creator.id, { limit: 0, productIds: null }, who)).ok, false);
+  // Product C is not the campaign's, but the team may offer it to this creator alone.
+  assert.equal((await recordSelection(token, [c.id], usAddress(), "yh@example.com")).ok, false, "C is not offered yet");
+  assert.equal((await saveLinkSettings(creator.id, { limit: 2, productIds: [b.id, c.id] }, who)).ok, true);
+  const saved = await readCreator(creator.id);
+  assert.equal(saved.selectionLimit, 2);
+  assert.deepEqual(saved.selectionProductIds, [b.id, c.id]);
+  assert.equal(saved.selectionToken, token, "the creator keeps the same link");
+  assert.equal((await recordSelection(token, [a.id], usAddress(), "yh@example.com")).ok, false, "A was taken off this creator's link");
+  assert.equal((await recordSelection(token, [a.id, b.id, c.id], usAddress(), "yh@example.com")).ok, false, "three is over the limit of 2");
+  const chosen = await recordSelection(token, [b.id, c.id], usAddress(), "yh@example.com");
+  assert.equal(chosen.ok, true);
+  const gift = await db.giftOrder.findFirstOrThrow({ where: { campaignCreatorId: creator.id }, include: { lines: true } });
+  assert.deepEqual(gift.lines.map((line) => line.productId).sort(), [b.id, c.id].sort(), "one gift with both pieces");
+  // Once the creator has chosen, the link is no longer edited here.
+  assert.equal((await saveLinkSettings(creator.id, { limit: 3, productIds: null }, who)).ok, false);
+});
+
+test("Yahika 10 Dec: Facebook post links, raw content wording, Ridhi without Amazon tools", async () => {
+  const { postPlatform, facebookNameFrom } = await import("@/lib/content-upload");
+  const { amazonShown } = await import("@/lib/brands");
+  const { amazonFiltersShown } = await import("@/lib/ranking");
+  const { cleanSelectionLimit, offeredProductIds } = await import("@/lib/selection");
+  assert.equal(postPlatform("https://www.facebook.com/someone/posts/123"), "facebook");
+  assert.equal(postPlatform("https://fb.watch/abc/"), "facebook");
+  assert.equal(postPlatform("https://www.instagram.com/reel/xyz/"), "instagram");
+  assert.equal(postPlatform("https://youtu.be/abc"), "youtube");
+  assert.equal(postPlatform("https://example.com/post"), null);
+  assert.equal(facebookNameFrom("https://www.facebook.com/jane.home/posts/1"), "jane.home");
+  assert.equal(facebookNameFrom("https://www.facebook.com/watch/?v=1"), null);
+  assert.equal(cleanSelectionLimit("3"), 3);
+  assert.equal(cleanSelectionLimit(9), null);
+  assert.deepEqual(offeredProductIds({ selectionProductIds: [], campaign: { featuredProductIds: ["x"] } }), ["x"]);
+  assert.deepEqual(offeredProductIds({ selectionProductIds: ["y"], campaign: { featuredProductIds: ["x"] } }), ["y"]);
+  assert.equal(amazonShown("ridhi"), false);
+  assert.equal(amazonShown("cotton-print-club"), true);
+  assert.equal(amazonShown(null), true, "an admin's all-brands view keeps Amazon");
+  assert.equal(amazonFiltersShown({ brandId: "ridhi" }), false);
+  const upload = readFileSync("src/app/upload/[token]/dropbox-button.tsx", "utf8");
+  assert.ok(upload.includes("Upload raw content") && !upload.includes("raw clips"));
 });

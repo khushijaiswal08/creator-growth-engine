@@ -1,7 +1,7 @@
 import { amazonBrandReport, conversionRate, isAllZero, productLabel, unitsByAsin } from "@/lib/amazon-stats";
 import { otherCampaigns } from "@/lib/attribution-names";
 import { allowed } from "@/lib/brand-scope";
-import { BRANDS, brandName, isBrandId } from "@/lib/brands";
+import { amazonShown, BRANDS, brandName, isBrandId } from "@/lib/brands";
 import { csvLine, csvResponse } from "@/lib/csv-out";
 import { db } from "@/lib/db";
 import { dayValueInZone } from "@/lib/format";
@@ -21,7 +21,7 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const asked = params.get("brand") ?? scope.brandId ?? user.viewBrand ?? "";
   if (!asked) return new Response(`Choose a brand: ${BRANDS.map((brand) => `/reports/amazon/export?brand=${brand.id}`).join(" or ")}`, { status: 400 });
-  const brandScope = isBrandId(asked) && scope.includes(asked) ? scope : null;
+  const brandScope = isBrandId(asked) && scope.includes(asked) && amazonShown(asked) ? scope : null;
   if (!brandScope) return new Response("Not found", { status: 404 });
 
   const period = resolvePeriod(params.get("period") ?? "this-month", params.get("from") ?? undefined, params.get("to") ?? undefined);

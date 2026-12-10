@@ -1,5 +1,5 @@
 import { attributionTotals } from "@/lib/amazon-stats";
-import { BRANDS } from "@/lib/brands";
+import { amazonShown, BRANDS } from "@/lib/brands";
 import { db } from "@/lib/db";
 import { dayValueInZone, formatDay, formatDollars } from "@/lib/format";
 import { formatUsd } from "@/lib/model-prices";
@@ -170,7 +170,8 @@ export function summaryText(summary: WeekSummary, baseUrl = ""): { subject: stri
     lines.push(`  Took a gift, never posted (changed to No content): ${brand.noContent.now} ${changeText(brand.noContent.now, brand.noContent.before)}`);
     lines.push(`  Content rate: ${rateText(brand.contentRate.now, brand.contentRate.before)}`);
     lines.push(`  Creators added: ${brand.newCreators.now} ${changeText(brand.newCreators.now, brand.newCreators.before)}`);
-    lines.push(`  ${amazonLine(brand.amazon)}`);
+    // No Amazon line for a brand with no Amazon tools (Ridhi, 10 Dec 2026).
+    if (amazonShown(brand.brandId)) lines.push(`  ${amazonLine(brand.amazon)}`);
     if (brand.scoringRuns > 0) lines.push(`  AI scoring: ${brand.scoringRuns} runs, about ${formatUsd(brand.scoringCostUsd)}`);
     if (baseUrl) lines.push(`  Full report: ${reportLink(baseUrl, brand.brandId, summary)}`);
     lines.push("");

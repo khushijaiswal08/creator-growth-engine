@@ -12,7 +12,7 @@ import { logActivity } from "@/lib/activity";
  *            stop, but every creator, gift, message and note stays, and it can
  *            be restored. Creators are never deleted this way.
  *
- * Both are for admins only and stay inside the person's brand scope.
+ * Deleting is for admins only; archiving (the Bin) is for anyone on the team. Both stay inside the person's brand scope.
  */
 
 export type RemovalResult = { ok: true; message: string } | { ok: false; error: string };
@@ -57,7 +57,7 @@ export async function deleteEmptyCampaign(campaignId: string, who: Who): Promise
 
 /** Archive (archived: true) or restore (false; it comes back as Paused, so nothing restarts by itself). */
 export async function setCampaignArchived(campaignId: string, archived: boolean, who: Who): Promise<RemovalResult> {
-  if (who.role !== "admin") return { ok: false, error: "Only an admin can archive a campaign." };
+  // Anyone on the team may archive (= move to the Bin) and restore, inside their brand (11 Dec 2026, Khushi).
   const campaign = await db.campaign.findFirst({ where: { id: campaignId, ...who.scope.campaigns }, select: { id: true, name: true, status: true } });
   if (!campaign) return NOT_YOURS;
   if ((campaign.status === "archived") === archived) return { ok: true, message: archived ? `"${campaign.name}" is already archived.` : `"${campaign.name}" is not archived.` };

@@ -453,7 +453,7 @@ export function parseAttributionUrl(input: string): { ok: true; link: ParsedAttr
   return { ok: true, link: { url: url.toString().slice(0, 2000), maas: maas.slice(0, 200), asin, store } };
 }
 
-const PLATFORM_CODES: Record<Platform, string> = { instagram: "IG", tiktok: "TT", youtube: "YT" };
+const PLATFORM_CODES: Record<Platform, string> = { instagram: "IG", tiktok: "TT", youtube: "YT", facebook: "FB" };
 
 /** The code at the end of a suggested ad group name: the last six characters of the creator's campaign record. */
 export const creatorCode = (campaignCreatorId: string) => campaignCreatorId.slice(-6).toLowerCase();

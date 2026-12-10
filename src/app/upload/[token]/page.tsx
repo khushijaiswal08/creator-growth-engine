@@ -3,7 +3,8 @@ import { headers } from "next/headers";
 import { brandName } from "@/lib/brands";
 import { CONTENT_STATUS_LABELS, loadUploadTarget, UPLOAD_LINK_DAYS } from "@/lib/content-upload";
 import { dropboxConfigured } from "@/lib/dropbox";
-import { DropboxButton, OpenedBeacon } from "./dropbox-button";
+import { sharedUploadLinks } from "@/lib/shared-upload-links";
+import { DropboxButton, OpenedBeacon, SharedUploadButtons } from "./dropbox-button";
 import { storageMode } from "@/lib/content-storage";
 import { describeProduct } from "@/lib/product-list";
 import { callerIp, hitRateLimit, isRateLimited, RATE_LIMITS, recordHit } from "@/lib/rate-limit";
@@ -27,7 +28,7 @@ function Shell({ brand, children }: { brand: string; children: React.ReactNode }
  * and what they were sent, and visits are rate limited per caller, misses more
  * tightly.
  *
- * Two parts (23 Nov 2026): the raw clips and story recording, which go to the
+ * Two parts (23 Nov 2026): the raw content (photos, videos) and story recording, which go to the
  * creator's own folder in the company Dropbox (or, without Dropbox, through the
  * portal's own upload), and the link to the post or reel. The first visit is
  * recorded so the team can tell "opened, nothing sent" from "never opened";
@@ -62,6 +63,8 @@ export default async function UploadPage({ params }: { params: Promise<{ token: 
   const useDropbox = dropboxConfigured();
 
   const brand = brandName(creator.campaign.brandId);
+  // A brand with its own photo and video links (Ridhi, 10 Dec 2026) uses those instead of Setu's per-creator folder.
+  const shared = sharedUploadLinks(creator.campaign.brandId);
   const product = creator.giftOrders[0]?.product ?? null;
   const productLabel = product ? describeProduct(product) : null;
   const hasPost = creator.posts.length > 0;
@@ -76,14 +79,21 @@ export default async function UploadPage({ params }: { params: Promise<{ token: 
 
       <section aria-labelledby="clips-title" className="grid gap-3">
         <h2 id="clips-title" className="text-lg font-bold">
-          1. Your raw clips
+          1. Your raw content
         </h2>
         <ul className="grid gap-1 text-sm text-muted-foreground">
-          <li>The original videos, as you filmed them, before adding text or music.</li>
+          <li>
+            Your raw video clips, as you filmed them, before adding text or music, and a few aesthetic photos of the product.{" "}
+            {shared ? "Photos go through the photos button, videos through the videos button." : "Send them all together: we sort the photos and videos for you."}
+          </li>
           <li>A screen recording of your story, if you posted one (story links stop working after 24 hours).</li>
           <li>Full quality, please: send the files themselves, not a screenshot.</li>
         </ul>
-        {useDropbox ? (
+        {/* Aditi's promise to creators (10 Dec 2026, her tablecloth templates). */}
+        <p className="text-sm text-muted-foreground">We always credit your work when we share it, and we ask your permission before using it in any paid ad.</p>
+        {shared ? (
+          <SharedUploadButtons photos={shared.photos} videos={shared.videos} />
+        ) : useDropbox ? (
           <DropboxButton token={token} />
         ) : storageMode() ? (
           <UploadForm token={token} />

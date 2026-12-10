@@ -24,7 +24,7 @@ export type GiftProductOption = { id: string; type: string; label: string; sku: 
 /**
  * The creator, if this person may enter a gift for them: in a campaign of the
  * person's brand, neither the creator nor the campaign archived, not finished,
- * not on the do-not-contact list, and with no gift already in progress.
+ * not on the do-not-contact list. A creator who already has a gift can get another one.
  */
 async function loadGiftable(campaignCreatorId: string) {
   const user = await requireUser();
@@ -39,7 +39,6 @@ async function loadGiftable(campaignCreatorId: string) {
       selectionSentAt: true,
       campaign: { select: { id: true, brandId: true, giftArticles: true, status: true } },
       influencer: { select: { id: true, archived: true, email: true, profiles: { select: { platform: true, handle: true } } } },
-      giftOrders: { where: { status: { not: "cancelled" } }, select: { id: true } },
     },
   });
   if (!creator) return { ok: false as const, error: "This creator is no longer in the campaign." };
@@ -48,7 +47,7 @@ async function loadGiftable(campaignCreatorId: string) {
   if (TERMINAL_STATUSES.has(creator.status)) {
     return { ok: false as const, error: `This creator is marked ${CREATOR_STATUS_LABELS[creator.status]}. Change their status first if they really are getting a gift.` };
   }
-  if (creator.giftOrders.length > 0) return { ok: false as const, error: "This creator already has a gift. Open it in Gifts instead." };
+  // More than one gift per creator is allowed (11 Dec 2026, Khushi: "we can gift as many as we want").
   const suppressed = (await loadSuppressions([creator.influencer])).reasonFor(creator.influencer);
   if (suppressed) return { ok: false as const, error: `On the do-not-contact list: ${suppressed}` };
   return { ok: true as const, user, creator };

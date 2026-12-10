@@ -1,6 +1,6 @@
 import type { CollaborationType, CreatorStatus, GiftOrderStatus, Platform, Prisma } from "@prisma/client";
 import { attributionByCampaignCreator, attributionSalesRows } from "@/lib/amazon-stats";
-import { brandName } from "@/lib/brands";
+import { amazonShown, brandName } from "@/lib/brands";
 import type { BrandScope } from "@/lib/brand-scope";
 import { isAmazonCreator, type MessageTarget } from "@/lib/channels";
 import { type ConnectionsTotals, totalsByBrand } from "@/lib/creator-connections";
@@ -68,6 +68,8 @@ type CardCampaign = {
 type CardMessageTarget = Required<MessageTarget>;
 
 export type CreatorCard = {
+  /** False in a view of a brand with no Amazon tools (Ridhi, 10 Dec 2026): no Amazon clicks or tier block. */
+  amazon: boolean;
   influencer: {
     id: string;
     name: string;
@@ -288,6 +290,7 @@ export async function loadCreatorCard(influencerId: string, scope: BrandScope, n
     : null;
 
   return {
+    amazon: amazonShown(scope.brandId),
     influencer: {
       id: row.id,
       name: row.name,

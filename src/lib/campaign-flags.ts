@@ -1,5 +1,6 @@
 import { logActivity } from "@/lib/activity";
 import type { BrandScope } from "@/lib/brand-scope";
+import { amazonShown } from "@/lib/brands";
 import { db } from "@/lib/db";
 
 /**
@@ -12,8 +13,10 @@ export async function setCampaignCreatorConnections(
   on: boolean,
   who: { userId: string; scope: BrandScope },
 ): Promise<{ ok: true; changed: boolean } | { ok: false; error: string }> {
-  const campaign = await db.campaign.findFirst({ where: { id: campaignId, ...who.scope.campaigns }, select: { id: true, name: true, creatorConnections: true } });
+  const campaign = await db.campaign.findFirst({ where: { id: campaignId, ...who.scope.campaigns }, select: { id: true, name: true, brandId: true, creatorConnections: true } });
   if (!campaign) return { ok: false, error: "This campaign no longer exists." };
+  // A brand with no Amazon tools (Ridhi, 10 Dec 2026) never runs a Creator Connections campaign.
+  if (on && !amazonShown(campaign.brandId)) return { ok: false, error: "This brand does not use Amazon Creator Connections." };
   if (campaign.creatorConnections === on) return { ok: true, changed: false };
   await db.$transaction(async (tx) => {
     await tx.campaign.update({ where: { id: campaign.id }, data: { creatorConnections: on } });

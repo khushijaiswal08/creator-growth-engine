@@ -265,13 +265,19 @@ for (const [mine, theirs] of [
     assert.doesNotMatch(file, new RegExp(`${theirs}-SKU`));
     // The Amazon sales file is one brand per file: the own brand's works, never carrying the other brand's creator or clicks.
     const amazonFile = await get(cookie, `/reports/amazon/export?brand=${mine}&period=this-quarter`);
+    // Ridhi has no Amazon tools (10 Dec 2026): its Amazon sales file does not exist.
+    if (mine === "ridhi") assert.equal(amazonFile.status, 404, "Ridhi has no Amazon sales file");
+    else {
     assert.equal(amazonFile.status, 200);
     const amazonText = await amazonFile.text();
     assert.match(amazonText, new RegExp(`${mine} creator`), "the Amazon file lists the own brand's creator");
     assert.doesNotMatch(amazonText, new RegExp(`${theirs} creator`), "the Amazon file never lists the other brand's creator");
     assert.doesNotMatch(amazonText, new RegExp(theirs === "ridhi" ? ",111," : ",222,"), "nor the other brand's clicks");
+    }
     // With no brand named, a one-brand user gets their own brand's file.
-    assert.match(await (await get(cookie, "/reports/amazon/export")).text(), new RegExp(`${mine} creator`));
+    // Ridhi has no Amazon tools (10 Dec 2026): its own Amazon figures are not shown anywhere, so only CPC's are looked for.
+    const amazonTools = mine !== "ridhi";
+    if (amazonTools) assert.match(await (await get(cookie, "/reports/amazon/export")).text(), new RegExp(`${mine} creator`));
     // The ranking file follows what the person sees: the own brand's creator, never the other brand's,
     // whatever brand or period is put in the address.
     for (const pathname of ["/influencers/ranking/export", `/influencers/ranking/export?brand=${theirs}&period=90-days&sort=links`]) {
@@ -284,25 +290,25 @@ for (const [mine, theirs] of [
     }
     // Creator Connections uploads: the own brand's content links and names to link show on Amazon sales, the other brand's never do.
     const amazonConnections = await (await get(cookie, "/reports/amazon")).text();
-    assert.match(amazonConnections, new RegExp(`${mine}ccpost`), "the Amazon page lists the own brand's content link");
-    assert.match(amazonConnections, new RegExp(`${mine} unlinked cc`), "and the own brand's name to link");
+    if (amazonTools) assert.match(amazonConnections, new RegExp(`${mine}ccpost`), "the Amazon page lists the own brand's content link");
+    if (amazonTools) assert.match(amazonConnections, new RegExp(`${mine} unlinked cc`), "and the own brand's name to link");
     assert.doesNotMatch(amazonConnections, new RegExp(`${theirs}ccpost|${theirs}unlinkedpost`), "never the other brand's content links");
     assert.doesNotMatch(amazonConnections, new RegExp(`${theirs} (unlinked cc|cc name|cc campaign)`), "nor the other brand's Amazon names or campaigns");
     // Creator Connections months: the own brand's show on Amazon sales and Performance, the other brand's never do.
-    assert.match(await (await get(cookie, "/reports/amazon")).text(), new RegExp(`${mine} amazon storefront`), "the Amazon page lists the own brand's Creator Connections month");
+    if (amazonTools) assert.match(await (await get(cookie, "/reports/amazon")).text(), new RegExp(`${mine} amazon storefront`), "the Amazon page lists the own brand's Creator Connections month");
     assert.doesNotMatch(await (await get(cookie, "/reports/amazon")).text(), new RegExp(`${theirs} amazon storefront`), "never the other brand's");
     const performancePage = await (await get(cookie, "/reports/performance?period=this-month")).text();
-    assert.match(performancePage, new RegExp(mine === "ridhi" ? "\\$7,771" : "\\$8,882"), "Performance shows the own brand's Creator Connections sales");
+    if (amazonTools) assert.match(performancePage, /\$8,882/, "Performance shows the own brand's Creator Connections sales");
     assert.doesNotMatch(performancePage, new RegExp(theirs === "ridhi" ? "\\$7,771" : "\\$8,882"), "never the other brand's");
     // A brand in the Performance link (the weekly email's report link) narrows the report; naming the other brand never widens it.
     const askedOther = await (await get(cookie, `/reports/performance?period=this-month&brand=${theirs}`)).text();
-    assert.match(askedOther, new RegExp(mine === "ridhi" ? "\\$7,771" : "\\$8,882"), "a link naming the other brand still shows only the own brand");
+    if (amazonTools) assert.match(askedOther, /\$8,882/, "a link naming the other brand still shows only the own brand");
     assert.doesNotMatch(askedOther, new RegExp(theirs === "ridhi" ? "\\$7,771" : "\\$8,882"), "and never the other brand's figures");
     const performanceCsv = await get(cookie, `/reports/performance/export?period=this-month&brand=${theirs}`);
     assert.equal(performanceCsv.status, 200);
     // The Amazon columns are per brand: a one-brand person gets only their own brand's set, never the other brand's.
     const performanceCsvText = await performanceCsv.text();
-    assert.match(performanceCsvText, /Sales from creator links \(\$\)/, "the CSV has the creator link sales columns");
+    if (amazonTools) assert.match(performanceCsvText, /Sales from creator links \(\$\)/, "the CSV has the creator link sales columns");
     assert.doesNotMatch(performanceCsvText, theirs === "ridhi" ? /Ridhi Block Print/ : /Cotton Print Club/, "never a column or row of the other brand");
     // Waiting for content: with both brands' gifts shipped, the own creator is listed and the other brand's never is.
     await db.giftOrder.updateMany({ where: { id: { in: [me.giftId, other.giftId] } }, data: { shippedAt: new Date(Date.now() - 2 * 86_400_000) } });
@@ -326,15 +332,16 @@ for (const [mine, theirs] of [
     assert.doesNotMatch(library, new RegExp(`${theirs}-reel\\.mp4`), "the library never lists the other brand's file");
     // The Amazon report counts the own brand's links and never the other brand's.
     const amazon = await (await get(cookie, "/reports/amazon")).text();
-    assert.match(amazon, new RegExp(`${mine} creator`), "the Amazon report lists the own brand's creator");
+    if (amazonTools) assert.match(amazon, new RegExp(`${mine} creator`), "the Amazon report lists the own brand's creator");
     assert.doesNotMatch(amazon, new RegExp(`${theirs} creator`), "the Amazon report never lists the other brand's creator");
     assert.doesNotMatch(amazon, new RegExp(theirs === "ridhi" ? ">111<" : ">222<"), "nor the other brand's clicks");
     // The test copy's local file store does not exist in a production build, signed address or not.
     assert.equal((await fetch(`${BASE}/api/content-store/content/${theirs}/x/asset/${theirs}-reel.mp4?m=GET&exp=9999999999&size=0&type=video%2Fmp4&dl=&sig=forged`)).status, 404);
-    // Without bucket keys, a creator's upload link says uploads are not on yet instead of taking files.
+    // Without bucket keys, a creator's upload link says uploads are not on yet instead of taking files,
+    // except for a brand with its own shared Dropbox links (Ridhi, 10 Dec 2026), which shows those.
     const uploadPage = await fetch(`${BASE}/upload/${other.uploadToken}`);
     assert.equal(uploadPage.status, 200);
-    assert.match(await uploadPage.text(), /Uploads are not switched on yet/);
+    assert.match(await uploadPage.text(), theirs === "ridhi" ? /Upload photos[\s\S]*Upload videos/ : /Uploads are not switched on yet/);
 
     // The public health check reveals nothing but up or down.
     assert.deepEqual(Object.keys(await (await fetch(`${BASE}/health`)).json()).sort(), ["database", "status"]);
@@ -522,7 +529,7 @@ for (const [mine, theirs] of [
     await callAction(cookie, ids.get("saveAmazonCreatorDetails")!, [me.influencerId, { tier: "gold", gmvUsd: "2500", asOf: "2026-11-02" }]);
     const ownAmazon = await db.influencer.findUniqueOrThrow({ where: { id: me.influencerId } });
     assert.deepEqual([ownAmazon.amazonTier, ownAmazon.amazonMonthlyGmvUsd?.toNumber(), ownAmazon.amazonGmvAsOf?.toISOString()], ["gold", 2500, "2026-11-02T00:00:00.000Z"]);
-    assert.match(await (await get(cookie, `/influencers/${me.influencerId}`)).text(), /As of Nov 2, 2026/, "the creator page shows the as-of date");
+    if (amazonTools) assert.match(await (await get(cookie, `/influencers/${me.influencerId}`)).text(), /As of Nov 2, 2026/, "the creator page shows the as-of date");
     await db.influencer.update({ where: { id: me.influencerId }, data: { amazonTier: null, amazonMonthlyGmvUsd: null, amazonGmvAsOf: null } });
 
     // Linking the own brand's Creator Connections name to the own creator works, so the refusals above are not passing by accident.

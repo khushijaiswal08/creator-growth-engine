@@ -1,11 +1,13 @@
-import type { ContentStatus, Prisma } from "@prisma/client";
+import type { ContentStatus, CreatorStatus, Prisma } from "@prisma/client";
+import { ExternalLink } from "lucide-react";
+import { AddPostDialog } from "@/components/add-post-dialog";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Avatar } from "@/components/avatar";
 import { ContentCard, type ContentCardData } from "@/components/content-card";
 import { CreatorName } from "@/components/creator-card";
 import { PageHeader } from "@/components/panel";
-import { Pill } from "@/components/status-pill";
+import { CreatorStatusPill, Pill } from "@/components/status-pill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { viewed } from "@/lib/brand-scope";
 import { brandsLabel } from "@/lib/brands";
@@ -17,12 +19,16 @@ import { db } from "@/lib/db";
 import { openCampaignIn } from "@/lib/due";
 import { formatDay } from "@/lib/format";
 import { describeProduct } from "@/lib/product-list";
-import { profileLabel } from "@/lib/profile-url";
+import { profileLabel, profileUrl } from "@/lib/profile-url";
 import { requireUser } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Content" };
 
 const POST_LIMIT = 100;
+const MISSING_LIMIT = 100;
+
+/** The gift went out (or the files came in) and no post link is on record yet. "No content" is kept: the team may still find the post. */
+const NEEDS_POST_LINK = ["product_shipped", "content_expected", "content_received", "no_content"] as const satisfies readonly CreatorStatus[];
 const FILE_LIMIT = 60;
 
 /** Every status that counts as a file in the library (an unfinished upload is not one). */
@@ -54,7 +60,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
   // out-of-scope id falls back to every campaign); without one, the list loads alongside the rest.
   const known = params.campaign ? await loadCampaigns() : null;
   const chosen = known?.find((campaign) => campaign.id === params.campaign) ?? null;
-  const tab = params.tab === "posts" ? "posts" : "files";
+  const tab = params.tab === "posts" || params.tab === "missing" ? params.tab : "files";
   const filter = FILE_FILTERS.find((option) => option.key === params.files) ?? FILE_FILTERS[0];
   const creatorScope: Prisma.CampaignCreatorWhereInput = { ...view.creators, ...(chosen ? { campaignId: chosen.id } : {}) };
   const inScope: Prisma.ContentAssetWhereInput = { archived: false, campaignCreator: creatorScope };
@@ -62,7 +68,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
   const link = (next: { tab?: string; files?: string; campaign?: string | null }) => {
     const query = new URLSearchParams();
     const nextTab = next.tab ?? tab;
-    if (nextTab === "posts") query.set("tab", "posts");
+    if (nextTab !== "files") query.set("tab", nextTab);
     const nextFiles = next.files ?? (nextTab === "files" ? filter.key : undefined);
     if (nextTab === "files" && nextFiles && nextFiles !== "review") query.set("files", nextFiles);
     const campaignId = next.campaign === undefined ? chosen?.id : next.campaign;
@@ -70,7 +76,16 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
     return `/content${query.size ? `?${query}` : ""}`;
   };
 
-  const [campaigns, fileCounts, assets, posts, total] = await Promise.all([
+  // Creators who have the gift and no post on record: a teammate can find the post on Instagram and paste its link.
+  const missingWhere: Prisma.CampaignCreatorWhereInput = {
+    ...creatorScope,
+    AND: [{ campaign: { status: { not: "archived" } } }],
+    status: { in: [...NEEDS_POST_LINK] },
+    influencer: { archived: false },
+    posts: { none: {} },
+  };
+
+  const [campaigns, fileCounts, assets, posts, total, missing, missingTotal] = await Promise.all([
     known ?? loadCampaigns(),
     db.contentAsset.groupBy({ by: ["status"], where: { ...inScope, status: { not: "uploading" } }, _count: { _all: true } }),
     tab === "files"
@@ -118,6 +133,21 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
         })
       : Promise.resolve([]),
     db.post.count({ where: postsWhere }),
+    tab === "missing"
+      ? db.campaignCreator.findMany({
+          where: missingWhere,
+          orderBy: [{ contentDueAt: { sort: "asc", nulls: "last" } }, { updatedAt: "desc" }],
+          take: MISSING_LIMIT,
+          select: {
+            id: true,
+            status: true,
+            contentDueAt: true,
+            campaign: { select: { id: true, name: true } },
+            influencer: { select: { id: true, name: true, profiles: { select: { platform: true, handle: true }, orderBy: { platform: "asc" } } } },
+          },
+        })
+      : Promise.resolve([]),
+    db.campaignCreator.count({ where: missingWhere }),
   ]);
   const countOf = (statuses: readonly ContentStatus[]) => fileCounts.filter((row) => statuses.includes(row.status)).reduce((sum, row) => sum + row._count._all, 0);
   const files = countOf(LIBRARY_STATUSES);
@@ -194,6 +224,9 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
         <Link href={link({ tab: "posts" })} className="tab" aria-current={tab === "posts" ? "true" : undefined}>
           Posts <span className="count-pill">{total}</span>
         </Link>
+        <Link href={link({ tab: "missing" })} className="tab" aria-current={tab === "missing" ? "true" : undefined}>
+          Needs post link <span className="count-pill">{missingTotal}</span>
+        </Link>
       </nav>
 
       {campaigns.length > 1 ? (
@@ -223,7 +256,7 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
               <p className="font-bold text-foreground">{files === 0 ? "No files yet" : `Nothing ${filter.key === "all" ? "here" : filter.label.toLowerCase()}`}</p>
               <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
                 {storageMode() || dropboxConfigured()
-                  ? "Send a creator their upload link with the Message button: the template \u201cSend your files\u201d puts it in. Their raw clips and story recordings land here."
+                  ? "Send a creator their upload link with the Message button: the template \u201cSend your files\u201d puts it in. Their raw content (photos and videos, sorted into folders) and story recordings land here."
                   : "File uploads switch on once the storage keys are added. Until then, creators can reply with a link to their files."}
               </p>
             </section>
@@ -236,10 +269,69 @@ export default async function ContentPage({ searchParams }: { searchParams: Prom
           )}
           {assets.length === FILE_LIMIT ? <p className="mt-4 text-xs text-muted-foreground">Showing the newest {FILE_LIMIT}. Pick a campaign to see older files.</p> : null}
         </>
+      ) : tab === "missing" ? (
+        <section className="card overflow-hidden">
+          {missing.length === 0 ? (
+            <p className="px-4 py-12 text-center text-muted-foreground">Every creator with a gift has a post link on record.</p>
+          ) : (
+            <>
+              <p className="border-b px-4 py-3 text-sm text-muted-foreground">
+                These creators have the gift but no post link yet. If they posted and didn&apos;t send the link, open their Instagram, find the reel or post, and add its link.
+              </p>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Creator</TableHead>
+                    <TableHead>Campaign</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Content due</TableHead>
+                    <TableHead className="text-right">Post</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {missing.map((row) => {
+                    const profile = row.influencer.profiles.find((item) => item.platform === "instagram") ?? row.influencer.profiles[0];
+                    return (
+                      <TableRow key={row.id}>
+                        <TableCell>
+                          <div className="flex items-center gap-2.5">
+                            <Avatar name={row.influencer.name} className="size-7 text-[11px]" />
+                            <CreatorName id={row.influencer.id} name={row.influencer.name} className="font-semibold hover:text-primary-text" />
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Link href={`/campaigns/${row.campaign.id}`} className="hover:text-primary-text">
+                            {row.campaign.name}
+                          </Link>
+                        </TableCell>
+                        <TableCell>
+                          <CreatorStatusPill status={row.status} />
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">{row.contentDueAt ? formatDay(row.contentDueAt) : "–"}</TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {profile ? (
+                              <a href={profileUrl(profile.platform, profile.handle)} target="_blank" rel="noopener noreferrer" className="link inline-flex items-center gap-1 text-sm">
+                                Open {profile.platform === "instagram" ? "Instagram" : profileLabel(profile.platform, profile.handle)}
+                                <ExternalLink className="size-3.5" />
+                              </a>
+                            ) : null}
+                            <AddPostDialog campaignCreatorId={row.id} creatorName={row.influencer.name} />
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+              {missingTotal > missing.length ? <p className="border-t px-4 py-3 text-xs text-muted-foreground">Showing {missing.length} of {missingTotal}, content due soonest first. Pick a campaign to narrow the list.</p> : null}
+            </>
+          )}
+        </section>
       ) : (
       <section className="card overflow-hidden">
         {posts.length === 0 ? (
-          <p className="px-4 py-12 text-center text-muted-foreground">No posts recorded yet. Record a creator&apos;s post from their page under Content.</p>
+          <p className="px-4 py-12 text-center text-muted-foreground">No posts recorded yet. Add a post link from the Needs post link tab, or from the creator&apos;s page under Content.</p>
         ) : (
           <Table>
             <TableHeader>

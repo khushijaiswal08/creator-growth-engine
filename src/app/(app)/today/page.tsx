@@ -15,7 +15,7 @@ import { TaskList, type TaskRow } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { NOT_AUTOMATION_RUNS, runAutomationsIfStale } from "@/lib/automation";
 import { activityIn, brandsIn, viewed } from "@/lib/brand-scope";
-import { brandName, DEFAULT_BRAND } from "@/lib/brands";
+import { amazonShown, brandName, DEFAULT_BRAND } from "@/lib/brands";
 import { AMAZON_CONSOLE_URL, CREATOR_CONNECTIONS_ROW, isAmazonCreator, REACHABLE_INFLUENCER_SELECT } from "@/lib/channels";
 import { db } from "@/lib/db";
 import { DUE_STATUSES, QUEUES, dueWhere, openCampaignIn } from "@/lib/due";
@@ -77,7 +77,9 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   const notArchived = { influencer: { archived: false }, campaign: openCampaign };
   const activeQueue = QUEUES.find((queue) => queue.key === params.queue)?.key ?? null;
   // "Creator Connections" narrows the task list to creators who came through Amazon.
-  const amazonOnly = params.source === "amazon";
+  // Not in a view of a brand with no Amazon tools (Ridhi, 10 Dec 2026): no Creator Connections tab, panel or banner.
+  const amazonTools = amazonShown(view.brandId);
+  const amazonOnly = amazonTools && params.source === "amazon";
   // "Hot" narrows the list to creators whose latest reply Rachna read as keen.
   const hotOnly = params.hot === "1";
   // Any chosen queue or filter narrows the list.
@@ -219,7 +221,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
   ];
   const moreTabs: QueueTab[] = [
     ...queues.filter((queue) => !FRONT.includes(queue.key) && queue.count > 0).map((queue) => ({ key: queue.key, label: queue.short, count: queue.count, href: href(queue.key), active: activeQueue === queue.key })),
-    ...(ccTotal > 0 ? [{ key: "amazon", label: "Creator Connections", count: ccDue, href: "/today?source=amazon", active: amazonOnly }] : []),
+    ...(amazonTools && ccTotal > 0 ? [{ key: "amazon", label: "Creator Connections", count: ccDue, href: "/today?source=amazon", active: amazonOnly }] : []),
   ];
   const funnelSteps = STAGES.slice(FUNNEL_FROM);
   const funnelTop = reached[FUNNEL_FROM] || 1;
@@ -337,7 +339,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
           </div>
           {total > 0 || amazonOnly || hotOnly ? <QueueTabs tabs={queueTabs} more={moreTabs} /> : <div className="mt-4 border-b" />}
 
-          {amazonWaiting > 0 ? (
+          {amazonTools && amazonWaiting > 0 ? (
             <div className="flex flex-wrap items-center gap-3 border-b bg-warning-soft/60 px-5 py-3 text-sm md:px-[22px]">
               <span aria-hidden className="flex size-8 items-center justify-center rounded-xl bg-surface text-warning-text">
                 <ShoppingBag className="size-4" strokeWidth={2.2} />
@@ -410,7 +412,7 @@ export default async function TodayPage({ searchParams }: { searchParams: Promis
             )}
           </section>
 
-          {ccTotal > 0 ? (
+          {amazonTools && ccTotal > 0 ? (
             <section className="card grid gap-3.5 p-5" aria-labelledby="cc-title">
               <div className="flex items-center gap-2">
                 <h3 id="cc-title" className="whitespace-nowrap">

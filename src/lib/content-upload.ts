@@ -7,7 +7,7 @@ import { classifyFile, MAX_FILE_BYTES, MAX_FILES_PER_UPLOAD, presignUpload, stor
 import { recordHealth } from "@/lib/connection-health";
 import { db } from "@/lib/db";
 import { brandName } from "@/lib/brands";
-import { closeFileRequest, createFileRequest, dropboxConfigured, dropboxIdOf, dropboxKey, DropboxOutOfTime, dropboxRoot, ensureFolder, folderName, listFiles } from "@/lib/dropbox";
+import { closeFileRequest, createFileRequest, dropboxConfigured, type DropboxFile, dropboxIdOf, dropboxKey, DropboxOutOfTime, dropboxRoot, ensureFolder, folderName, listFiles, moveFile, SORTED_FOLDERS } from "@/lib/dropbox";
 import { DAY_MS } from "@/lib/format";
 import { statusChangeText } from "@/lib/status";
 import { firstName } from "@/lib/template";
@@ -113,6 +113,56 @@ function dayFromField(value: string): Date | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   const date = new Date(`${value}T00:00:00Z`);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** The platform a post link is on, or null for any other address. */
+export function postPlatform(url: string): Platform | null {
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/^(www|m|web)\./, "");
+  } catch {
+    return null;
+  }
+  if (host === "instagram.com") return "instagram";
+  if (host === "tiktok.com" || host === "vm.tiktok.com" || host === "vt.tiktok.com") return "tiktok";
+  if (host === "youtube.com" || host === "youtu.be") return "youtube";
+  if (host === "facebook.com" || host === "fb.watch" || host === "fb.com") return "facebook";
+  return null;
+}
+
+// Facebook paths that are never a page or person name.
+const FACEBOOK_NOT_A_NAME = new Set(["share", "watch", "reel", "reels", "story.php", "permalink.php", "photo", "photo.php", "photos", "videos", "groups", "events", "p", "posts", "profile.php", "stories", "login", "l.php"]);
+
+/** The page or person name in a Facebook post link (facebook.com/<name>/posts/...), when it has one. */
+export function facebookNameFrom(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    const first = parsed.pathname.split("/").filter(Boolean)[0]?.toLowerCase() ?? "";
+    return first && !FACEBOOK_NOT_A_NAME.has(first) && /^[a-z0-9._-]{2,60}$/.test(first) ? first : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The creator's Facebook profile for a post link they sent, made on their first Facebook post. Named from the link
+ * when it carries a name, otherwise after the creator's other handle; a name already used by another creator gets
+ * a short suffix, so two people are never joined.
+ */
+async function facebookProfileFor(influencerId: string, url: string): Promise<string | null> {
+  const other = await db.socialProfile.findFirst({ where: { influencerId, platform: { not: "facebook" } }, orderBy: { createdAt: "asc" }, select: { handle: true } });
+  const base = facebookNameFrom(url) ?? other?.handle.replace(/[^a-z0-9._-]/g, "") ?? null;
+  if (!base) return null;
+  for (const handle of [base, `${base}-${influencerId.slice(-4)}`]) {
+    const taken = await db.socialProfile.findUnique({ where: { platform_handle: { platform: "facebook", handle } }, select: { id: true, influencerId: true } });
+    if (taken) {
+      if (taken.influencerId === influencerId) return taken.id;
+      continue;
+    }
+    const made = await db.socialProfile.create({ data: { influencerId, platform: "facebook", handle }, select: { id: true } }).catch(() => null);
+    if (made) return made.id;
+  }
+  return null;
 }
 
 function cleanPostUrl(value: string): string | null {
@@ -449,6 +499,9 @@ export async function checkDropboxUploads(now = new Date(), budgetMs = 20_000): 
         );
         newFiles += fresh.length;
       }
+      // Photos and videos are sorted into the creator's own Photos and Videos folders (10 Dec 2026), after they are
+      // counted, so a failed move never loses a file: it simply stays where it landed and is tried again next time.
+      await sortDropboxFiles(creator.id, creator.dropboxFolder!, files, deadline);
       await db.campaignCreator.update({ where: { id: creator.id }, data: { dropboxCheckedAt: now } });
       checked += 1;
     } catch (error) {
@@ -462,6 +515,33 @@ export async function checkDropboxUploads(now = new Date(), budgetMs = 20_000): 
   if (errors > 0 && checked === 0) await recordHealth("dropbox", false, `Dropbox refused all ${errors} folder ${errors === 1 ? "check" : "checks"} in this run.`);
   else if (checked > 0) await recordHealth("dropbox", true);
   return { checked, newFiles, errors };
+}
+
+/**
+ * Moves each photo into "<creator folder>/Photos" and each video into "<creator folder>/Videos", and points the
+ * file's ContentAsset row at its new place (the Dropbox id, which the row is known by, stays the same). Only files
+ * still at the top of the folder are listed, so a sorted file is never moved twice. Other files stay put.
+ */
+export async function sortDropboxFiles(campaignCreatorId: string, folder: string, files: DropboxFile[], deadline?: number): Promise<number> {
+  let moved = 0;
+  for (const file of files) {
+    const kind = classifyFile(file.name, "")?.kind;
+    const sub = kind === "photo" || kind === "video" ? SORTED_FOLDERS[kind] : null;
+    if (!sub) continue;
+    try {
+      const path = await moveFile(file.path, `${folder}/${sub}/${file.name}`, deadline);
+      const id = dropboxIdOf(dropboxKey(file));
+      await db.contentAsset.updateMany({
+        where: { campaignCreatorId, storageKey: { startsWith: `dropbox:${id}:` } },
+        data: { storageKey: dropboxKey({ id: file.id, path }) },
+      });
+      moved += 1;
+    } catch (error) {
+      if (error instanceof DropboxOutOfTime) throw error;
+      // One file that will not move (Dropbox busy, a name clash) is left for the next check.
+    }
+  }
+  return moved;
 }
 
 /**
@@ -513,11 +593,12 @@ export async function submitPostLink(token: string, rawUrl: string, now = new Da
     select: { status: true, influencerId: true, influencer: { select: { profiles: { select: { id: true, platform: true } } } } },
   });
   if (!full) return { ok: false, error: UPLOAD_LINK_INACTIVE };
-  // Only a post on one of the creator's own platforms counts: any other web address is refused, not guessed.
-  const host = new URL(url).hostname.toLowerCase().replace(/^(www|m)\./, "");
-  const platform = host === "instagram.com" ? "instagram" : host === "tiktok.com" ? "tiktok" : host === "youtube.com" || host === "youtu.be" ? "youtube" : null;
-  if (!platform) return { ok: false, error: "Please paste the link to your Instagram, TikTok or YouTube post." };
-  const socialProfileId = full.influencer.profiles.find((profile) => profile.platform === platform)?.id ?? null;
+  // Only a post on one of the supported platforms counts: any other web address is refused, not guessed.
+  const platform = postPlatform(url);
+  if (!platform) return { ok: false, error: "Please paste the link to your Instagram, Facebook, TikTok or YouTube post." };
+  let socialProfileId = full.influencer.profiles.find((profile) => profile.platform === platform)?.id ?? null;
+  // Facebook (10 Dec 2026): creators rarely have a Facebook profile on record, so the first Facebook post makes one.
+  if (!socialProfileId && platform === "facebook") socialProfileId = await facebookProfileFor(full.influencerId, url);
   if (!socialProfileId) return { ok: false, error: "We could not match that link to your profile. Please reply to our message with it instead." };
   const actor = await automationUserId();
   const moves = POSTED_FROM.has(full.status);

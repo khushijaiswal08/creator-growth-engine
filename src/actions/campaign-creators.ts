@@ -8,6 +8,7 @@ import { db } from "@/lib/db";
 import { requireUser } from "@/lib/session";
 import { parseCreatorStatus, statusChangeText } from "@/lib/status";
 import { saveStatusNote, type StatusNoteResult } from "@/lib/status-note";
+import { loadLinkSettings, saveLinkSettings, type LinkSettings, type SaveLinkResult } from "@/lib/selection-edit";
 
 type ActionResult = { ok: true } | { ok: false; error: string };
 
@@ -62,6 +63,22 @@ export async function saveStatusNoteAction(campaignCreatorId: string, note: stri
   const user = await requireUser();
   const id = typeof campaignCreatorId === "string" ? campaignCreatorId : "";
   const result = await saveStatusNote(id, note, { userId: user.id, userName: user.name, scope: allowed(user) });
+  if (result.ok) revalidatePath("/influencers");
+  return result;
+}
+
+/** The Edit link box: the creator's pick limit, own product list and the brand's products to choose from. */
+export async function loadSelectionLinkAction(campaignCreatorId: string): Promise<LinkSettings | null> {
+  const user = await requireUser();
+  return loadLinkSettings(typeof campaignCreatorId === "string" ? campaignCreatorId : "", allowed(user));
+}
+
+/** Saves the Edit link box. The creator keeps the same link; productIds null means the campaign's products. */
+export async function saveSelectionLinkAction(campaignCreatorId: string, limit: number, productIds: string[] | null): Promise<SaveLinkResult> {
+  const user = await requireUser();
+  const id = typeof campaignCreatorId === "string" ? campaignCreatorId : "";
+  const ids = Array.isArray(productIds) ? productIds.filter((value): value is string => typeof value === "string") : null;
+  const result = await saveLinkSettings(id, { limit, productIds: ids }, { userId: user.id, userName: user.name, scope: allowed(user) });
   if (result.ok) revalidatePath("/influencers");
   return result;
 }

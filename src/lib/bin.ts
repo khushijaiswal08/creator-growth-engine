@@ -13,9 +13,11 @@ import { OPEN_GIFT_STATUSES } from "@/lib/gifts";
  *
  * Before anything moves, the person is shown what is linked to it (previewCreatorBin, previewCampaignBin),
  * counted inside their brand. Who may do it follows the existing rules:
- *   creator   anyone who can see them; someone tied to one brand may not bin a creator another brand also
- *             works with, because binning hides the person from every brand.
- *   campaign  admins only (src/lib/campaign-removal.ts does the move and logs it).
+ *   creator   anyone on the team who can see them, also a creator another brand works with too (binning hides
+ *             them from every brand until someone restores them).
+ *   campaign  anyone on the team who can see it (src/lib/campaign-removal.ts does the move and logs it).
+ * 11 Dec 2026, Khushi: "anyone on the team can delete that" (it was admins only for campaigns, and one-brand people
+ * could not bin a shared creator). Deleting a campaign for good stays admin only, on its Settings tab.
  */
 
 type Who = { userId: string; role: string; scope: BrandScope };
@@ -32,17 +34,10 @@ const OPEN = [...OPEN_GIFT_STATUSES];
 const CREATOR_NOT_YOURS: BinPreview & BinResult = { ok: false, error: "That creator is not one you can change." };
 const CAMPAIGN_NOT_YOURS: BinPreview & BinResult = { ok: false, error: "That campaign is not one you can change." };
 
-async function sharedWithAnotherBrand(influencerId: string, scope: BrandScope): Promise<boolean> {
-  return scope.brandId !== null && (await db.campaignCreator.count({ where: { influencerId, NOT: scope.creators } })) > 0;
-}
-
 /** What binning this creator affects, counted inside the person's brand. */
 export async function previewCreatorBin(influencerId: string, who: Who): Promise<BinPreview> {
   const creator = await db.influencer.findFirst({ where: { id: influencerId, ...who.scope.influencers }, select: { id: true, name: true, archived: true } });
   if (!creator) return CREATOR_NOT_YOURS;
-  if (await sharedWithAnotherBrand(creator.id, who.scope)) {
-    return { ok: false, error: `${creator.name} also works with another brand, so only someone who sees every brand can move them to or from the Bin.` };
-  }
   const inScope = { influencerId: creator.id, ...who.scope.creators };
   const [campaigns, gifts, openGifts, messages, posts, content] = await Promise.all([
     db.campaignCreator.count({ where: inScope }),
@@ -71,9 +66,6 @@ export async function setCreatorBinned(influencerId: string, binned: boolean, wh
   const creator = await db.influencer.findFirst({ where: { id: influencerId, ...who.scope.influencers }, select: { id: true, name: true, archived: true } });
   if (!creator) return CREATOR_NOT_YOURS;
   if (creator.archived === binned) return { ok: true, message: binned ? `${creator.name} is already in the Bin.` : `${creator.name} is not in the Bin.` };
-  if (await sharedWithAnotherBrand(creator.id, who.scope)) {
-    return { ok: false, error: `${creator.name} also works with another brand, so only someone who sees every brand can move them to or from the Bin.` };
-  }
   await db.$transaction(async (tx) => {
     await tx.influencer.update({ where: { id: creator.id }, data: { archived: binned }, select: { id: true } });
     await logActivity(tx, {
@@ -86,9 +78,8 @@ export async function setCreatorBinned(influencerId: string, binned: boolean, wh
   return { ok: true, message: binned ? `${creator.name} moved to the Bin.` : `${creator.name} is back on the Creators list.` };
 }
 
-/** What binning this campaign affects. Admins only, inside their brand. */
+/** What binning this campaign affects, inside the person's brand. */
 export async function previewCampaignBin(campaignId: string, who: Who): Promise<BinPreview> {
-  if (who.role !== "admin") return { ok: false, error: "Only an admin can move a campaign to the Bin." };
   const campaign = await db.campaign.findFirst({ where: { id: campaignId, ...who.scope.campaigns }, select: { id: true, name: true, status: true } });
   if (!campaign) return CAMPAIGN_NOT_YOURS;
   const inCampaign = { campaignId: campaign.id };

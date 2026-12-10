@@ -5,14 +5,16 @@ import { revalidatePath } from "next/cache";
 import { logActivity } from "@/lib/activity";
 import { refreshNextAction } from "@/lib/automation";
 import { allowed, type BrandScope } from "@/lib/brand-scope";
-import { brandName } from "@/lib/brands";
+import { amazonShown, brandName } from "@/lib/brands";
 import { campaignProductsText, inSavedOrder } from "@/lib/campaign-messages";
 import { isAmazonCreator, type Channel } from "@/lib/channels";
 import { ensureUploadUrl, uploadLinkExpiry } from "@/lib/content-upload";
 import { db } from "@/lib/db";
 import { kindLabel } from "@/lib/product-kind";
 import { profileLabel } from "@/lib/profile-url";
-import { ensureSelectionUrl } from "@/lib/selection";
+import type { SavedMessageView } from "@/lib/saved-messages";
+import { savedMessagesOf } from "@/lib/saved-messages-db";
+import { cleanSelectionLimit, ensureSelectionUrl } from "@/lib/selection";
 import { productPhrase } from "@/lib/template";
 import { requireUser } from "@/lib/session";
 import { CREATOR_STATUS_LABELS, PRE_CONTACT_STATUSES, SEND_BLOCKED_STATUSES, statusChangeText } from "@/lib/status";
@@ -26,6 +28,8 @@ type LogMessageInput = {
   socialProfileId: string | null;
   templateId: string | null;
   body: string;
+  /** With the selection link in the message: how many pieces the creator may choose (10 Dec 2026). */
+  selectionLimit?: number | null;
 };
 
 type LogMessageResult =
@@ -91,6 +95,12 @@ export type MessageAllowed =
       campaignProducts: string;
       /** {store_link}: the brand's Amazon store page, or "" when not set. */
       storeUrl: string;
+      /** The signed-in person's own saved messages, newest first (10 Dec 2026). */
+      savedMessages: SavedMessageView[];
+      /** How many pieces the creator may choose on their selection link (10 Dec 2026). */
+      selectionLimit: number;
+      /** False for a brand with no Amazon tools (Ridhi, 10 Dec 2026): no Amazon Creator Connections channel. */
+      amazonTools: boolean;
     }
   | { ok: false; error: string };
 
@@ -116,7 +126,7 @@ export async function checkMessageAllowed(campaignCreatorId: string): Promise<Me
   // The links are made here, after loadSendable has passed the suppression list, and in parallel with the reads:
   // the creator row already holds their current tokens, and the two links write different columns.
   const { campaign } = sendable.creator;
-  const [settings, amazonLink, selectionUrl, uploadUrl, gift, campaignTemplates, featured] = await Promise.all([
+  const [settings, amazonLink, selectionUrl, uploadUrl, gift, campaignTemplates, featured, savedMessages] = await Promise.all([
     db.brandSettings.findUnique({ where: { brandId }, select: { creatorConnectionsUrl: true, amazonStoreUrl: true } }),
     // The newest live link, when a creator has more than one (a link saved by name only has no address to send).
     db.attributionLink.findFirst({ where: { campaignCreatorId, archived: false, url: { not: null } }, orderBy: { createdAt: "desc" }, select: { url: true } }),
@@ -138,6 +148,8 @@ export async function checkMessageAllowed(campaignCreatorId: string): Promise<Me
           select: { id: true, asin: true, color: true, title: true, archived: true, giftable: true, stock: true },
         })
       : [],
+    // Only the signed-in person's own.
+    savedMessagesOf(user.id),
   ]);
   return {
     ok: true,
@@ -155,6 +167,9 @@ export async function checkMessageAllowed(campaignCreatorId: string): Promise<Me
     campaignTemplates: campaignTemplates.map((template) => ({ ...template, campaignId: campaign.id })),
     campaignProducts: campaignProductsText(inSavedOrder(campaign.featuredProductIds, featured)),
     storeUrl: settings?.amazonStoreUrl ?? "",
+    savedMessages,
+    selectionLimit: sendable.creator.selectionLimit,
+    amazonTools: amazonShown(brandId),
   };
 }
 
@@ -205,6 +220,9 @@ export async function logOutboundMessage(input: LogMessageInput): Promise<LogMes
   const sharesSelectionLink = Boolean(creator.selectionToken && body.includes(`/select/${creator.selectionToken}`));
   const sharesUploadLink = Boolean(creator.uploadToken && body.includes(`/upload/${creator.uploadToken}`));
   const now = new Date();
+  // The pieces the creator may choose, set in the message box as the link goes out (10 Dec 2026). Only with the link.
+  const newLimit = sharesSelectionLink ? cleanSelectionLimit(input.selectionLimit) : null;
+  const limitChanged = newLimit !== null && newLimit !== creator.selectionLimit;
 
   await db.$transaction(async (tx) => {
     await tx.message.create({
@@ -228,6 +246,7 @@ export async function logOutboundMessage(input: LogMessageInput): Promise<LogMes
         uploadSentAt: sharesUploadLink ? now : undefined,
         // The link's 60 days count from when it was actually sent, not from when a message box was opened.
         uploadExpiresAt: sharesUploadLink ? uploadLinkExpiry(now) : undefined,
+        selectionLimit: limitChanged ? newLimit : undefined,
       },
     });
     await logActivity(tx, {
@@ -235,7 +254,7 @@ export async function logOutboundMessage(input: LogMessageInput): Promise<LogMes
       kind: "message_logged",
       campaignCreatorId: creator.id,
       influencerId: creator.influencerId,
-      body: `${input.channel === "email" ? `Message prepared for ${target}` : `Message copied and ${target} opened`}${template ? ` (template "${template.name}")` : ""}${isFollowUp ? `, follow-up ${creator.followUpsSent + 1}` : ""}${sharesSelectionLink ? ", with the product selection link" : ""}${sharesUploadLink ? ", with the content upload link" : ""}.`,
+      body: `${input.channel === "email" ? `Message prepared for ${target}` : `Message copied and ${target} opened`}${template ? ` (template "${template.name}")` : ""}${isFollowUp ? `, follow-up ${creator.followUpsSent + 1}` : ""}${sharesSelectionLink ? `, with the product selection link${(newLimit ?? creator.selectionLimit) > 1 ? ` (up to ${newLimit ?? creator.selectionLimit} pieces)` : ""}` : ""}${sharesUploadLink ? ", with the content upload link" : ""}.`,
     });
     if (movedToContacted) {
       await logActivity(tx, {

@@ -1,5 +1,5 @@
 /**
- * The company Dropbox, where creators' raw clips and story recordings land (23 Nov 2026).
+ * The company Dropbox, where creators' raw content (photos and videos) and story recordings land (23 Nov 2026).
  *
  * Creator Setu never carries the videos itself: for each creator it creates a Dropbox
  * file request pointing at that creator's own folder, the creator uploads there on
@@ -134,6 +134,20 @@ export async function listFiles(folder: string, max = 500, deadline?: number): P
   }
   return files;
 }
+
+/**
+ * Moves a file inside the app's space (10 Dec 2026: photos and videos sorted into their own folders). The folder is
+ * made when missing; a name already taken there gets Dropbox's own " (1)" ending. Returns the file's new path; its
+ * id stays the same.
+ */
+export async function moveFile(from: string, to: string, deadline?: number): Promise<string> {
+  const moved = await call<{ metadata: { path_display?: string } }>("/files/move_v2", { from_path: from, to_path: to, autorename: true, allow_ownership_transfer: false }, deadline);
+  if (!moved.ok) throw new DropboxError(`Dropbox could not move the file (${moved.summary}).`);
+  return moved.value.metadata.path_display ?? to;
+}
+
+/** The subfolder of a creator's folder a file is sorted into, by its kind. Other files stay where they landed. */
+export const SORTED_FOLDERS = { photo: "Photos", video: "Videos" } as const;
 
 /** The storage key a Dropbox file gets on its ContentAsset row: unique per file, and how the team's links find it. */
 // Dropbox ids look like "id:a4ayc_80_OEAAAAAAAAAXw"; the "id:" prefix is dropped so the key splits cleanly.

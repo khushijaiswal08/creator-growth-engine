@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { logActivity } from "@/lib/activity";
 import { allowed } from "@/lib/brand-scope";
-import { brandName, isBrandId } from "@/lib/brands";
+import { amazonShown, brandName, isBrandId } from "@/lib/brands";
 import { setCampaignCreatorConnections } from "@/lib/campaign-flags";
 import { deleteEmptyCampaign, setCampaignArchived as archiveOrRestore, type RemovalResult } from "@/lib/campaign-removal";
 import { MAX_FEATURED } from "@/lib/campaign-messages";
@@ -32,7 +32,7 @@ export async function deleteCampaign(campaignId: string): Promise<RemovalResult>
   return result;
 }
 
-/** Archives a campaign, or restores it as Paused (admins only). Creators and their history always stay. */
+/** Archives a campaign (the Bin), or restores it as Paused. Anyone on the team, inside their brand. Creators and their history always stay. */
 export async function setCampaignArchived(campaignId: string, archived: boolean): Promise<RemovalResult> {
   const user = await requireUser();
   const result = await archiveOrRestore(typeof campaignId === "string" ? campaignId : "", archived === true, { userId: user.id, role: user.role, scope: allowed(user) });
@@ -85,7 +85,8 @@ export async function createCampaign(_prev: FormState, formData: FormData): Prom
         nicheKeywords: splitKeywords(field(formData, "nicheKeywords")),
         negativeKeywords: splitKeywords(field(formData, "negativeKeywords")),
         // 7 Dec 2026: an Amazon Creator Connections campaign, where Send message goes to Amazon first.
-        creatorConnections: formData.get("creatorConnections") === "on",
+        // Never for a brand with no Amazon tools (Ridhi, 10 Dec 2026).
+        creatorConnections: formData.get("creatorConnections") === "on" && amazonShown(parsed.data.brandId),
         featuredProductIds,
       },
     });

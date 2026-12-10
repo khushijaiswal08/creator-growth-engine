@@ -15,7 +15,7 @@ export function OpenedBeacon({ token }: { token: string }) {
   return null;
 }
 
-/** "Upload your clips": opens the creator's own Dropbox upload page, made on the first press. */
+/** "Upload raw content": opens the creator's own Dropbox upload page, made on the first press. */
 export function DropboxButton({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +45,7 @@ export function DropboxButton({ token }: { token: string }) {
   return (
     <div className="grid gap-2">
       <Button type="button" variant="action" size="lg" className="w-fit" onClick={open} disabled={busy}>
-        {busy ? "Opening..." : "Upload your clips"}
+        {busy ? "Opening..." : "Upload raw content"}
       </Button>
       <p className="text-xs text-muted-foreground">Opens Dropbox&apos;s upload page for your own folder. You don&apos;t need a Dropbox account, and big video files are fine.</p>
       {error ? (
@@ -53,6 +53,33 @@ export function DropboxButton({ token }: { token: string }) {
           {error}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The brand's own two Dropbox upload links (src/lib/shared-upload-links.ts): photos and videos, the same for every
+ * creator of the brand. Plain links, so they work even if the page's scripts do not load.
+ */
+export function SharedUploadButtons({ photos, videos }: { photos: string; videos: string }) {
+  return (
+    <div className="grid gap-2">
+      <div className="flex flex-wrap gap-3">
+        <Button asChild variant="action" size="lg" className="w-fit">
+          <a href={photos} target="_blank" rel="noopener noreferrer">
+            Upload photos
+          </a>
+        </Button>
+        <Button asChild variant="action" size="lg" className="w-fit">
+          <a href={videos} target="_blank" rel="noopener noreferrer">
+            Upload videos
+          </a>
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Each opens Dropbox&apos;s upload page. You don&apos;t need a Dropbox account, and big video files are fine. When Dropbox asks for your name, please
+        type your Instagram name so we know the files are yours.
+      </p>
     </div>
   );
 }

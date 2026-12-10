@@ -4,12 +4,14 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   instagram: "Instagram",
   tiktok: "TikTok",
   youtube: "YouTube",
+  facebook: "Facebook",
 };
 
-export const PLATFORMS = Object.keys(PLATFORM_LABELS) as Platform[];
+/** The platforms a creator profile can be added on. Facebook (10 Dec 2026) is only for the post links creators send. */
+export const PLATFORMS: Platform[] = ["instagram", "tiktok", "youtube"];
 
 /** Two-letter badges for the platform, for tight table cells and chips. */
-export const PLATFORM_SHORT: Record<Platform, string> = { instagram: "IG", tiktok: "TT", youtube: "YT" };
+export const PLATFORM_SHORT: Record<Platform, string> = { instagram: "IG", tiktok: "TT", youtube: "YT", facebook: "FB" };
 
 const PLATFORM_ALIASES: Record<string, Platform> = {
   instagram: "instagram",
@@ -142,6 +144,8 @@ export function profileUrl(platform: Platform, handle: string): string {
       return handle.includes("/")
         ? `https://www.youtube.com/${handle}`
         : `https://www.youtube.com/@${handle}`;
+    case "facebook":
+      return `https://www.facebook.com/${handle}`;
   }
 }
 
